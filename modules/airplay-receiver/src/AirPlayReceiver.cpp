@@ -872,7 +872,10 @@ namespace tapline::airplay
 
             if (!track.track.empty())
             {
-                for (const auto& [platform, url] : SearchLinks(track.track, track.artist).items())
+                // (kept in a variable: a range-for over items() of a temporary reads freed memory before C++23)
+                const json searchLinks = SearchLinks(track.track, track.artist);
+
+                for (const auto& [platform, url] : searchLinks.items())
                 {
                     if (!song["links"].contains(platform))
                     {
@@ -1231,6 +1234,16 @@ namespace tapline::airplay
 
             rpc.Register("airplay.status", [this](const json& params) { return StatusOf(*Find(params)); });
             rpc.Register("share.song", [this](const json& params) { return Song(*Find(params)); });
+
+            // console runs only: pretend the sender sent this track (tests of the share path without an iPhone)
+            if (m_context->console)
+            {
+                rpc.Register("airplay.testTrack", [this](const json& params) {
+                    auto r = Find(params);
+                    r->OnSetCurrentDmapInfo(DmapInfo{ params.value("album", ""), params.value("title", ""), params.value("artist", "") });
+                    return Song(*r);
+                });
+            }
             // the links of any track (a check of the online lookup): "pending" first, then the result
             rpc.Register("share.lookup", [this](const json& params) {
                 return m_links ? m_links->Get(params.value("title", ""), params.value("artist", ""), params.value("album", "")) : json();

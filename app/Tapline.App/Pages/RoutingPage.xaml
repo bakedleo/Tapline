@@ -22,7 +22,7 @@
                 </c:SettingRow>
                 <c:SettingRow Header="Level" Description="Live meter" Separator="True">
                     <c:SettingRow.Action>
-                        <ProgressBar x:Name="SpeakerMeter" Width="180" Maximum="100" />
+                        <c:LevelMeter x:Name="SpeakerMeter" Width="180" Maximum="100" />
                     </c:SettingRow.Action>
                 </c:SettingRow>
             </StackPanel>
@@ -56,7 +56,7 @@
                 </c:SettingRow>
                 <c:SettingRow Header="Level" Description="The stream's own rate · 32-bit float · stereo" Separator="True">
                     <c:SettingRow.Action>
-                        <ProgressBar x:Name="ObsMeter" Width="180" Maximum="100" />
+                        <c:LevelMeter x:Name="ObsMeter" Width="180" Maximum="100" />
                     </c:SettingRow.Action>
                 </c:SettingRow>
             </StackPanel>
