@@ -27,7 +27,25 @@ namespace tapline::overlay
         int radius = 14;
         uint32_t background = 0xE0181818; // ARGB
         uint32_t text = 0xFFFFFFFF;
-        uint32_t accent = 0xFF00A86B;
+        uint32_t accent = 0xFF00A86B;     // the progress line's filled part
+        uint32_t barTrack = 0x33FFFFFF;   // the progress line's background
+
+        // the artist / album line (the title uses font, fontSize, text)
+        std::wstring subFont = L"Segoe UI";
+        float subFontSize = 18.f;
+        uint32_t subText = 0xADFFFFFF;
+
+        // outlines and borders (ARGB; width 0 = none)
+        uint32_t titleOutline = 0xFF000000;
+        float titleOutlineWidth = 1.f;
+        uint32_t subOutline = 0xFF000000;
+        float subOutlineWidth = 1.f;
+        uint32_t border = 0xFF000000;       // around the background
+        float borderWidth = 1.f;
+        uint32_t artBorder = 0xFF000000;
+        float artBorderWidth = 1.f;
+        uint32_t barBorder = 0xFF000000;
+        float barBorderWidth = 1.f;
         bool showArt = true;
         bool artRight = false;
         float backgroundOpacity = 1.f;   // the card's background (and its edge)

@@ -400,6 +400,28 @@ namespace
         s.style.artRight = std::string(obs_data_get_string(settings, "art_side")) == "right";
         s.style.text = ObsToArgb(obs_data_get_int(settings, "text_color"));
         s.style.accent = ObsToArgb(obs_data_get_int(settings, "accent_color"));
+        s.style.barTrack = ObsToArgb(obs_data_get_int(settings, "bar_track_color"));
+        s.style.subText = ObsToArgb(obs_data_get_int(settings, "sub_color"));
+        const auto width = [&](const char* key) { return static_cast<float>(std::clamp<long long>(obs_data_get_int(settings, key), 0, 20)); };
+        s.style.titleOutline = ObsToArgb(obs_data_get_int(settings, "title_outline_color"));
+        s.style.titleOutlineWidth = width("title_outline_width");
+        s.style.subOutline = ObsToArgb(obs_data_get_int(settings, "sub_outline_color"));
+        s.style.subOutlineWidth = width("sub_outline_width");
+        s.style.border = ObsToArgb(obs_data_get_int(settings, "border_color"));
+        s.style.borderWidth = width("border_width");
+        s.style.artBorder = ObsToArgb(obs_data_get_int(settings, "art_border_color"));
+        s.style.artBorderWidth = width("art_border_width");
+        s.style.barBorder = ObsToArgb(obs_data_get_int(settings, "bar_border_color"));
+        s.style.barBorderWidth = width("bar_border_width");
+
+        if (obs_data_t* sub = obs_data_get_obj(settings, "sub_font"))
+        {
+            const char* face = obs_data_get_string(sub, "face");
+            s.style.subFont = FromUtf8(face && *face ? face : "Segoe UI");
+            const long long size = obs_data_get_int(sub, "size");
+            s.style.subFontSize = static_cast<float>(size > 0 ? size : 18);
+            obs_data_release(sub);
+        }
 
         if (obs_data_t* font = obs_data_get_obj(settings, "font"))
         {
@@ -461,6 +483,18 @@ namespace
         obs_data_set_default_int(settings, "bg_color", 0xFF181818);   // ABGR
         obs_data_set_default_int(settings, "text_color", 0xFFFFFFFF);
         obs_data_set_default_int(settings, "accent_color", 0xFF6BA800);   // #00A86B
+        obs_data_set_default_int(settings, "bar_track_color", 0x33FFFFFF);
+        obs_data_set_default_int(settings, "sub_color", 0xADFFFFFF);
+        for (const char* key : { "title_outline", "sub_outline", "border", "art_border", "bar_border" })
+        {
+            obs_data_set_default_int(settings, (std::string(key) + "_color").c_str(), 0xFF000000);
+            obs_data_set_default_int(settings, (std::string(key) + "_width").c_str(), 1);
+        }
+        obs_data_t* subFont = obs_data_create();
+        obs_data_set_string(subFont, "face", "Segoe UI");
+        obs_data_set_int(subFont, "size", 18);
+        obs_data_set_default_obj(settings, "sub_font", subFont);
+        obs_data_release(subFont);
         obs_data_t* font = obs_data_create();
         obs_data_set_string(font, "face", "Segoe UI");
         obs_data_set_int(font, "size", 22);
@@ -760,7 +794,7 @@ namespace
             obs_property_int_set_suffix(margin, " px");
             obs_property_set_long_description(margin, "Room between the card and the source's edge: the source grows by it, the card rests this far in, and slides still start beyond the edge");
         }
-        obs_properties_add_font(props, "font", "Font (its size sets the height)");
+        obs_properties_add_font(props, "font", "Title font (its size sets the height)");
         obs_property_t* radius = obs_properties_add_int_slider(props, "radius", "Corner radius", 0, 60, 1);
         obs_property_int_set_suffix(radius, " px");
         obs_property_t* opacity = obs_properties_add_int_slider(props, "opacity", "Opacity (whole card)", 0, 100, 1);
@@ -769,9 +803,30 @@ namespace
         obs_property_int_set_suffix(bgOpacity, "%");
         obs_property_t* contentOpacity = obs_properties_add_int_slider(props, "content_opacity", "Text and album art opacity", 0, 100, 1);
         obs_property_int_set_suffix(contentOpacity, "%");
+        const auto borderWidth = [&](const char* key, const char* label) {
+            obs_property_t* p = obs_properties_add_int_slider(props, key, label, 0, 10, 1);
+            obs_property_int_set_suffix(p, " px");
+        };
         obs_properties_add_color(props, "bg_color", "Background");
-        obs_properties_add_color_alpha(props, "text_color", "Text");
+        obs_properties_add_color_alpha(props, "border_color", "Background border");
+        borderWidth("border_width", "Background border width");
+
+        obs_properties_add_color_alpha(props, "text_color", "Title colour");
+        obs_properties_add_color_alpha(props, "title_outline_color", "Title outline");
+        borderWidth("title_outline_width", "Title outline width");
+
+        obs_properties_add_font(props, "sub_font", "Artist / album font");
+        obs_properties_add_color_alpha(props, "sub_color", "Artist / album colour");
+        obs_properties_add_color_alpha(props, "sub_outline_color", "Artist / album outline");
+        borderWidth("sub_outline_width", "Artist / album outline width");
+
+        obs_properties_add_color_alpha(props, "art_border_color", "Album art border");
+        borderWidth("art_border_width", "Album art border width");
+
         obs_properties_add_color_alpha(props, "accent_color", "Progress line");
+        obs_properties_add_color_alpha(props, "bar_track_color", "Progress line background");
+        obs_properties_add_color_alpha(props, "bar_border_color", "Progress line border");
+        borderWidth("bar_border_width", "Progress line border width");
         return props;
     }
 }

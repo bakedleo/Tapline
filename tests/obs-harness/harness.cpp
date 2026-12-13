@@ -85,6 +85,14 @@ static void SavePreviews(const std::vector<uint8_t>& cover)
     right.radius = 40;
     CardStyle glass = dark;
     glass.backgroundOpacity = 0.45f;
+    CardStyle outlined = dark;
+    outlined.backgroundOpacity = 0.f;
+    outlined.titleOutlineWidth = 2.f;
+    outlined.subOutlineWidth = 2.f;
+    outlined.subText = 0xFFFFFFFF;
+    outlined.subFontSize = 20.f;
+    outlined.artBorderWidth = 2.f;
+    outlined.barBorderWidth = 1.f;
     CardStyle round = plain;
     round.radius = 44;
     const Variant variants[] = {
@@ -95,6 +103,7 @@ static void SavePreviews(const std::vector<uint8_t>& cover)
         { L"previews\\overlay-no-cover.png", dark, false, 0.55, true },
         { L"previews\\overlay-art-right.png", right, true, 0.6, true },
         { L"previews\\overlay-glass.png", glass, true, 0.5, true },
+        { L"previews\\overlay-outlined.png", outlined, true, 0.5, true },
         { L"previews\\overlay-round-no-art.png", round, false, 0.35, true },
     };
     for (const auto& v : variants) {

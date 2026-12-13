@@ -31,7 +31,7 @@ namespace tapline::overlay
             l.art = std::round(fs * 3.0f);
             l.gap = std::round(fs * 0.62f);
             l.titleSize = fs;
-            l.subSize = std::round(fs * 0.8f);
+            l.subSize = std::clamp(s.subFontSize, 8.f, 96.f);
             l.lineGap = std::round(fs * 0.18f);
             l.barHeight = std::max(2.f, std::round(fs * 0.16f));
             return l;
@@ -106,6 +106,37 @@ namespace tapline::overlay
             return c;
         }
 
+        // a line of text, outlined like a subtitle when outlineWidth > 0
+        void DrawLine(Graphics& g, const std::wstring& text, const Font& font, const RectF& rect, const StringFormat& format,
+            Color fill, Color outline, float outlineWidth)
+        {
+            SolidBrush brush(fill);
+
+            if (outlineWidth <= 0.f || outline.GetA() == 0)
+            {
+                g.DrawString(text.c_str(), -1, &font, rect, &format, &brush);
+                return;
+            }
+            FontFamily family;
+            font.GetFamily(&family);
+            GraphicsPath path;
+            path.AddString(text.c_str(), -1, &family, font.GetStyle(), font.GetSize(), rect, &format);
+            Pen pen(outline, outlineWidth * 2.f);   // half of it is under the fill
+            pen.SetLineJoin(LineJoinRound);
+            g.DrawPath(&pen, &path);
+            g.FillPath(&brush, &path);
+        }
+
+        void Border(Graphics& g, GraphicsPath& path, uint32_t color, float width, float opacity)
+        {
+            if (width > 0.f && ((color >> 24) & 0xFF) != 0)
+            {
+                Pen pen(Argb(color, opacity), width);
+                pen.SetAlignment(PenAlignmentInset);
+                g.DrawPath(&pen, &path);
+            }
+        }
+
         float LineHeight(const Font& font)
         {
             return std::ceil(font.GetSize() * 1.32f);
@@ -131,7 +162,9 @@ namespace tapline::overlay
     int CardHeight(const CardStyle& style)
     {
         const Layout l = LayoutFor(style);
-        return static_cast<int>(l.pad * 2 + l.art);
+        // the cover's height, or the text block's if that is taller (a big artist line)
+        const float text = std::ceil(l.titleSize * 1.32f) + std::ceil(l.subSize * 1.32f) + (style.showProgress ? l.lineGap * 2.5f + l.barHeight : 0.f);
+        return static_cast<int>(l.pad * 2 + std::max(l.art, std::ceil(text)));
     }
 
     int ArtSize(const CardStyle& style)
@@ -157,14 +190,21 @@ namespace tapline::overlay
         g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
         g.SetCompositingQuality(CompositingQualityHighQuality);
 
-        // the card, with a faint light edge
+        // the card and its border (inside the card's area)
         {
+            const float bw = std::max(0.f, s.borderWidth);
             GraphicsPath card;
-            RoundRect(card, RectF(0.5f, 0.5f, w - 1.f, h - 1.f), static_cast<float>(s.radius));
+            RoundRect(card, RectF(0, 0, w, h), static_cast<float>(s.radius));
             SolidBrush bg(Argb(s.background, s.backgroundOpacity));
             g.FillPath(&bg, &card);
-            Pen edge(Color(static_cast<BYTE>(std::min(255.f, ((s.background >> 24) & 0xFF) * 0.10f * s.backgroundOpacity)), 255, 255, 255), 1.f);
-            g.DrawPath(&edge, &card);
+
+            if (bw > 0.f && ((s.border >> 24) & 0xFF) != 0)
+            {
+                GraphicsPath edge;
+                RoundRect(edge, RectF(bw / 2, bw / 2, w - bw, h - bw), std::max(0.f, static_cast<float>(s.radius) - bw / 2));
+                Pen pen(Argb(s.border, s.backgroundOpacity), bw);
+                g.DrawPath(&pen, &edge);
+            }
         }
 
         const Columns cols = ColumnsFor(s, l);
@@ -205,11 +245,12 @@ namespace tapline::overlay
                 center.SetLineAlignment(StringAlignmentCenter);
                 g.DrawString(L"♪", -1, noteFont.get(), artRect, &center, &note);
             }
+            Border(g, clip, s.artBorder, s.artBorderWidth, s.contentOpacity);
         }
         const float textWidth = cols.textW;
 
         auto titleFont = MakeFont(s.font, l.titleSize, s.bold);
-        auto subFont = MakeFont(s.font, l.subSize, false);
+        auto subFont = MakeFont(s.subFont.empty() ? s.font : s.subFont, l.subSize, false);
         const float titleH = LineHeight(*titleFont);
         const float subH = LineHeight(*subFont);
 
@@ -228,14 +269,14 @@ namespace tapline::overlay
         line.SetFormatFlags(StringFormatFlagsNoWrap);
         line.SetTrimming(StringTrimmingEllipsisCharacter);
 
-        SolidBrush text(Argb(s.text, s.contentOpacity));
-        SolidBrush secondary(Argb(s.text, 0.68f * s.contentOpacity));
-        g.DrawString(c.title.empty() ? L"Not playing" : c.title.c_str(), -1, titleFont.get(), RectF(x - 1.f, y, textWidth + 2.f, titleH), &line, &text);
+        DrawLine(g, c.title.empty() ? L"Not playing" : c.title, *titleFont, RectF(x - 1.f, y, textWidth + 2.f, titleH), line,
+            Argb(s.text, s.contentOpacity), Argb(s.titleOutline, s.contentOpacity), s.titleOutlineWidth);
         y += titleH;
 
         if (hasSub)
         {
-            g.DrawString(sub.c_str(), -1, subFont.get(), RectF(x - 1.f, y, textWidth + 2.f, subH), &line, &secondary);
+            DrawLine(g, sub, *subFont, RectF(x - 1.f, y, textWidth + 2.f, subH), line,
+                Argb(s.subText, s.contentOpacity), Argb(s.subOutline, s.contentOpacity), s.subOutlineWidth);
             y += subH;
         }
         if (bar)
@@ -245,7 +286,7 @@ namespace tapline::overlay
             const float barX = cols.barX;
             GraphicsPath track;
             RoundRect(track, RectF(barX, y, barW, l.barHeight), l.barHeight / 2);
-            SolidBrush trackBrush(Argb(s.text, 0.20f * s.contentOpacity));
+            SolidBrush trackBrush(Argb(s.barTrack, s.contentOpacity));
             g.FillPath(&trackBrush, &track);
 
             const float filled = std::round(barW * static_cast<float>(std::clamp(c.progress, 0.0, 1.0)));
@@ -256,6 +297,15 @@ namespace tapline::overlay
                 RoundRect(fill, RectF(barX, y, std::max(filled, l.barHeight), l.barHeight), l.barHeight / 2);
                 SolidBrush accent(Argb(s.accent, s.contentOpacity));
                 g.FillPath(&accent, &fill);
+            }
+            if (s.barBorderWidth > 0.f && ((s.barBorder >> 24) & 0xFF) != 0)
+            {
+                // around the whole line, outside it (so a thin line keeps its colour)
+                const float bw = s.barBorderWidth;
+                GraphicsPath edge;
+                RoundRect(edge, RectF(barX - bw / 2, y - bw / 2, barW + bw, l.barHeight + bw), l.barHeight / 2 + bw / 2);
+                Pen pen(Argb(s.barBorder, s.contentOpacity), bw);
+                g.DrawPath(&pen, &edge);
             }
         }
     }
