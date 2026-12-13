@@ -94,6 +94,7 @@ namespace tapline::airplay
                 { "password", "" },
                 { "newSender", "takeover" },
                 { "adapter", "" },
+                { "appearAs", "imac" },
             });
             context.settings.RegisterDefaults("speakers", {
                 { "device", "default" },
@@ -384,6 +385,19 @@ namespace tapline::airplay
             });
         }
 
+        // "Appear as": the model the receiver advertises; iOS draws the receiver's icon from it. Only audio
+        // devices and Macs: an Apple TV model would make iOS offer video and mirroring, which Tapline doesn't take.
+        static std::string ModelFor(const std::string& appearAs)
+        {
+            if (appearAs == "speaker") return "ShairportQt";
+            if (appearAs == "homepod") return "AudioAccessory1,1";
+            if (appearAs == "homepodmini") return "AudioAccessory5,1";
+            if (appearAs == "airportexpress") return "AirPort10,115";
+            if (appearAs == "macbook") return "MacBookPro18,3";
+            if (appearAs == "macmini") return "Macmini9,1";
+            return "iMac21,1";
+        }
+
         void ApplyReceiver()
         {
             const json r = m_context->settings.Get("receiver");
@@ -395,6 +409,7 @@ namespace tapline::airplay
             VariantValue::Key("Password").Set(c, password);
             VariantValue::Key("EnableAirPlay2").Set(c, r.value("airplay2", true));
             VariantValue::Key("ForceNativeDnsSD").Set(c, true);
+            VariantValue::Key("Model").Set(c, ModelFor(r.value("appearAs", std::string("imac"))));
             VariantValue::Key("NoMediaControl").Set(c, false);
 
             if (!VariantValue::Key("Volume").Has(c))

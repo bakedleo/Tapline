@@ -13,6 +13,19 @@
                         <TextBox x:Name="SpeakerName" Width="220" LostFocus="Name_LostFocus" KeyDown="Name_KeyDown" />
                     </c:SettingRow.Action>
                 </c:SettingRow>
+                <c:SettingRow Header="Appear as" Description="The icon iPhones and Macs show next to the name" Separator="True">
+                    <c:SettingRow.Action>
+                        <ComboBox x:Name="AppearAs" Width="220" SelectionChanged="AppearAs_Changed">
+                            <ComboBoxItem Content="iMac" Tag="imac" />
+                            <ComboBoxItem Content="MacBook" Tag="macbook" />
+                            <ComboBoxItem Content="Mac mini" Tag="macmini" />
+                            <ComboBoxItem Content="Speaker" Tag="speaker" />
+                            <ComboBoxItem Content="HomePod" Tag="homepod" />
+                            <ComboBoxItem Content="HomePod mini" Tag="homepodmini" />
+                            <ComboBoxItem Content="AirPort Express" Tag="airportexpress" />
+                        </ComboBox>
+                    </c:SettingRow.Action>
+                </c:SettingRow>
                 <c:SettingRow Header="AirPlay 2" Description="Buffered audio, multi-room with other AirPlay 2 speakers" Separator="True">
                     <c:SettingRow.Action><ToggleSwitch x:Name="Ap2" OnContent="" OffContent="" MinWidth="0" Toggled="Toggle_Changed" /></c:SettingRow.Action>
                 </c:SettingRow>

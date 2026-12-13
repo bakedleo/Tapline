@@ -144,6 +144,7 @@ namespace AirPlay2
 
         // 64-bit AirPlay feature flags
         uint64_t Features() const;
+        std::string ModelName() const;  // Tapline
 
         // status flags ("flags" / "sf" TXT records, /info): audio cable attached, a session is active
         uint32_t StatusFlags() const noexcept;

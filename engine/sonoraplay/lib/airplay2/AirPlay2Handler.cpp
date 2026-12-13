@@ -32,7 +32,8 @@ namespace AirPlay2
         constexpr uint32_t StatusAudioCableAttached = 1u << 2;
         constexpr uint32_t StatusReceiverSessionIsActive = 1u << 17;
         // the model in the TXT records ("model", "am") and in /info: senders already know the receiver by it, so it stays
-        constexpr const char* Model = "ShairportQt";
+        // the default; Tapline: the config value "Model" replaces it (the sender picks the receiver's icon by it)
+        constexpr const char* DefaultModel = "ShairportQt";
         constexpr const char* OsVersion = "15.0";
         constexpr const char* FirmwareVersion = "p20.78100.3";
 
@@ -487,6 +488,13 @@ namespace AirPlay2
         return !IsPasswordProtected(m_config);
     }
 
+    // Tapline: the advertised model can be set ("Model"), e.g. "iMac21,1" for the iMac icon on iOS
+    string Service::ModelName() const
+    {
+        const string model = VariantValue::Key("Model").TryGet<string>(m_config).value_or(string{});
+        return model.empty() ? string(DefaultModel) : model;
+    }
+
     uint64_t Service::Features() const
     {
         uint64_t features = BaseFeatures;
@@ -573,7 +581,7 @@ namespace AirPlay2
         records.emplace_back("gid", groupId);
         records.emplace_back("igl", "0");
         records.emplace_back("gcgl", groupContainsLeader ? "1" : "0");
-        records.emplace_back("model", Model);
+        records.emplace_back("model", ModelName());
         records.emplace_back("protovers", "1.1");
         records.emplace_back("pi", m_pi);
         records.emplace_back("psi", m_psi);
@@ -596,7 +604,7 @@ namespace AirPlay2
 
         records.emplace_back("ft", Hex32(features) + ","s + Hex32(features >> 32));
         records.emplace_back("sf", flags);
-        records.emplace_back("am", Model);
+        records.emplace_back("am", ModelName());
         records.emplace_back("pk", PublicKeyHex());
         records.emplace_back("vn", "65537");
         records.emplace_back("vs", SourceVersion);
@@ -806,7 +814,7 @@ namespace AirPlay2
         info.Set("pi", Plist::String(m_pi));
         info.Set("psi", Plist::String(m_psi));
         info.Set("name", Plist::String(VariantValue::Key("APname").Get<string>(m_config)));
-        info.Set("model", Plist::String(Model));
+        info.Set("model", Plist::String(ModelName()));
         info.Set("pk", Plist::Data(m_identity.PublicKey()));
         info.Set("sourceVersion", Plist::String(SourceVersion));
         info.Set("initialVolume", Plist::Real(max(-30., min(0., volume))));
