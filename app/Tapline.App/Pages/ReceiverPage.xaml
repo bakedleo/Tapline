@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="Tapline.App.Pages.ReceiverPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:c="using:Tapline.App.Controls">
+    <StackPanel>
+        <TextBlock Text="Receiver" Style="{StaticResource PageTitle}" />
+        <Border Style="{StaticResource CardBorder}">
+            <StackPanel>
+                <c:SettingRow Header="Speaker name" Description="What iPhones and Macs show in the AirPlay list">
+                    <c:SettingRow.Action>
+                        <TextBox x:Name="SpeakerName" Width="220" LostFocus="Name_LostFocus" KeyDown="Name_KeyDown" />
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow Header="AirPlay 2" Description="Buffered audio, multi-room with other AirPlay 2 speakers" Separator="True">
+                    <c:SettingRow.Action><ToggleSwitch x:Name="Ap2" OnContent="" OffContent="" MinWidth="0" Toggled="Toggle_Changed" /></c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow Header="AirPlay 1 (classic)" Description="For older devices and apps" Separator="True">
+                    <c:SettingRow.Action><ToggleSwitch x:Name="Ap1" OnContent="" OffContent="" MinWidth="0" Toggled="Toggle_Changed" /></c:SettingRow.Action>
+                </c:SettingRow>
+            </StackPanel>
+        </Border>
+        <TextBlock Text="Access" Style="{StaticResource SectionHeader}" />
+        <Border Style="{StaticResource CardBorder}">
+            <StackPanel>
+                <c:SettingRow Header="Who can play" Description="A password turns off AirPlay 2 on most receivers">
+                    <c:SettingRow.Action>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <ComboBox x:Name="Who" Width="250" SelectionChanged="Who_Changed">
+                                <ComboBoxItem Content="Anyone on this network" />
+                                <ComboBoxItem Content="Require password (AirPlay 1 only)" />
+                            </ComboBox>
+                            <PasswordBox x:Name="Password" Width="160" PlaceholderText="Password" Visibility="Collapsed" LostFocus="Password_LostFocus" />
+                        </StackPanel>
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow Header="Network adapter" Description="Advertise only on this adapter (coming in a later version)" Separator="True">
+                    <c:SettingRow.Action>
+                        <ComboBox x:Name="Adapter" Width="250" IsEnabled="False" />
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>

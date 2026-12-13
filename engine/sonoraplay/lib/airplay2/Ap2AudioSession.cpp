@@ -1,5 +1,6 @@
 #include "airplay2/Ap2AudioSession.h"
 #include "airplay2/PtpClock.h"
+#include "tap/PcmTap.h"
 #include "audio/PlaySound.h"
 #include "audio/WaveHeader.h"
 #include "SuspendInhibitor.h"
@@ -1027,6 +1028,7 @@ namespace AirPlay2
                 // drop what's not been played yet (the output drops its device buffer) and end the stream
                 m_pcm->Discard(m_headerSize);
                 m_pcm->SetMode(BlobStream::Mode::pipeClosed);
+                Tap::Flush();   // Tapline
 
                 if (m_playAudio.valid())
                 {
@@ -1069,6 +1071,7 @@ namespace AirPlay2
             {
                 // the output stops at once (it drops its device buffer as well) and stays open
                 m_pcm->Discard(m_headerSize);
+                Tap::Flush();   // Tapline
 
                 if (m_audioStarted)
                 {
@@ -1121,11 +1124,15 @@ namespace AirPlay2
         // -144 dB (mute) ... 0 dB, set by SET_PARAMETER or the app
         const int64_t volume = VariantValue::Key("Volume").TryGet<int64_t>(m_config).value_or(0);
 
-        if (force || !m_volumeValid || volume != m_volume)
+        // Tapline: the tap decides whether the speakers follow the sender's volume
+        const float gain = Tap::SpeakerGain(volume, VolumeToGain(volume));
+
+        if (force || !m_volumeValid || volume != m_volume || gain != m_speakerGain)
         {
             m_volume = volume;
             m_volumeValid = true;
-            m_pcm->SetGain(VolumeToGain(volume));
+            m_speakerGain = gain;
+            m_pcm->SetGain(gain);
         }
     }
 
@@ -1238,6 +1245,12 @@ namespace AirPlay2
         if (!m_pcm || pcm.empty())
         {
             return;
+        }
+        // Tapline: the OBS path gets the audio at unity gain, due when the speakers play it
+        {
+            const int64_t nowNs = LocalTimeNs();
+            Tap::Pcm(pcm.data(), pcm.size() / static_cast<size_t>(m_pcmFormat.channels), static_cast<uint32_t>(m_pcmFormat.sampleRate),
+                static_cast<uint16_t>(m_pcmFormat.channels), nowNs + MeasureOutput(nowNs).pipeNs);
         }
         m_writtenFrames += static_cast<int64_t>(pcm.size() / static_cast<size_t>(m_pcmFormat.channels));
 

@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="Tapline.App.Pages.RoutingPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:c="using:Tapline.App.Controls">
+    <StackPanel>
+        <TextBlock Text="Audio routing" Style="{StaticResource PageTitle}" />
+
+        <TextBlock Text="Speakers" Style="{StaticResource SectionHeader}" />
+        <Border Style="{StaticResource CardBorder}">
+            <StackPanel>
+                <c:SettingRow Header="Output device" Description="Follows Windows when you change your default">
+                    <c:SettingRow.Action>
+                        <ComboBox x:Name="Device" MinWidth="260" SelectionChanged="Device_Changed" DisplayMemberPath="Name" />
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow Header="Use AirPlay volume" Description="The sender's slider controls this output" Separator="True">
+                    <c:SettingRow.Action>
+                        <ToggleSwitch x:Name="SpeakerFollow" OnContent="" OffContent="" MinWidth="0" Toggled="SpeakerFollow_Toggled" />
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow Header="Level" Description="Live meter" Separator="True">
+                    <c:SettingRow.Action>
+                        <ProgressBar x:Name="SpeakerMeter" Width="180" Maximum="100" />
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+            </StackPanel>
+        </Border>
+
+        <TextBlock Text="OBS feed (Tapline AirPlay source)" Style="{StaticResource SectionHeader}" />
+        <Border Style="{StaticResource CardBorder}">
+            <StackPanel>
+                <c:SettingRow Header="Send audio to OBS" Description="Feeds every Tapline AirPlay source in OBS">
+                    <c:SettingRow.Action>
+                        <ToggleSwitch x:Name="ObsEnabled" OnContent="" OffContent="" MinWidth="0" Toggled="Obs_Toggled" />
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow Header="Follow AirPlay volume" Description="Off keeps a fixed level whatever the sender does" Separator="True">
+                    <c:SettingRow.Action>
+                        <ToggleSwitch x:Name="ObsFollow" OnContent="" OffContent="" MinWidth="0" Toggled="Obs_Toggled" />
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow Header="OBS feed level" Description="Gain before OBS; OBS's own fader still works" Separator="True">
+                    <c:SettingRow.Action>
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <Slider x:Name="ObsGain" Width="180" Minimum="-30" Maximum="6" StepFrequency="1" ValueChanged="ObsGain_Changed" />
+                            <TextBlock x:Name="ObsGainText" MinWidth="56" TextAlignment="Right" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow Header="Follow sender mute and pause" Description="Silence the OBS feed when the sender mutes" Separator="True">
+                    <c:SettingRow.Action>
+                        <ToggleSwitch x:Name="ObsMute" OnContent="" OffContent="" MinWidth="0" Toggled="Obs_Toggled" />
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow Header="Peak limiter at −1 dBFS" Description="Avoids clipping when gain is above 0 dB" Separator="True">
+                    <c:SettingRow.Action>
+                        <ToggleSwitch x:Name="ObsLimiter" OnContent="" OffContent="" MinWidth="0" Toggled="Obs_Toggled" />
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow Header="Level" Description="The stream's own rate · 32-bit float · stereo" Separator="True">
+                    <c:SettingRow.Action>
+                        <ProgressBar x:Name="ObsMeter" Width="180" Maximum="100" />
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>

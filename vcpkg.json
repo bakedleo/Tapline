@@ -1,0 +1,19 @@
+{
+  "name": "tapline",
+  "version": "0.1.0",
+  "description": "Tapline: AirPlay 1/2 audio receiver for Windows with an OBS source",
+  "license": "GPL-3.0-only",
+  "dependencies": [
+    "openssl",
+    "spdlog",
+    "sockpp",
+    "nlohmann-json",
+    "gtest",
+    {
+      "name": "ffmpeg",
+      "default-features": false,
+      "features": [ "avcodec", "swresample" ]
+    }
+  ],
+  "builtin-baseline": "085a2c3559229d0f0828d8eabc5d8acecefef2ba"
+}

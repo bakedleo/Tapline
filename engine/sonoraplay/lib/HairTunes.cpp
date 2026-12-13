@@ -1,5 +1,6 @@
 #include "HairTunes.h"
 #include "AlacDecoder.h"
+#include "tap/PcmTap.h"
 #include "Trim.h"
 #include "definitions.h"
 #include <spdlog/spdlog.h>
@@ -430,6 +431,7 @@ void HairTunes::RunQueue() noexcept
     int64_t volumeDb = keyVolume.Get<int64_t>(m_config);
 
     future<int> playAudio;
+    float speakerGain = 1.f;   // Tapline: the gain set on the output
     SharedPtr<BlobStream> streamPCM;
 
     try
@@ -437,7 +439,8 @@ void HairTunes::RunQueue() noexcept
         streamPCM = MakeShared<BlobStream>();
 
         streamPCM->SetMode(BlobStream::Mode::pipeOpen);
-        streamPCM->SetGain(VolumeToGain(volumeDb));
+        speakerGain = Tap::SpeakerGain(volumeDb, VolumeToGain(volumeDb));
+        streamPCM->SetGain(speakerGain);
 
         Audio::WaveHeader hdrWav;
 
@@ -637,10 +640,14 @@ void HairTunes::RunQueue() noexcept
             // pick up volume changes as long as we're unlocked
             const int64_t volumeDbNew = keyVolume.Get<int64_t>(m_config);
 
-            if (volumeDb != volumeDbNew)
+            // Tapline: the tap decides whether the speakers follow the sender's volume
+            const float speakerGainNew = Tap::SpeakerGain(volumeDbNew, VolumeToGain(volumeDbNew));
+
+            if (volumeDb != volumeDbNew || speakerGain != speakerGainNew)
             {
                 volumeDb = volumeDbNew;
-                streamPCM->SetGain(VolumeToGain(volumeDb));
+                speakerGain = speakerGainNew;
+                streamPCM->SetGain(speakerGain);
             }
 
             // lock before we loop
@@ -749,6 +756,9 @@ void HairTunes::WritePcm(BlobStream& stream, const uint8_t* data, size_t size, b
         {
             m_drift.Reset();
         }
+        // Tapline: the OBS path gets the audio at unity gain, due when the speakers play it
+        Tap::Pcm16(samples, frames, static_cast<uint32_t>(m_samplingRate), NUM_CHANNELS,
+            Tap::NowNs() + static_cast<int64_t>(double(stream.GetSize()) * 1e9 / (double(m_samplingRate) * SAMPLE_FACTOR)));
         stream.Write(samples, static_cast<ULONG>(frames * SAMPLE_FACTOR), nullptr);
 
         // the end of this packet: the source for concealing a lost packet
@@ -774,6 +784,8 @@ void HairTunes::WritePcm(BlobStream& stream, const uint8_t* data, size_t size, b
                 PcmTools::ConcealFrame(i == 0 && m_lastFrameCount ? m_lastFrame.data() : nullptr, m_lastFrameCount,
                     NUM_CHANNELS, m_pcmScratch.data(), frames);
 
+                Tap::Pcm16(m_pcmScratch.data(), frames, static_cast<uint32_t>(m_samplingRate), NUM_CHANNELS,   // Tapline
+                    Tap::NowNs() + static_cast<int64_t>(double(stream.GetSize()) * 1e9 / (double(m_samplingRate) * SAMPLE_FACTOR)));
                 stream.Write(m_pcmScratch.data(), static_cast<ULONG>(frames * SAMPLE_FACTOR), nullptr);
             }
             m_lastFrameCount = 0;
@@ -814,6 +826,7 @@ void HairTunes::Flush(unsigned int seq /*= 0*/) noexcept
     {
         // pause, seek, next track: what is waiting for the sound card must not be heard anymore either
         m_streamPCM->Discard(Audio::WaveHeader{}.mySize());
+        Tap::Flush();   // Tapline
         m_outputDiscarded = true;
     }
     m_gapPending = false;

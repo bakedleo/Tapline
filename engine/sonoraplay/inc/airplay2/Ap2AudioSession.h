@@ -293,6 +293,7 @@ namespace AirPlay2
         int64_t                             m_lastVolumeCheckNs{ 0 };
         int64_t                             m_volume{ 0 };
         bool                                m_volumeValid{ false };
+        float                               m_speakerGain{ 1.f };   // Tapline: the gain last set on the output
         bool                                m_timerResolution{ false };
         std::unique_ptr<SuspendInhibitor>   m_inhibitor;
         std::unique_ptr<Ap2Decoder>         m_decoder;

@@ -1,0 +1,172 @@
+#include "tapline/core/AudioRing.h"
+
+#include <spdlog/spdlog.h>
+#include <windows.h>
+#include <sddl.h>
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+
+namespace tapline::core
+{
+    namespace
+    {
+        // SYSTEM and Administrators: all; everyone signed in (OBS runs as the user): read
+        constexpr wchar_t RingSddl[] = L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GR;;;AU)";
+    }
+
+    int64_t SteadyNowNs() noexcept
+    {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    AudioRingWriter::AudioRingWriter(bool global)
+    {
+        PSECURITY_DESCRIPTOR sd = nullptr;
+        ::ConvertStringSecurityDescriptorToSecurityDescriptorW(RingSddl, SDDL_REVISION_1, &sd, nullptr);
+        SECURITY_ATTRIBUTES sa{ sizeof(sa), sd, FALSE };
+
+        const uint64_t size = TAPLINE_RING_SIZE;
+        const wchar_t* name = global ? TAPLINE_RING_NAME_GLOBAL : TAPLINE_RING_NAME_LOCAL;
+        m_mapping = ::CreateFileMappingW(INVALID_HANDLE_VALUE, sd ? &sa : nullptr, PAGE_READWRITE,
+            static_cast<DWORD>(size >> 32), static_cast<DWORD>(size), name);
+        ::LocalFree(sd);
+
+        if (!m_mapping)
+        {
+            spdlog::error("obs feed: can't create the shared memory {}: {}", global ? "Global" : "Local", ::GetLastError());
+            return;
+        }
+        m_header = static_cast<tapline_ring_header*>(::MapViewOfFile(m_mapping, FILE_MAP_ALL_ACCESS, 0, 0, size));
+
+        if (!m_header)
+        {
+            spdlog::error("obs feed: can't map the shared memory: {}", ::GetLastError());
+            return;
+        }
+        // a new writer: start over (readers notice the new magic/sequence and resync)
+        const int32_t readers = m_header->magic == TAPLINE_RING_MAGIC ? m_header->readers : 0;
+        std::memset(m_header, 0, sizeof(tapline_ring_header));
+        m_header->version = TAPLINE_RING_VERSION;
+        m_header->block_count = TAPLINE_RING_BLOCKS;
+        m_header->block_frames = TAPLINE_BLOCK_FRAMES;
+        m_header->service_pid = ::GetCurrentProcessId();
+        m_header->readers = readers;
+        m_header->heartbeat_ns = SteadyNowNs();
+
+        for (uint32_t i = 0; i < TAPLINE_RING_BLOCKS; ++i)
+        {
+            tapline_ring_block(m_header, i)->seq = TAPLINE_SEQ_WRITING;
+        }
+        std::atomic_thread_fence(std::memory_order_release);
+        m_header->magic = TAPLINE_RING_MAGIC;
+        spdlog::info("obs feed: shared memory ready ({} KB)", size / 1024);
+    }
+
+    AudioRingWriter::~AudioRingWriter()
+    {
+        if (m_header)
+        {
+            m_header->heartbeat_ns = 0;
+            m_header->flags = 0;
+            ::UnmapViewOfFile(m_header);
+        }
+        if (m_mapping)
+        {
+            ::CloseHandle(m_mapping);
+        }
+    }
+
+    void AudioRingWriter::Write(const float* samples, size_t frames, uint32_t sampleRate, uint16_t channels, int64_t dueNs, bool silent) noexcept
+    {
+        if (!m_header || !samples || !frames || channels == 0 || sampleRate == 0)
+        {
+            return;
+        }
+        const std::lock_guard<std::mutex> guard(m_mtx);
+        const uint16_t outChannels = static_cast<uint16_t>(std::min<uint32_t>(channels, TAPLINE_MAX_CHANNELS));
+
+        while (frames)
+        {
+            const uint32_t count = static_cast<uint32_t>(std::min<size_t>(frames, TAPLINE_BLOCK_FRAMES));
+            const int64_t seq = m_header->write_seq;
+            tapline_block* block = tapline_ring_block(m_header, seq);
+
+            block->seq = TAPLINE_SEQ_WRITING;
+            std::atomic_thread_fence(std::memory_order_release);
+
+            block->due_ns = dueNs;
+            block->sample_rate = sampleRate;
+            block->channels = outChannels;
+            block->flags = silent ? TAPLINE_BLOCK_SILENT : 0;
+            block->frames = count;
+            block->flush_epoch = m_header->flush_epoch;
+
+            if (channels == outChannels)
+            {
+                std::memcpy(block->data, samples, sizeof(float) * count * channels);
+            }
+            else
+            {
+                for (uint32_t f = 0; f < count; ++f)
+                {
+                    for (uint16_t c = 0; c < outChannels; ++c)
+                    {
+                        block->data[f * outChannels + c] = samples[f * channels + c];
+                    }
+                }
+            }
+            std::atomic_thread_fence(std::memory_order_release);
+            block->seq = seq;
+            m_header->write_seq = seq + 1;
+
+            samples += static_cast<size_t>(count) * channels;
+            frames -= count;
+            dueNs += static_cast<int64_t>(count) * 1'000'000'000LL / sampleRate;
+        }
+    }
+
+    void AudioRingWriter::Flush() noexcept
+    {
+        if (!m_header)
+        {
+            return;
+        }
+        const std::lock_guard<std::mutex> guard(m_mtx);
+        m_header->flush_seq = m_header->write_seq;
+        std::atomic_thread_fence(std::memory_order_release);
+        m_header->flush_epoch = m_header->flush_epoch + 1;
+    }
+
+    void AudioRingWriter::SetFlags(uint32_t set, uint32_t clear) noexcept
+    {
+        if (m_header)
+        {
+            const std::lock_guard<std::mutex> guard(m_mtx);
+            m_header->flags = (m_header->flags & ~clear) | set;
+        }
+    }
+
+    void AudioRingWriter::SetSender(const std::string& name) noexcept
+    {
+        if (m_header)
+        {
+            const std::lock_guard<std::mutex> guard(m_mtx);
+            std::memset(m_header->sender, 0, sizeof(m_header->sender));
+            std::memcpy(m_header->sender, name.data(), std::min(name.size(), sizeof(m_header->sender) - 1));
+        }
+    }
+
+    void AudioRingWriter::Heartbeat() noexcept
+    {
+        if (m_header)
+        {
+            m_header->heartbeat_ns = SteadyNowNs();
+        }
+    }
+
+    int AudioRingWriter::Readers() const noexcept
+    {
+        return m_header ? m_header->readers : 0;
+    }
+}

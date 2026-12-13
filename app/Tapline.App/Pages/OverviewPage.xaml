@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="Tapline.App.Pages.OverviewPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:c="using:Tapline.App.Controls">
+    <StackPanel>
+        <TextBlock Text="Overview" Style="{StaticResource PageTitle}" />
+        <Border Style="{StaticResource CardBorder}">
+            <StackPanel Orientation="Horizontal" Spacing="16" Padding="16">
+                <Border Width="86" Height="86" CornerRadius="8">
+                    <Border.Background>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                            <GradientStop Color="#FFD6E0" Offset="0" />
+                            <GradientStop Color="#00A86B" Offset="1" />
+                        </LinearGradientBrush>
+                    </Border.Background>
+                    <Image x:Name="Artwork" Stretch="UniformToFill" />
+                </Border>
+                <StackPanel VerticalAlignment="Center">
+                    <Border Style="{StaticResource Pill}" HorizontalAlignment="Left">
+                        <TextBlock x:Name="StatePill" FontSize="12" FontWeight="SemiBold" Text="Waiting" />
+                    </Border>
+                    <TextBlock x:Name="Track" FontSize="17" FontWeight="SemiBold" Margin="0,6,0,0" Text="Nothing playing" />
+                    <TextBlock x:Name="Artist" Opacity="0.75" />
+                    <TextBlock x:Name="Connection" Opacity="0.75" FontSize="12.5" Margin="0,4,0,0" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+        <Border Style="{StaticResource CardBorder}">
+            <StackPanel>
+                <c:SettingRow x:Name="SpeakersRow" Header="Speakers">
+                    <c:SettingRow.Action><ProgressBar x:Name="SpeakerMeter" Width="180" Maximum="100" /></c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow x:Name="ObsRow" Header="OBS feed" Separator="True">
+                    <c:SettingRow.Action><ProgressBar x:Name="ObsMeter" Width="180" Maximum="100" /></c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow Header="Sender volume" Description="Set on the iPhone; affects speakers only" Separator="True">
+                    <c:SettingRow.Action><TextBlock x:Name="SenderVolume" Text="0 dB" /></c:SettingRow.Action>
+                </c:SettingRow>
+            </StackPanel>
+        </Border>
+        <Border Style="{StaticResource CardBorder}">
+            <c:SettingRow x:Name="ServiceRow" Header="Service">
+                <c:SettingRow.Action><Button Content="Restart" Click="Restart_Click" /></c:SettingRow.Action>
+            </c:SettingRow>
+        </Border>
+    </StackPanel>
+</UserControl>

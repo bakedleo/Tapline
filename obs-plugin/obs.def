@@ -1,0 +1,15 @@
+; The libobs functions the Tapline AirPlay source uses; the import library is generated from this list,
+; so the plugin builds without building OBS. obs.dll exports all of them.
+LIBRARY obs.dll
+EXPORTS
+    blog
+    os_gettime_ns
+    obs_register_source_s
+    obs_source_output_audio
+    obs_properties_create
+    obs_properties_add_text
+    obs_properties_add_button2
+    obs_property_set_long_description
+    obs_get_version_string
+    bmalloc
+    bfree
