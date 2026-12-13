@@ -22,3 +22,39 @@ EXPORTS
     obs_property_list_add_string
     obs_data_get_string
     obs_data_set_default_string
+    obs_properties_add_int_slider
+    obs_property_int_set_suffix
+    obs_properties_add_color_alpha
+    obs_properties_add_font
+    obs_properties_get
+    obs_property_set_modified_callback
+    obs_property_set_visible
+    obs_data_get_int
+    obs_data_set_default_int
+    obs_data_get_obj
+    obs_data_release
+    obs_data_create
+    obs_data_set_string
+    obs_data_set_int
+    obs_data_set_default_obj
+    obs_find_module_file
+    obs_enter_graphics
+    obs_leave_graphics
+    obs_get_base_effect
+    gs_effect_create_from_file
+    gs_effect_destroy
+    gs_effect_get_param_by_name
+    gs_effect_set_texture
+    gs_effect_set_float
+    gs_effect_loop
+    gs_texture_create
+    gs_texture_destroy
+    gs_texture_set_image
+    gs_draw_sprite
+    gs_blend_state_push
+    gs_blend_state_pop
+    gs_blend_function
+    gs_matrix_push
+    gs_matrix_pop
+    gs_matrix_translate3f
+    gs_matrix_scale3f

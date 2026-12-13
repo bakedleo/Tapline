@@ -22,8 +22,6 @@ public sealed partial class ReceiverPage : UserControl, IPage
             _savedName = SpeakerName.Text = r?["name"]?.GetValue<string>() ?? "";
             var appearAs = r?["appearAs"]?.GetValue<string>() ?? "speaker";
             AppearAs.SelectedItem = AppearAs.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == appearAs) ?? AppearAs.Items[0];
-            var formats = r?["formats"]?.GetValue<string>() ?? "any";
-            Formats.SelectedItem = Formats.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == formats) ?? Formats.Items[0];
             Ap2.IsOn = r?["airplay2"]?.GetValue<bool>() ?? true;
             Ap1.IsOn = r?["airplay1"]?.GetValue<bool>() ?? true;
             var hasPassword = r?["hasPassword"]?.GetValue<bool>() ?? false;
@@ -65,12 +63,6 @@ public sealed partial class ReceiverPage : UserControl, IPage
     {
         if (_loading || AppearAs.SelectedItem is not ComboBoxItem item) return;
         await Ui.Try(() => Receivers.SetAsync(new JsonObject { ["appearAs"] = (string)item.Tag }));
-    }
-
-    async void Formats_Changed(object sender, SelectionChangedEventArgs e)
-    {
-        if (_loading || Formats.SelectedItem is not ComboBoxItem item) return;
-        await Ui.Try(() => Receivers.SetAsync(new JsonObject { ["formats"] = (string)item.Tag }));
     }
 
     async void Toggle_Changed(object sender, RoutedEventArgs e)

@@ -7,6 +7,8 @@
 OBS_DECLARE_MODULE()
 
 extern struct obs_source_info tapline_source_info;
+void tapline_overlay_load(void);
+void tapline_overlay_unload(void);
 
 MODULE_EXPORT const char *obs_module_name(void)
 {
@@ -21,6 +23,12 @@ MODULE_EXPORT const char *obs_module_description(void)
 bool obs_module_load(void)
 {
 	obs_register_source(&tapline_source_info);
+	tapline_overlay_load();
 	blog(LOG_INFO, "[tapline-airplay] loaded, version %s (OBS %s)", TAPLINE_PLUGIN_VERSION, obs_get_version_string());
 	return true;
+}
+
+void obs_module_unload(void)
+{
+	tapline_overlay_unload();
 }

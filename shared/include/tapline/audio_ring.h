@@ -106,6 +106,50 @@ typedef struct tapline_directory {
 } tapline_directory;
 #pragma pack(pop)
 
+/*
+ * Now playing (Global\TaplineMeta.<id>): the track, the cover and the progress of a receiver, for the
+ * "Tapline Now Playing" overlay source. The writer bumps "change" to odd, writes, bumps it to even;
+ * a reader copies what it needs and checks "change" again (seqlock). The cover (art_size bytes, JPEG or
+ * PNG) follows the header; readers copy it only when art_version changed.
+ */
+#define TAPLINE_META_NAME_GLOBAL L"Global\\TaplineMeta" /* + L"." + the receiver's id */
+#define TAPLINE_META_NAME_LOCAL L"Local\\TaplineMeta"
+#define TAPLINE_META_MAGIC 0x3154454Du /* 'MET1' */
+#define TAPLINE_META_VERSION 1u
+#define TAPLINE_META_TEXT_CHARS 256u
+#define TAPLINE_META_HEADER_SIZE 4096u
+#define TAPLINE_META_ART_MAX (4u * 1024u * 1024u)
+#define TAPLINE_META_SIZE (TAPLINE_META_HEADER_SIZE + TAPLINE_META_ART_MAX)
+
+#define TAPLINE_META_PLAYING 0x1u  /* audio is arriving */
+#define TAPLINE_META_PROGRESS 0x2u /* position_ms / duration_ms are known */
+
+#pragma pack(push, 8)
+typedef struct tapline_meta {
+	uint32_t magic;               /* TAPLINE_META_MAGIC */
+	uint32_t version;             /* TAPLINE_META_VERSION */
+	volatile uint32_t change;     /* seqlock: odd while written */
+	volatile uint32_t flags;      /* TAPLINE_META_* */
+	volatile uint32_t track_version; /* +1 when title, artist or album change */
+	volatile uint32_t art_version;   /* +1 when the cover changes */
+	volatile uint32_t art_size;      /* 0: no cover */
+	uint32_t reserved0;
+	volatile int64_t position_ms;    /* the position at position_at_ns */
+	volatile int64_t position_at_ns; /* QPC clock (ns); while playing, the position moves on from here */
+	volatile int64_t duration_ms;
+	volatile int64_t heartbeat_ns;
+	char title[TAPLINE_META_TEXT_CHARS];  /* UTF-8, NUL-terminated */
+	char artist[TAPLINE_META_TEXT_CHARS];
+	char album[TAPLINE_META_TEXT_CHARS];
+	char art_type[32];                    /* MIME type, e.g. image/jpeg */
+} tapline_meta;
+#pragma pack(pop)
+
+static inline uint8_t *tapline_meta_art(tapline_meta *meta)
+{
+	return (uint8_t *)meta + TAPLINE_META_HEADER_SIZE;
+}
+
 static inline tapline_block *tapline_ring_block(tapline_ring_header *header, int64_t seq)
 {
 	tapline_block *blocks = (tapline_block *)(header + 1);

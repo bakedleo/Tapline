@@ -5,10 +5,10 @@ target_include_directories(fakeobs PRIVATE compat ${CMAKE_SOURCE_DIR}/obs-plugin
 target_compile_definitions(fakeobs PRIVATE _CRT_SECURE_NO_WARNINGS)
 target_compile_options(fakeobs PRIVATE /wd4201 /wd4244 /wd4267 /wd4100)
 
-add_executable(TaplineObsHarness harness.cpp)
-target_include_directories(TaplineObsHarness PRIVATE ${CMAKE_SOURCE_DIR}/obs-plugin/compat ${TAPLINE_OBS_DIR}/libobs)
+add_executable(TaplineObsHarness harness.cpp ${CMAKE_SOURCE_DIR}/obs-plugin/src/overlay-card.cpp)
+target_include_directories(TaplineObsHarness PRIVATE ${CMAKE_SOURCE_DIR}/obs-plugin/compat ${CMAKE_SOURCE_DIR}/obs-plugin/src ${TAPLINE_OBS_DIR}/libobs)
 target_compile_options(TaplineObsHarness PRIVATE /wd4201 /wd4244 /wd4267)
-target_link_libraries(TaplineObsHarness PRIVATE TaplineCore fakeobs)
+target_link_libraries(TaplineObsHarness PRIVATE TaplineCore fakeobs gdiplus shlwapi)
 add_dependencies(TaplineObsHarness tapline-airplay)
 # the plugin next to the harness and the fake obs.dll
 add_custom_command(TARGET TaplineObsHarness POST_BUILD

@@ -101,6 +101,9 @@
       <Component Id="ObsPluginManifest" Directory="ObsPluginData" Guid="B5D2F8A1-6C3E-4F97-8A0B-2E4C6D8F1A37">
         <File Id="ObsPluginManifestShared" Name="manifest.json" Source="$(StageDir)\obs-plugin\tapline-airplay\data\manifest.json" KeyPath="yes" />
       </Component>
+      <Component Id="ObsPluginEffect" Directory="ObsPluginData" Guid="E3A7C915-4B2D-4F68-9D1E-7C5B3A2F6D84">
+        <File Id="ObsPluginEffectShared" Name="overlay.effect" Source="$(StageDir)\obs-plugin\tapline-airplay\data\overlay.effect" KeyPath="yes" />
+      </Component>
       <Component Id="ObsPluginDll" Directory="ObsPluginBin" Guid="4D8C2E61-7B3A-4F59-A1E0-9C6B2D4F8A13">
         <File Id="ObsPluginDllLegacy" Name="tapline-airplay.dll" Source="$(StageDir)\obs-plugin\tapline-airplay\bin\64bit\tapline-airplay.dll" KeyPath="yes" />
       </Component>

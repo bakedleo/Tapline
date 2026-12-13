@@ -58,8 +58,19 @@ name, seqlock `change` counter, heartbeat). The OBS source reads the list for it
 falls back to `Local\` names; the plugin tries both. Signed-in users can map the rings read/write (the reader count).
 `tests/obs-harness` runs the plugin against a stand-in obs.dll (picking, switching, removing, following the volume).
 
-"Audio formats" per receiver (`formats`: any / lossless / lossy) sets the `supportedFormats` of /info. The sender
-picks among them; Apple Music on iOS sends AAC in buffered mode even for lossless tracks.
+Senders pick the audio format (AAC or ALAC); Apple Music on iOS sends AAC in buffered mode even for lossless tracks.
+
+## Now Playing overlay (0.1.8)
+
+The plugin has a second source, "Tapline Now Playing" (`tapline_now_playing`, obs-plugin/src/tapline-overlay.cpp): a card
+with cover, title, artist (and album), and a progress line when the sender reports its position. The service writes
+each receiver's track, cover and progress to `Global\TaplineMeta.<id>` (audio_ring.h, `tapline_meta`; seqlock,
+cover after a 4 KB header). The card is drawn with GDI+ (overlay-card.cpp) into a texture and redrawn when the content
+or the progress line changes; show rules (while playing, for N seconds on a track change, always), appear/disappear
+animations and opacity are applied when it is drawn (data/overlay.effect). `tests/obs-harness` also checks the show
+rules and writes preview images (previews\overlay-*.png; copies in docs/images).
+
+![Now Playing card](images/overlay-dark.png)
 
 ## The app
 

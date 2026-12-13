@@ -58,5 +58,37 @@ namespace tapline::core
         std::mutex m_mtx;
     };
 
+    // Now playing of one receiver (Global\TaplineMeta.<id>), for the OBS overlay source.
+    class NowPlayingWriter
+    {
+    public:
+        NowPlayingWriter(bool global, const std::string& id);
+        ~NowPlayingWriter();
+        NowPlayingWriter(const NowPlayingWriter&) = delete;
+        NowPlayingWriter& operator=(const NowPlayingWriter&) = delete;
+
+        bool IsOpen() const noexcept { return m_meta != nullptr; }
+
+        void SetTrack(const std::string& title, const std::string& artist, const std::string& album) noexcept;
+        void SetArt(const uint8_t* data, size_t size, const std::string& type) noexcept;
+        // positionMs < 0 or durationMs <= 0: no progress
+        void SetProgress(bool playing, int64_t positionMs, int64_t durationMs) noexcept;
+        void Heartbeat() noexcept;
+
+    private:
+        void Begin() noexcept;
+        void End() noexcept;
+
+        void* m_mapping = nullptr;
+        tapline_meta* m_meta = nullptr;
+        std::mutex m_mtx;
+        // the progress last written, to move it on only when the sender's position differs from the prediction
+        bool m_playing = false;
+        bool m_hasProgress = false;
+        int64_t m_positionMs = 0;
+        int64_t m_atNs = 0;
+        int64_t m_durationMs = 0;
+    };
+
     int64_t SteadyNowNs() noexcept;
 }

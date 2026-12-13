@@ -67,8 +67,6 @@ namespace tapline::airplay
                 { "airplay2", true },
                 { "airplay1", true },
                 { "password", "" },
-                // the audio formats offered to senders: "any" (AAC and ALAC, the sender picks), "lossless", "lossy"
-                { "formats", "any" },
                 { "speakers", {
                     { "device", "default" },
                     { "followVolume", true },
@@ -167,6 +165,7 @@ namespace tapline::airplay
         {
             m_ring = std::make_shared<core::AudioRingWriter>(context.globalObjects, m_id);
             m_feed = std::make_unique<ObsFeed>(m_ring);
+            m_nowPlaying = std::make_unique<core::NowPlayingWriter>(context.globalObjects, m_id);
             m_engineConfig = MakeShared<ValueCollection>();
             VariantValue::Key("TapId").Set(m_engineConfig, m_tapId);
             LoadIdentity();
@@ -228,7 +227,7 @@ namespace tapline::airplay
             ApplySpeakers();
             ApplyObs();
 
-            for (const char* key : { "name", "appearAs", "airplay1", "airplay2", "password", "formats", "speakers" })
+            for (const char* key : { "name", "appearAs", "airplay1", "airplay2", "password", "speakers" })
             {
                 if (old.value(key, json()) != now.value(key, json()))
                 {
@@ -280,6 +279,14 @@ namespace tapline::airplay
             m_ring->Heartbeat();
             m_ring->SetSenderGain(ObsFeed::SenderVolumeToGain(SenderVolume()));
             m_ring->SetFlags(Receiving(5s) ? TAPLINE_FLAG_SESSION : 0, Receiving(5s) ? 0 : TAPLINE_FLAG_SESSION);
+
+            // now playing (the OBS overlay): the position from the sender's progress, if it sends one
+            m_nowPlaying->Heartbeat();
+            int duration = 0, position = 0;
+            std::string client;
+            auto server = Server();
+            const bool progress = server && server->GetProgress(duration, position, client) && duration > 0;
+            m_nowPlaying->SetProgress(Receiving(1500ms), progress ? int64_t{ position } * 1000 : -1, progress ? int64_t{ duration } * 1000 : 0);
             return identityChanged;
         }
 
@@ -422,6 +429,7 @@ namespace tapline::airplay
         {
             const std::lock_guard<std::mutex> guard(m_stateMtx);
             m_track = std::move(dmapInfo);
+            m_nowPlaying->SetTrack(m_track.track, m_track.artist, m_track.album);
             m_statusDirty = true;
         }
 
@@ -433,6 +441,7 @@ namespace tapline::airplay
                 m_artwork.assign(reinterpret_cast<const uint8_t*>(data), reinterpret_cast<const uint8_t*>(data) + dataLen);
                 m_artworkType = std::move(imageType);
                 ++m_artworkVersion;
+                m_nowPlaying->SetArt(m_artwork.data(), m_artwork.size(), m_artworkType);
                 m_statusDirty = true;
             }
             catch (...)
@@ -484,7 +493,6 @@ namespace tapline::airplay
             VariantValue::Key("EnableAirPlay2").Set(c, r.value("airplay2", true));
             VariantValue::Key("ForceNativeDnsSD").Set(c, true);
             VariantValue::Key("Model").Set(c, ModelFor(r.value("appearAs", std::string("speaker"))));
-            VariantValue::Key("AudioFormats").Set(c, r.value("formats", std::string("any")));
             VariantValue::Key("NoMediaControl").Set(c, false);
 
             if (!VariantValue::Key("Volume").Has(c))
@@ -624,6 +632,7 @@ namespace tapline::airplay
 
         std::shared_ptr<core::AudioRingWriter> m_ring;
         std::unique_ptr<ObsFeed> m_feed;
+        std::unique_ptr<core::NowPlayingWriter> m_nowPlaying;
         SharedPtr<IValueCollection> m_engineConfig;
         std::shared_ptr<Tap::IPcmTap> m_tapHolder;
 
@@ -782,12 +791,6 @@ namespace tapline::airplay
             if (appearAs != "homepod" && appearAs != "homepodmini")
             {
                 entry["appearAs"] = "speaker";
-            }
-            const std::string formats = entry.value("formats", std::string());
-
-            if (formats != "lossless" && formats != "lossy")
-            {
-                entry["formats"] = "any";
             }
 
             if (entry["name"].get<std::string>().empty())

@@ -119,6 +119,145 @@ namespace tapline::core
         }
     }
 
+    NowPlayingWriter::NowPlayingWriter(bool global, const std::string& id)
+    {
+        const std::wstring name = std::wstring(global ? TAPLINE_META_NAME_GLOBAL : TAPLINE_META_NAME_LOCAL) + L"." +
+            std::wstring(id.begin(), id.end());
+        m_mapping = CreateShared(name, TAPLINE_META_SIZE);
+
+        if (!m_mapping)
+        {
+            spdlog::error("now playing: can't create the shared memory: {}", ::GetLastError());
+            return;
+        }
+        m_meta = static_cast<tapline_meta*>(::MapViewOfFile(m_mapping, FILE_MAP_ALL_ACCESS, 0, 0, TAPLINE_META_SIZE));
+
+        if (!m_meta)
+        {
+            ::CloseHandle(m_mapping);
+            m_mapping = nullptr;
+            return;
+        }
+        std::memset(m_meta, 0, TAPLINE_META_HEADER_SIZE);
+        m_meta->version = TAPLINE_META_VERSION;
+        m_meta->heartbeat_ns = SteadyNowNs();
+        std::atomic_thread_fence(std::memory_order_release);
+        m_meta->magic = TAPLINE_META_MAGIC;
+    }
+
+    NowPlayingWriter::~NowPlayingWriter()
+    {
+        if (m_meta)
+        {
+            m_meta->heartbeat_ns = 0;
+            ::UnmapViewOfFile(m_meta);
+        }
+        if (m_mapping)
+        {
+            ::CloseHandle(m_mapping);
+        }
+    }
+
+    void NowPlayingWriter::Begin() noexcept
+    {
+        m_meta->change = m_meta->change + 1;
+        std::atomic_thread_fence(std::memory_order_release);
+    }
+
+    void NowPlayingWriter::End() noexcept
+    {
+        std::atomic_thread_fence(std::memory_order_release);
+        m_meta->change = m_meta->change + 1;
+    }
+
+    void NowPlayingWriter::SetTrack(const std::string& title, const std::string& artist, const std::string& album) noexcept
+    {
+        if (!m_meta)
+        {
+            return;
+        }
+        const std::lock_guard<std::mutex> guard(m_mtx);
+
+        if (title == m_meta->title && artist == m_meta->artist && album == m_meta->album)
+        {
+            return;
+        }
+        Begin();
+        CopyText(m_meta->title, sizeof(m_meta->title), title);
+        CopyText(m_meta->artist, sizeof(m_meta->artist), artist);
+        CopyText(m_meta->album, sizeof(m_meta->album), album);
+        m_meta->track_version = m_meta->track_version + 1;
+        End();
+    }
+
+    void NowPlayingWriter::SetArt(const uint8_t* data, size_t size, const std::string& type) noexcept
+    {
+        if (!m_meta)
+        {
+            return;
+        }
+        const std::lock_guard<std::mutex> guard(m_mtx);
+
+        if (size > TAPLINE_META_ART_MAX)
+        {
+            spdlog::info("now playing: cover of {} bytes left out (too large)", size);
+            size = 0;
+        }
+        Begin();
+        if (size > 0 && data)
+        {
+            std::memcpy(tapline_meta_art(m_meta), data, size);
+        }
+        m_meta->art_size = static_cast<uint32_t>(data ? size : 0);
+        CopyText(m_meta->art_type, sizeof(m_meta->art_type), type);
+        m_meta->art_version = m_meta->art_version + 1;
+        End();
+    }
+
+    void NowPlayingWriter::SetProgress(bool playing, int64_t positionMs, int64_t durationMs) noexcept
+    {
+        if (!m_meta)
+        {
+            return;
+        }
+        const std::lock_guard<std::mutex> guard(m_mtx);
+        const int64_t now = SteadyNowNs();
+        const bool has = positionMs >= 0 && durationMs > 0;
+
+        // the sender's position comes in whole seconds: keep the anchor while it agrees with the prediction
+        const int64_t predicted = m_positionMs + (m_playing ? (now - m_atNs) / 1'000'000 : 0);
+        const bool moved = !has || !m_hasProgress || durationMs != m_durationMs || std::llabs(predicted - positionMs) > 1500;
+
+        if (playing == m_playing && has == m_hasProgress && !moved)
+        {
+            return;
+        }
+        if (has && !moved)
+        {
+            positionMs = predicted;   // the play state changed: anchor where the prediction is
+        }
+        m_playing = playing;
+        m_hasProgress = has;
+        m_positionMs = has ? positionMs : 0;
+        m_durationMs = has ? durationMs : 0;
+        m_atNs = now;
+
+        Begin();
+        m_meta->position_ms = m_positionMs;
+        m_meta->position_at_ns = m_atNs;
+        m_meta->duration_ms = m_durationMs;
+        m_meta->flags = (playing ? TAPLINE_META_PLAYING : 0u) | (has ? TAPLINE_META_PROGRESS : 0u);
+        End();
+    }
+
+    void NowPlayingWriter::Heartbeat() noexcept
+    {
+        if (m_meta)
+        {
+            m_meta->heartbeat_ns = SteadyNowNs();
+        }
+    }
+
     AudioRingWriter::AudioRingWriter(bool global, const std::string& id)
     {
         const uint64_t size = TAPLINE_RING_SIZE;

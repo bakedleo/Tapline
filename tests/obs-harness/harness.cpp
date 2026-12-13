@@ -6,6 +6,7 @@ extern "C" {
 #include <obs-module.h>
 }
 #include "fakeobs.h"
+#include "overlay-card.h"
 
 #include <windows.h>
 #include <atomic>
@@ -15,6 +16,10 @@ extern "C" {
 #include <string>
 #include <thread>
 #include <vector>
+#include <filesystem>
+#include <shlwapi.h>
+
+#pragma comment(lib, "gdiplus.lib")
 
 using namespace tapline::core;
 using namespace std::chrono_literals;
@@ -22,8 +27,180 @@ using namespace std::chrono_literals;
 static int failures = 0;
 #define CHECK(cond, what) do { if (!(cond)) { std::printf("FAIL: %s\n", what); ++failures; } else { std::printf("ok: %s\n", what); } } while (0)
 
+// a test cover: a gradient with a circle, as PNG bytes
+static std::vector<uint8_t> MakeCover(Gdiplus::Color a, Gdiplus::Color b)
+{
+    using namespace Gdiplus;
+    Bitmap bmp(600, 600, PixelFormat32bppARGB);
+    {
+        Graphics g(&bmp);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        LinearGradientBrush brush(Point(0, 0), Point(600, 600), a, b);
+        g.FillRectangle(&brush, 0, 0, 600, 600);
+        SolidBrush ring(Color(90, 255, 255, 255));
+        g.FillEllipse(&ring, 150, 150, 300, 300);
+        SolidBrush hole(Color(140, 0, 0, 0));
+        g.FillEllipse(&hole, 270, 270, 60, 60);
+    }
+    IStream* stream = ::SHCreateMemStream(nullptr, 0);
+    CLSID png;
+    CLSIDFromString(L"{557CF406-1A04-11D3-9A73-0000F81EF32E}", &png);
+    bmp.Save(stream, &png, nullptr);
+    STATSTG st{};
+    stream->Stat(&st, STATFLAG_NONAME);
+    std::vector<uint8_t> bytes(static_cast<size_t>(st.cbSize.QuadPart));
+    LARGE_INTEGER zero{};
+    stream->Seek(zero, STREAM_SEEK_SET, nullptr);
+    ULONG read = 0;
+    stream->Read(bytes.data(), static_cast<ULONG>(bytes.size()), &read);
+    stream->Release();
+    return bytes;
+}
+
+// preview images of the card (docs and the release notes): out\overlay-*.png
+static void SavePreviews(const std::vector<uint8_t>& cover)
+{
+    using namespace tapline::overlay;
+    std::filesystem::create_directories("previews");
+    CLSID png;
+    CLSIDFromString(L"{557CF406-1A04-11D3-9A73-0000F81EF32E}", &png);
+
+    struct Variant { const wchar_t* file; CardStyle style; bool art; double progress; bool hasProgress; };
+    CardStyle dark;
+    CardStyle light;
+    light.background = 0xF2FFFFFF;
+    light.text = 0xFF1A1A1A;
+    light.accent = 0xFFE0245E;
+    CardStyle wide = dark;
+    wide.width = 560;
+    wide.fontSize = 26;
+    wide.showAlbum = true;
+    wide.radius = 28;
+    CardStyle plain = dark;
+    plain.showArt = false;
+    plain.radius = 6;
+    plain.background = 0xC0000000;
+    const Variant variants[] = {
+        { L"previews\\overlay-dark.png", dark, true, 0.42, true },
+        { L"previews\\overlay-light.png", light, true, 0.7, true },
+        { L"previews\\overlay-large-album.png", wide, true, 0.15, true },
+        { L"previews\\overlay-no-art.png", plain, false, 0.0, false },
+        { L"previews\\overlay-no-cover.png", dark, false, 0.55, true },
+    };
+    for (const auto& v : variants) {
+        auto art = v.art ? DecodeArt(cover.data(), cover.size(), ArtSize(v.style)) : nullptr;
+        CardContent c;
+        c.title = L"Fields of Versailles";
+        c.artist = L"Haute & Freddy";
+        c.album = L"Dangerous Summer";
+        c.art = art.get();
+        c.hasProgress = v.hasProgress;
+        c.progress = v.progress;
+        const int w = v.style.width, h = CardHeight(v.style);
+        // on a busy backdrop, as in a stream
+        Gdiplus::Bitmap canvas(w + 48, h + 48, PixelFormat32bppARGB);
+        {
+            Gdiplus::Graphics g(&canvas);
+            Gdiplus::LinearGradientBrush bg(Gdiplus::Point(0, 0), Gdiplus::Point(w + 48, h + 48), Gdiplus::Color(255, 70, 90, 140), Gdiplus::Color(255, 200, 120, 80));
+            g.FillRectangle(&bg, 0, 0, w + 48, h + 48);
+            Gdiplus::Bitmap card(w, h, PixelFormat32bppPARGB);
+            {
+                Gdiplus::Graphics cg(&card);
+                cg.Clear(Gdiplus::Color(0, 0, 0, 0));
+                DrawCard(cg, v.style, c);
+            }
+            g.DrawImage(&card, 24, 24, w, h);
+        }
+        canvas.Save(v.file, &png, nullptr);
+    }
+}
+
+static int OverlayTest(const std::vector<uint8_t>& cover)
+{
+    fake_state* fake = fake_obs_state();
+    const obs_source_info* overlay = nullptr;
+    for (int i = 0; i < fake->sources; ++i) {
+        auto* info = static_cast<const obs_source_info*>(fake->info[i]);
+        if (std::string(info->id) == "tapline_now_playing")
+            overlay = info;
+    }
+    CHECK(overlay != nullptr, "the Now Playing source is registered");
+    if (!overlay)
+        return 1;
+
+    FeedDirectoryWriter dir(false);
+    dir.Set({ { "ccc", "Living room" } });
+    NowPlayingWriter meta(false, "ccc");
+    CHECK(meta.IsOpen(), "now playing block created");
+
+    std::atomic_bool stop{ false };
+    std::thread beat([&] { while (!stop) { dir.Heartbeat(); meta.Heartbeat(); std::this_thread::sleep_for(100ms); } });
+
+    obs_data* settings = fake_data_create();
+    overlay->get_defaults(settings);
+    void* source = overlay->create(settings, reinterpret_cast<obs_source_t*>(2));
+    CHECK(overlay->get_width(source) == 440 && overlay->get_height(source) > 40, "default size");
+
+    auto run = [&](double seconds) {
+        for (double t = 0; t < seconds; t += 0.05) {
+            overlay->video_tick(source, 0.05f);
+            overlay->video_render(source, nullptr);
+            std::this_thread::sleep_for(5ms);
+        }
+    };
+    run(1.5);
+    CHECK(fake->sprites_drawn == 0, "hidden while nothing plays");
+
+    meta.SetTrack("Fields of Versailles", "Haute & Freddy", "Dangerous Summer");
+    meta.SetArt(cover.data(), cover.size(), "image/png");
+    meta.SetProgress(true, 30000, 200000);
+    run(1.0);
+    CHECK(fake->textures_created >= 1 && fake->sprites_drawn > 0, "shown while playing");
+    const long uploads = fake->texture_uploads;
+    run(2.5);
+    CHECK(fake->texture_uploads > uploads, "the progress line moves");
+
+    meta.SetProgress(false, 33000, 200000);
+    run(4.0);
+    const long drawn = fake->sprites_drawn;
+    run(0.5);
+    CHECK(fake->sprites_drawn == drawn, "hidden again after playback stops");
+
+    // "when the track changes": shown for the hold time, then hidden
+    fake_data_set_string(settings, "show", "track");
+    fake_data_set_int(settings, "hold_seconds", 2);
+    overlay->update(source, settings);
+    meta.SetProgress(true, 0, 180000);
+    run(0.3);
+    meta.SetTrack("Second Song", "Someone Else", "");
+    run(1.0);
+    const long drawnTrack = fake->sprites_drawn;
+    CHECK(drawnTrack > drawn, "shown when the track changes");
+    run(2.5);
+    const long after = fake->sprites_drawn;
+    run(0.5);
+    CHECK(fake->sprites_drawn == after, "hidden after the hold time");
+
+    fake_data_set_string(settings, "show", "always");
+    overlay->update(source, settings);
+    run(1.0);
+    CHECK(fake->sprites_drawn > after, "always shown");
+
+    overlay->get_properties(source);
+    std::string texts = fake->texts;
+    CHECK(texts.find("item:Living room") != std::string::npos && texts.find("anim_in") != std::string::npos, "overlay properties");
+
+    overlay->destroy(source);
+    stop = true;
+    beat.join();
+    return 0;
+}
+
 int main()
 {
+    Gdiplus::GdiplusStartupInput gdiplusInput;
+    ULONG_PTR gdiplusToken = 0;
+    Gdiplus::GdiplusStartup(&gdiplusToken, &gdiplusInput, nullptr);
     FeedDirectoryWriter dir(false);
     auto one = std::make_shared<AudioRingWriter>(false, "aaa");
     auto two = std::make_shared<AudioRingWriter>(false, "bbb");
@@ -52,13 +229,14 @@ int main()
     auto load = reinterpret_cast<bool (*)()>(::GetProcAddress(plugin, "obs_module_load"));
     CHECK(load && load(), "obs_module_load");
     fake_state* fake = fake_obs_state();
-    auto* info = static_cast<const obs_source_info*>(fake->info);
+    auto* info = static_cast<const obs_source_info*>(fake->info[0]);
     CHECK(info && info->create && info->get_properties && info->update, "source registered");
 
-    obs_data settings{};
-    std::snprintf(settings.receiver, sizeof(settings.receiver), "bbb");
-    settings.follow_volume = true;
-    void* source = info->create(&settings, reinterpret_cast<obs_source_t*>(1));
+    obs_data* settings = fake_data_create();
+    info->get_defaults(settings);
+    fake_data_set_string(settings, "receiver", "bbb");
+    fake_data_set_int(settings, "follow_volume", 1);
+    void* source = info->create(settings, reinterpret_cast<obs_source_t*>(1));
 
     std::this_thread::sleep_for(1500ms);
     const int64_t framesTwo = fake->frames;
@@ -76,8 +254,8 @@ int main()
     CHECK(fake->property_refreshes > 0, "the properties refresh when the state changes");
 
     // switch to "One", which gets no audio: nothing more arrives
-    std::snprintf(settings.receiver, sizeof(settings.receiver), "aaa");
-    info->update(source, &settings);
+    fake_data_set_string(settings, "receiver", "aaa");
+    info->update(source, settings);
     std::this_thread::sleep_for(500ms);
     const int64_t afterSwitch = fake->frames;
     std::this_thread::sleep_for(500ms);
@@ -96,6 +274,10 @@ int main()
     info->destroy(source);
     stop = true;
     service.join();
+
+    const auto cover = MakeCover(Gdiplus::Color(255, 230, 80, 120), Gdiplus::Color(255, 40, 60, 160));
+    OverlayTest(cover);
+    SavePreviews(cover);
     std::printf("%s (%d failures)\n", failures ? "FAILED" : "PASSED", failures);
     return failures ? 1 : 0;
 }
