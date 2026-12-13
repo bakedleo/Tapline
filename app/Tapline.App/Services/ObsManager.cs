@@ -99,6 +99,13 @@ public static class ObsManager
                 case "remove":
                     if (Directory.Exists(SharedPluginDir)) Directory.Delete(SharedPluginDir, true);
                     return 0;
+                case "remove-portable-all":
+                    // uninstall: the portable copies the app recorded
+                    foreach (var dir in PortableFolders())
+                    {
+                        try { RemovePortable(dir); } catch { }
+                    }
+                    return 0;
                 default:
                     return 2;
             }

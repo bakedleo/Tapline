@@ -65,6 +65,7 @@ public sealed partial class AdvancedPage : UserControl, IPage
                     Style = (Style)Application.Current.Resources["Pill"],
                     Child = new TextBlock { Text = ok ? "OK" : "Check", FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
                 };
+                if (!ok) ((Border)right).Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SystemFillColorCautionBackgroundBrush"];
             }
             HealthList.Children.Add(new SettingRow { Header = label, Description = detail, Action = right, Separator = !first });
             first = false;

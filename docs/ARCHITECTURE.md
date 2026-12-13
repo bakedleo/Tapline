@@ -1,0 +1,77 @@
+# Tapline architecture
+
+```
+ iPhone / iPad / Mac ──AirPlay 1 (RAOP) / AirPlay 2──▶ TaplineService.exe (NT SERVICE\Tapline)
+                                                         ├─ AppleCore      mDNS (Windows DnsService API), pairing, crypto, plists, PTP
+                                                         ├─ TaplineCore    settings, logs, \\.\pipe\Tapline (JSON-RPC), OBS feed ring
+                                                         └─ modules
+                                                              └─ airplay   SonoraEngine ──PCM tap (unity gain)──┬─▶ speakers: sender volume → WASAPI
+                                                                                                             └─▶ OBS feed: gain → limiter → ring
+ Tapline.exe (tray + settings, per user) ◀──── pipe ────┘
+ OBS Studio ── Tapline AirPlay source (tapline-airplay.dll) ◀── Global\TaplineAudio (shared memory) ──┘
+```
+
+## Modules and the shared core
+
+Everything Apple-protocol that is not specific to receiving audio sits in **AppleCore** (built from the engine fork's
+generic files: `dnssd`, `crypto`, `airplay2/{Pairing,Srp,Tlv8,Plist,Ap2Crypto,SecureChannel,PtpClock}`, `LayerCake`).
+**TaplineCore** adds what every feature needs on Windows: settings (`Settings`, one JSON section per module,
+defaults merged and type-checked), logging, the RPC pipe, the OBS feed ring and the `IFeatureModule` interface.
+
+A feature is an `IFeatureModule` (`core/include/tapline/core/Module.h`): `Configure` (register settings defaults
+and RPC methods), `Start`, `Stop`, `Status`, `Health`. The service creates the modules in
+`service/src/ServiceHost.cpp`. A later feature (AirDrop receive, AirPlay sending from the PC) is a new folder under
+`modules/`, a new settings section and a new page in the app; it gets the shared DNS-SD instance and the pairing code
+from AppleCore through `ModuleContext`.
+
+## The engine fork
+
+`engine/sonoraplay` is a git subtree of SonoraPlay 1.3.0 (remote `sonoraplay`). Take upstream fixes with
+`git subtree pull --prefix=engine/sonoraplay sonoraplay main`. Tapline's changes are small and marked `Tapline`:
+
+* `inc/tap/PcmTap.h`, `lib/tap/PcmTap.cpp`: the tap interface.
+* `lib/airplay2/Ap2AudioSession.cpp`, `lib/HairTunes.cpp`: hand every decoded block to the tap before the sender's
+  volume (the engine applies volume as the output's gain, never to the samples), with the time it is due at the
+  speakers (now + audio queued in the output pipe); tell the tap about flushes; ask the tap for the speakers' gain
+  (so "Use AirPlay volume" off and "Off" work).
+
+## The OBS feed
+
+`shared/include/tapline/audio_ring.h` is the contract between the service and the plugin: 512 blocks of up to 480
+frames of float PCM, each with the QPC time it is due, its rate, a flush epoch and a seqlock sequence number. The
+plugin hands a block to OBS when it is due (or at once in "Low latency" mode) with that timestamp, so OBS lines it
+up with video and with the PC's speakers (minus the speaker device's own latency). A flush (pause, skip, seek) bumps
+the epoch so queued audio is dropped. OBS resamples 44.1 kHz streams itself.
+
+The ring is `Global\TaplineAudio` for the service. A console run without the privilege for global objects falls
+back to `Local\TaplineAudio`; the plugin tries both. Signed-in users can map it read/write (the reader count).
+
+## The app
+
+WinUI 3, unpackaged, self-contained (no runtime to install). `Services/ServiceClient.cs` talks to the pipe and
+receives `meters` (20 Hz), `airplay.status` and `settings.changed`. `Services/ObsManager.cs` finds OBS and manages the
+plugin: the shared folder through an elevated copy of the app (`Tapline.exe --obs-plugin install|remove`, one UAC
+prompt), portable OBS folders directly (list in `%ProgramData%\Tapline\obs-portable.json`).
+`Tapline.exe --page obs` / `--flyout` / `--tray` open a page, the tray flyout, or the tray only.
+
+## RPC methods
+
+`service.info`, `service.status`, `service.health`, `settings.get {section?}`, `settings.set {section, values}`,
+`airplay.status`, `airplay.artwork`, `airplay.remote {command}`, `airplay.setVolume {db}`, `airplay.disconnect`,
+`airplay.restart`, `audio.devices`, `network.adapters`, `obs.testChime`, `events.subscribe`, `rpc.ping`.
+Try them with `TaplineService.exe --call METHOD [JSON]`.
+
+## Status (13 Dec 2026, first build)
+
+Works and tested here: the native build, unit tests (settings, RPC, ring, OBS feed gain/mute/limiter), the service
+in a console (advertises over mDNS, answers the pipe), every app page against it, the MSI build.
+
+Not yet done or not yet tested:
+
+* Playing from a real iPhone/Mac to this PC, and the OBS plugin inside a real OBS (no Apple device or OBS on the
+  build VM).
+* Installing the MSI (needs admin) and running as the real service account.
+* Multi-room sync (PTP is passive in the engine; SETPEERS, drift correction and the speaker delay offset are
+  Phase 2), "advertise on one adapter", "new sender is refused".
+* The tray speaker slider sets the receiver's own volume; sending it back to the iPhone is not done yet.
+* setup.exe (Burn bundle) and winget manifest: the MSI is self-contained, so the bundle is optional.

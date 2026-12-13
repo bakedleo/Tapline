@@ -1,0 +1,114 @@
+using H.NotifyIcon;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.Win32;
+using Tapline.App.Services;
+
+namespace Tapline.App;
+
+/// <summary>
+/// Tapline.exe: tray icon and settings for the Tapline service. Runs per user (started at sign-in with --tray).
+///   Tapline.exe                 open the settings window (or bring the running one forward)
+///   Tapline.exe --tray          start in the tray only
+///   Tapline.exe --obs-plugin install|remove   elevated helper used by the OBS page (exit code 0 = done)
+/// </summary>
+public partial class App : Application
+{
+    public static MainWindow? MainWindow { get; private set; }
+    static TrayFlyoutWindow? _flyout;
+    TaskbarIcon? _tray;
+    Mutex? _single;
+
+    public App() => InitializeComponent();
+
+    protected override void OnLaunched(LaunchActivatedEventArgs args)
+    {
+        var argv = Environment.GetCommandLineArgs();
+        _single = new Mutex(true, @"Local\Tapline.App", out var first);
+        if (!first)
+        {
+            // another copy runs: ask it to show its window, and leave
+            SignalShow();
+            Exit();
+            return;
+        }
+        ListenForShow();
+        ServiceClient.Instance.Start();
+        ObsManager.UpdatePortableCopies();
+
+        MainWindow = new MainWindow();
+        _flyout = new TrayFlyoutWindow();
+        CreateTray();
+
+        // --page NAME opens on that page (overview, routing, obs, receiver, advanced); --flyout opens the tray flyout
+        var pageIndex = Array.IndexOf(argv, "--page");
+        if (pageIndex > 0 && pageIndex + 1 < argv.Length) MainWindow.Show(argv[pageIndex + 1]);
+        if (argv.Contains("--flyout")) _flyout.Toggle();
+        else if (!argv.Contains("--tray")) MainWindow.BringToFront();
+    }
+
+    void CreateTray()
+    {
+        var menu = new MenuFlyout();
+        var open = new MenuFlyoutItem { Text = "Open Tapline" };
+        open.Click += (_, _) => ShowSettings();
+        var exit = new MenuFlyoutItem { Text = "Exit (reception continues)" };
+        exit.Click += (_, _) => { _tray?.Dispose(); Environment.Exit(0); };
+        menu.Items.Add(open);
+        menu.Items.Add(exit);
+
+        _tray = new TaskbarIcon
+        {
+            ToolTipText = "Tapline",
+            Icon = new System.Drawing.Icon(TrayIconPath()),
+            ContextMenuMode = ContextMenuMode.PopupMenu,
+            ContextFlyout = menu,
+            NoLeftClickDelay = true,
+        };
+        _tray.LeftClickCommand = new Command(() => _flyout?.Toggle());
+        _tray.ForceCreate();
+
+        // follow light/dark taskbar
+        SystemEvents.UserPreferenceChanged += (_, _) =>
+            MainWindow?.DispatcherQueue.TryEnqueue(() => { if (_tray != null) _tray.Icon = new System.Drawing.Icon(TrayIconPath()); });
+    }
+
+    static string TrayIconPath()
+    {
+        var light = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme", 0) is int v && v == 1;
+        return Path.Combine(AppContext.BaseDirectory, "Assets", light ? "TrayLight.ico" : "TrayDark.ico");
+    }
+
+    public static void ShowSettings(string? page = null)
+    {
+        _flyout?.HideFlyout();
+        if (MainWindow == null) return;
+        if (page != null) MainWindow.Show(page);
+        MainWindow.BringToFront();
+    }
+
+    // a second launch (e.g. from the Start menu) shows the running app's window
+    static readonly string ShowEventName = @"Local\Tapline.App.Show";
+
+    static void SignalShow()
+    {
+        try { using var e = EventWaitHandle.OpenExisting(ShowEventName); e.Set(); } catch { }
+    }
+
+    void ListenForShow()
+    {
+        var e = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
+        var dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+        new Thread(() =>
+        {
+            while (e.WaitOne()) dispatcher.TryEnqueue(() => ShowSettings());
+        }) { IsBackground = true }.Start();
+    }
+}
+
+sealed class Command(Action action) : System.Windows.Input.ICommand
+{
+    public event EventHandler? CanExecuteChanged { add { } remove { } }
+    public bool CanExecute(object? parameter) => true;
+    public void Execute(object? parameter) => action();
+}
