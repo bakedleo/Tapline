@@ -17,17 +17,14 @@
             </StackPanel>
         </Border>
 
-        <TextBlock Text="Links" Style="{StaticResource SectionHeader}" />
+        <TextBlock Text="Apple Music link" Style="{StaticResource SectionHeader}" />
         <Border Style="{StaticResource CardBorder}">
             <StackPanel>
-                <c:SettingRow Header="Look up share links online" Description="Sends the title and artist to Apple's catalogue search, song.link and Deezer">
+                <c:SettingRow Header="Look up the Apple Music link" Description="Sends the title and artist to Apple's catalogue search">
                     <c:SettingRow.Action><ToggleSwitch x:Name="Lookup" OnContent="" OffContent="" MinWidth="0" Toggled="Lookup_Toggled" /></c:SettingRow.Action>
                 </c:SettingRow>
                 <c:SettingRow Header="Country" Description="Two letters, such as US or GB. Empty: this PC's region" Separator="True">
                     <c:SettingRow.Action><TextBox x:Name="Country" Width="80" MaxLength="2" LostFocus="Text_LostFocus" /></c:SettingRow.Action>
-                </c:SettingRow>
-                <c:SettingRow Header="song.link API key (optional)" Description="With a key from song.link, Spotify and YouTube get direct links too" Separator="True">
-                    <c:SettingRow.Action><PasswordBox x:Name="SongLinkKey" Width="240" PlaceholderText="None" LostFocus="Text_LostFocus" /></c:SettingRow.Action>
                 </c:SettingRow>
             </StackPanel>
         </Border>
@@ -35,7 +32,7 @@
         <TextBlock Text="Chat messages" Style="{StaticResource SectionHeader}" />
         <Border Style="{StaticResource CardBorder}">
             <StackPanel>
-                <c:SettingRow Header="With a link" Description="{}{title} {artist} {album} {link} {receiver} {spotify} {youtube} ...">
+                <c:SettingRow Header="With a link" Description="{}{title} {artist} {album} {link} {receiver}">
                     <c:SettingRow.Action><TextBox x:Name="ChatText" Width="380" LostFocus="Text_LostFocus" /></c:SettingRow.Action>
                 </c:SettingRow>
                 <c:SettingRow Header="Without a link" Separator="True">

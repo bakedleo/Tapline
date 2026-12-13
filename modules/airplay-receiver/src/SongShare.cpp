@@ -267,27 +267,11 @@ namespace tapline::airplay
         };
     }
 
-    json SearchLinks(const std::string& title, const std::string& artist)
-    {
-        const std::string q = UrlEncode(artist.empty() ? title : artist + " " + title);
-        return {
-            { "spotify", "https://open.spotify.com/search/" + q },
-            { "appleMusic", "https://music.apple.com/search?term=" + q },
-            { "youtube", "https://www.youtube.com/results?search_query=" + q },
-            { "youtubeMusic", "https://music.youtube.com/search?q=" + q },
-            { "amazonMusic", "https://music.amazon.com/search/" + q },
-            { "deezer", "https://www.deezer.com/search/" + q },
-            { "tidal", "https://listen.tidal.com/search?q=" + q },
-            { "soundcloud", "https://soundcloud.com/search?q=" + q },
-        };
-    }
-
     json ShareDefaults()
     {
         return {
             { "lookup", true },
             { "country", "" },
-            { "songLinkKey", "" },
             { "chatText", "Now playing: {title} by {artist} · {link}" },
             { "chatTextNoLink", "Now playing: {title} by {artist}" },
             { "notPlayingText", "Nothing is playing right now." },
@@ -315,12 +299,6 @@ namespace tapline::airplay
                     if (song.contains(key) && song[key].is_string())
                     {
                         out += song[key].get<std::string>();
-                        i = end;
-                        continue;
-                    }
-                    if (song.contains("links") && song["links"].contains(key) && song["links"][key].is_string())
-                    {
-                        out += song["links"][key].get<std::string>();
                         i = end;
                         continue;
                     }
@@ -352,18 +330,17 @@ namespace tapline::airplay
         }
     }
 
-    void LinkResolver::SetEnabled(bool enabled, const std::string& country, const std::string& songLinkKey)
+    void LinkResolver::SetEnabled(bool enabled, const std::string& country)
     {
         const std::lock_guard<std::mutex> guard(m_mtx);
 
-        if (country != m_country || songLinkKey != m_songLinkKey)
+        if (country != m_country)
         {
             m_cache.clear();
             m_order.clear();
         }
         m_enabled = enabled;
         m_country = country;
-        m_songLinkKey = songLinkKey;
     }
 
     std::string LinkResolver::Key(const std::string& title, const std::string& artist)
@@ -375,13 +352,13 @@ namespace tapline::airplay
     {
         if (title.empty())
         {
-            return { { "lookup", "off" }, { "link", "" }, { "links", json::object() } };
+            return { { "lookup", "off" }, { "link", "" } };
         }
         const std::lock_guard<std::mutex> guard(m_mtx);
 
         if (!m_enabled)
         {
-            return { { "lookup", "off" }, { "link", "" }, { "links", json::object() } };
+            return { { "lookup", "off" }, { "link", "" } };
         }
         const std::string key = Key(title, artist);
         const auto it = m_cache.find(key);
@@ -408,7 +385,7 @@ namespace tapline::airplay
             m_queue.emplace_back(title, artist, album);
             m_cv.notify_all();
         }
-        return { { "lookup", "pending" }, { "link", "" }, { "links", json::object() } };
+        return { { "lookup", "pending" }, { "link", "" } };
     }
 
     void LinkResolver::Worker()
@@ -435,7 +412,7 @@ namespace tapline::airplay
             catch (const std::exception& e)
             {
                 spdlog::warn("share: lookup failed: {}", e.what());
-                result = { { "lookup", "error" }, { "link", "" }, { "links", json::object() } };
+                result = { { "lookup", "error" }, { "link", "" } };
             }
             if (result.value("lookup", "") == "error")
             {
@@ -475,7 +452,7 @@ namespace tapline::airplay
             const std::lock_guard<std::mutex> guard(m_mtx);
             country = CountryCode(m_country);
         }
-        json out = { { "lookup", "notFound" }, { "link", "" }, { "links", json::object() } };
+        json out = { { "lookup", "notFound" }, { "link", "" } };
 
         // 1. the track in the Apple catalogue (iTunes Search API: no key)
         std::string body;
@@ -569,106 +546,10 @@ namespace tapline::airplay
             spdlog::info("share: no catalogue match for \"{}\" by \"{}\"", title, artist);
             return out;
         }
+        // the short song address: Apple sends each visitor to their own storefront
         out["lookup"] = "found";
-        out["link"] = appleUrl;
-        out["links"]["appleMusic"] = appleUrl;
-
-        // 2. the same track on the other services. Odesli's public API needs a key since July 2026 (the setting
-        // "songLinkKey"); without one, song.link's own page for the Apple Music track lists what it found
-        std::string key;
-        {
-            const std::lock_guard<std::mutex> guard(m_mtx);
-            key = m_songLinkKey;
-        }
-        if (!key.empty())
-        {
-            const std::string odesli = "https://api.song.link/v1-alpha.1/links?userCountry=" + country + "&key=" + UrlEncode(key) + "&url=" + UrlEncode(appleUrl);
-
-            if (HttpGet(odesli, body, status) && status == 200)
-            {
-                const json links = json::parse(body, nullptr, false);
-
-                if (links.is_object() && links.contains("linksByPlatform") && links["linksByPlatform"].is_object())
-                {
-                    out["link"] = links.value("pageUrl", out["link"].get<std::string>());
-
-                    for (const auto& [platform, value] : links["linksByPlatform"].items())
-                    {
-                        if (value.is_object() && value.contains("url") && value["url"].is_string())
-                        {
-                            out["links"][platform] = value["url"];
-                        }
-                    }
-                }
-            }
-            else
-            {
-                spdlog::info("share: song.link API failed (HTTP {})", status);
-            }
-        }
-        if (trackId != 0 && out["links"].size() <= 1)
-        {
-            const std::string page = "https://song.link/i/" + std::to_string(trackId);
-
-            if (HttpGet(page, body, status) && status == 200)
-            {
-                out["link"] = page;
-                const std::string marker = "<script id=\"__NEXT_DATA__\" type=\"application/json\">";
-                const auto at = body.find(marker);
-                const auto stop = at == std::string::npos ? std::string::npos : body.find("</script>", at);
-
-                if (stop != std::string::npos)
-                {
-                    const json data = json::parse(body.substr(at + marker.size(), stop - at - marker.size()), nullptr, false);
-                    const json::json_pointer where("/props/pageProps/pageData/sections");
-                    const json sections = data.is_object() && data.contains(where) ? data.at(where) : json::array();
-
-                    for (const auto& section : sections)
-                    {
-                        if (!section.is_object() || !section.contains("links") || !section["links"].is_array())
-                        {
-                            continue;
-                        }
-                        for (const auto& link : section["links"])
-                        {
-                            if (link.is_object() && link.contains("platform") && link.contains("url") && link["url"].is_string() &&
-                                link["platform"].is_string() && !out["links"].contains(link["platform"].get<std::string>()))
-                            {
-                                out["links"][link["platform"].get<std::string>()] = link["url"];
-                            }
-                        }
-                    }
-                }
-            }
-            else
-            {
-                spdlog::info("share: song.link page failed (HTTP {}); Apple Music link only", status);
-            }
-        }
-        // 3. Deezer has an open search API: a direct link when song.link had none
-        if (!out["links"].contains("deezer"))
-        {
-            const std::string q = "artist:\"" + artist + "\" track:\"" + Normalize(title) + "\"";
-
-            if (HttpGet("https://api.deezer.com/search?limit=10&q=" + UrlEncode(q), body, status) && status == 200)
-            {
-                const json d = json::parse(body, nullptr, false);
-
-                if (d.is_object() && d.contains("data") && d["data"].is_array())
-                {
-                    for (const auto& r : d["data"])
-                    {
-                        if (r.is_object() && Match(title, r.value("title", "")) >= 2 && r.contains("artist") && r["artist"].is_object() &&
-                            Match(artist, r["artist"].value("name", "")) >= 2 && r.contains("link") && r["link"].is_string())
-                        {
-                            out["links"]["deezer"] = r["link"];
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        spdlog::info("share: \"{}\" by \"{}\": {} links", title, artist, out["links"].size());
+        out["link"] = trackId != 0 ? "https://music.apple.com/song/" + std::to_string(trackId) : appleUrl;
+        spdlog::info("share: \"{}\" by \"{}\": {}", title, artist, out["link"].get<std::string>());
         return out;
     }
 
@@ -990,13 +871,6 @@ namespace tapline::airplay
         for (const auto& [key, value] : song.items())
         {
             if (value.is_string() || value.is_boolean() || value.is_number())
-            {
-                args[key] = value;
-            }
-        }
-        if (song.contains("links") && song["links"].is_object())
-        {
-            for (const auto& [key, value] : song["links"].items())
             {
                 args[key] = value;
             }

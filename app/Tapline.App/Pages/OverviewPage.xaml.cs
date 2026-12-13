@@ -65,7 +65,7 @@ public sealed partial class OverviewPage : UserControl, IPage
         // one detail per line (protocol, transport, format, bitrate, encryption, timing)
         Connection.Text = connection.Replace(" | ", "\n");
         var shareLink = a["share"]?["link"]?.GetValue<string>() ?? "";
-        ShareRow.Description = shareLink.Length > 0 ? shareLink : (a["share"]?["lookup"]?.GetValue<string>() == "pending" ? "Looking up…" : "Links appear here for tracks with a title (see Song sharing)");
+        ShareRow.Description = shareLink.Length > 0 ? shareLink : (a["share"]?["lookup"]?.GetValue<string>() == "pending" ? "Looking up…" : "Appears here for tracks with a title (see Song sharing)");
         CopyShare.IsEnabled = shareLink.Length > 0;
         _shareLink = shareLink;
         SenderVolume.Text = Meter.FormatDb(a["senderVolumeDb"]?.GetValue<double>() ?? 0) is var v && (a["senderVolumeDb"]?.GetValue<double>() ?? 0) <= -144 ? "mute" : v;

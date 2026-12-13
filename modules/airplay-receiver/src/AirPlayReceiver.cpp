@@ -832,7 +832,7 @@ namespace tapline::airplay
             }
             if (m_links)
             {
-                m_links->SetEnabled(share.value("lookup", true), share.value("country", ""), share.value("songLinkKey", ""));
+                m_links->SetEnabled(share.value("lookup", true), share.value("country", ""));
             }
             if (m_songs)
             {
@@ -851,11 +851,11 @@ namespace tapline::airplay
         }
 
         // what the song API returns for a receiver (flat keys, so Streamer.bot's "Parse result as JSON" gets
-        // %song.title%, %song.link%, %song.spotify%, ...)
+        // %song.title%, %song.artist%, %song.link%, ...)
         json Song(Receiver& r)
         {
             const DmapInfo track = r.Track();
-            const json found = m_links ? m_links->Get(track.track, track.artist, track.album) : json{ { "lookup", "off" }, { "link", "" }, { "links", json::object() } };
+            const json found = m_links ? m_links->Get(track.track, track.artist, track.album) : json{ { "lookup", "off" }, { "link", "" } };
             json song = {
                 { "receiver", r.Name() },
                 { "receiverId", r.Id() },
@@ -865,30 +865,7 @@ namespace tapline::airplay
                 { "album", track.album },
                 { "lookup", found.value("lookup", "off") },
                 { "link", found.value("link", "") },
-                { "links", found.value("links", json::object()) },
             };
-            // flat keys: the direct link where one was found, else a search on that service ("search" lists those)
-            json search = json::object();
-
-            if (!track.track.empty())
-            {
-                // (kept in a variable: a range-for over items() of a temporary reads freed memory before C++23)
-                const json searchLinks = SearchLinks(track.track, track.artist);
-
-                for (const auto& [platform, url] : searchLinks.items())
-                {
-                    if (!song["links"].contains(platform))
-                    {
-                        search[platform] = url;
-                        song[platform] = url;
-                    }
-                }
-            }
-            for (const auto& [platform, url] : song["links"].items())
-            {
-                song[platform] = url;
-            }
-            song["search"] = search;
             const json share = Share();
             song["text"] = track.track.empty() ? share.value("notPlayingText", "")
                 : FormatSong(song["link"].get<std::string>().empty() ? share.value("chatTextNoLink", "") : share.value("chatText", ""), song);
@@ -921,11 +898,11 @@ namespace tapline::airplay
         {
             json status = r.Status();
             const json song = Song(r);
-            status["share"] = { { "lookup", song["lookup"] }, { "link", song["link"] }, { "links", song["links"] }, { "text", song["text"] } };
+            status["share"] = { { "lookup", song["lookup"] }, { "link", song["link"] }, { "text", song["text"] } };
             return status;
         }
 
-        // Streamer.bot's UDP server gets each new track once, when its links are found (or after 5 s without)
+        // Streamer.bot's UDP server gets each new track once, when its link is found (or after 5 s without)
         void AnnounceTracks()
         {
             const json announce = Share().value("announce", json::object());

@@ -7,21 +7,12 @@ using Windows.ApplicationModel.DataTransfer;
 
 namespace Tapline.App.Pages;
 
-/// <summary>Share links of the playing track, chat texts, and the song API for chat bots (settings section "share").</summary>
+/// <summary>The Apple Music link of the playing track, chat texts, and the song API for chat bots (settings section "share").</summary>
 public sealed partial class SharePage : UserControl, IPage
 {
     bool _loading;
     string _chat = "";
     int _httpPort = 8765;
-
-    public static readonly Dictionary<string, string> PlatformNames = new()
-    {
-        ["appleMusic"] = "Apple Music", ["spotify"] = "Spotify", ["youtube"] = "YouTube", ["youtubeMusic"] = "YouTube Music",
-        ["amazonMusic"] = "Amazon Music", ["amazonStore"] = "Amazon", ["deezer"] = "Deezer", ["tidal"] = "TIDAL",
-        ["soundcloud"] = "SoundCloud", ["pandora"] = "Pandora", ["napster"] = "Napster", ["yandex"] = "Yandex Music",
-        ["itunes"] = "iTunes Store", ["audius"] = "Audius", ["audiomack"] = "Audiomack", ["anghami"] = "Anghami",
-        ["boomplay"] = "Boomplay", ["spinrilla"] = "Spinrilla", ["google"] = "Google", ["googleStore"] = "Google Play",
-    };
 
     public SharePage()
     {
@@ -41,7 +32,6 @@ public sealed partial class SharePage : UserControl, IPage
             var s = await ServiceClient.Instance.CallAsync("settings.get", new JsonObject { ["section"] = "share" });
             Lookup.IsOn = s?["lookup"]?.GetValue<bool>() ?? true;
             Country.Text = s?["country"]?.GetValue<string>() ?? "";
-            SongLinkKey.Password = s?["songLinkKey"]?.GetValue<string>() ?? "";
             ChatText.Text = s?["chatText"]?.GetValue<string>() ?? "";
             ChatTextNoLink.Text = s?["chatTextNoLink"]?.GetValue<string>() ?? "";
             NotPlaying.Text = s?["notPlayingText"]?.GetValue<string>() ?? "";
@@ -75,7 +65,7 @@ public sealed partial class SharePage : UserControl, IPage
     void ShowUrls()
     {
         UrlRow.Description = TextUrl;
-        JsonUrlRow.Description = JsonUrl + "  (Fetch URL with \"Parse result as JSON\": %song.title%, %song.link%, %song.spotify%, ...)";
+        JsonUrlRow.Description = JsonUrl + "  (Fetch URL with \"Parse result as JSON\": %song.title%, %song.artist%, %song.link%)";
     }
 
     void ShowSong(JsonNode? share, string track)
@@ -84,32 +74,25 @@ public sealed partial class SharePage : UserControl, IPage
         ChatRow.Description = _chat.Length > 0 ? _chat : "What !song answers";
         LinkList.Children.Clear();
         var lookup = share?["lookup"]?.GetValue<string>() ?? "off";
-        var links = new List<(string name, string url)>();
-        var page = share?["link"]?.GetValue<string>() ?? "";
-
-        if (page.Length > 0 && page.Contains("song.link")) links.Add(("song.link (all services)", page));
-        if (share?["links"] is JsonObject direct)
-            foreach (var (key, value) in direct.OrderBy(k => PlatformNames.ContainsKey(k.Key) ? 0 : 1).ThenBy(k => k.Key))
-                if (value?.GetValue<string>() is string url)
-                    links.Add((PlatformNames.TryGetValue(key, out var n) ? n : key, url));
+        var link = share?["link"]?.GetValue<string>() ?? "";
 
         if (track.Length == 0)
         {
-            AddRow("Links", "Shown here while a track with a title plays", null);
+            AddRow("Apple Music", "Shown here while a track with a title plays", null);
             return;
         }
-        if (links.Count == 0)
+        if (link.Length == 0)
         {
-            AddRow("Links", lookup switch
+            AddRow("Apple Music", lookup switch
             {
                 "pending" => "Looking up…",
-                "notFound" => "This track wasn't found in Apple's catalogue: chat gets search links instead",
+                "notFound" => "This track wasn't found in Apple's catalogue",
                 "error" => "The lookup failed (offline?); it is tried again in a few minutes",
-                _ => "Online lookup is off",
+                _ => "The lookup is off",
             }, null);
             return;
         }
-        foreach (var (name, url) in links) AddRow(name, url, url);
+        AddRow("Apple Music", link, link);
     }
 
     void AddRow(string header, string description, string? url)
@@ -141,7 +124,6 @@ public sealed partial class SharePage : UserControl, IPage
     {
         ["lookup"] = Lookup.IsOn,
         ["country"] = Country.Text.Trim().ToUpperInvariant(),
-        ["songLinkKey"] = SongLinkKey.Password.Trim(),
         ["chatText"] = ChatText.Text,
         ["chatTextNoLink"] = ChatTextNoLink.Text,
         ["notPlayingText"] = NotPlaying.Text,

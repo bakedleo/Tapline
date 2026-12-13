@@ -1,22 +1,18 @@
-# Song API and share links
+# Song API and the Apple Music link
 
-Tapline knows what each AirPlay receiver is playing. It can look up share links for the track and answer chat bots such as Streamer.bot, so a `!song` command can post the title, artist and a link.
+Tapline knows what each AirPlay receiver is playing. It can look up the track's Apple Music link and answer chat bots such as Streamer.bot, so a `!song` command can post the title, artist and link.
 
-All of this is under **Song sharing** in the Tapline app.
+All of this is under **Song sharing** in the Tapl## The Apple Music link
 
-## Share links
+When a track with a title starts, Tapline looks it up in **Apple's catalogue** (iTunes Search API). It only accepts a result whose title and artist match. Remaster, live and "feat." tags are ignored, and "&" matches "and". If the normal search misses the track, Tapline searches by the title alone, then through the artist's whole catalogue.
 
-When a track with a title starts, Tapline looks it up online:
-
-1. **Apple's catalogue search** (iTunes Search API) finds the track. Tapline only accepts a result whose title and artist match. Remaster, live and "feat." tags are ignored when it compares names.
-2. **song.link** lists the same track on other services, using its public page for the Apple Music track. That usually covers Apple Music, iTunes, Amazon Music, Amazon, Deezer, TIDAL, Pandora, Napster, Yandex, Audius, Boomplay, Anghami and more. Its free API was retired in July 2026, so Spotify, YouTube, YouTube Music and SoundCloud only get direct links if you enter a **song.link API key** (song.link hands these out on request).
-3. **Deezer's open search** fills in Deezer if song.link didn't have it.
-
-When a service has no direct link, the song API gives a **search link** on that service instead (Spotify, Apple Music, YouTube, YouTube Music, Amazon Music, Deezer, TIDAL, SoundCloud), so `{spotify}` always leads somewhere useful.
+The link is the short song address, `https://music.apple.com/song/<id>`. Apple sends each visitor to their own country's store.
 
 Results are cached for the last 500 tracks. Failed lookups are retried after two minutes. Tracks Apple doesn't know (DJ mixes, podcasts, local files) get no `link`, and the chat text switches to the "without a link" version.
 
-Turn **Look up share links online** off to keep everything local. Only the title, artist and country are sent, never anything about you or your PC.
+Turn **Look up the Apple Music link** off to keep everything local. Only the title, artist and country are sent, never anything about you or your PC.
+
+your PC.
 
 ## Asking for the song
 
@@ -28,7 +24,7 @@ Default port **8765**.
 
 | Address | Answer |
 |---|---|
-| `http://127.0.0.1:8765/song.txt` | The chat text, e.g. `Now playing: Fields of Versailles by Haute & Freddy · https://song.link/i/1862829996` |
+| `http://127.0.0.1:8765/song.txt` | The chat text, e.g. `Now playing: I Like My People Weird by Haute & Freddy · https://music.apple.com/song/1862829998` |
 | `http://127.0.0.1:8765/song` | The song as JSON (below) |
 | `http://127.0.0.1:8765/receivers` | The receivers: `[{"id":"vf6vswly","name":"Studio","playing":true}]` |
 
@@ -41,23 +37,16 @@ JSON answer:
   "receiver": "Studio",
   "receiverId": "vf6vswly",
   "playing": true,
-  "title": "Fields of Versailles",
+  "title": "I Like My People Weird",
   "artist": "Haute & Freddy",
   "album": "Dangerous Summer",
   "lookup": "found",
-  "link": "https://song.link/i/1862829996",
-  "links": { "appleMusic": "https://music.apple.com/...", "deezer": "https://www.deezer.com/track/3903223791", "tidal": "...", "amazonMusic": "..." },
-  "search": { "spotify": "https://open.spotify.com/search/...", "youtube": "https://www.youtube.com/results?search_query=..." },
-  "appleMusic": "https://music.apple.com/...",
-  "spotify": "https://open.spotify.com/search/...",
-  "youtube": "https://www.youtube.com/results?search_query=...",
-  "deezer": "https://www.deezer.com/track/3903223791",
-  "text": "Now playing: Fields of Versailles by Haute & Freddy · https://song.link/i/1862829996"
+  "link": "https://music.apple.com/song/1862829998",
+  "text": "Now playing: I Like My People Weird by Haute & Freddy · https://music.apple.com/song/1862829998"
 }
 ```
 
 * `lookup` is `found`, `pending` (still looking, ask again in a second), `notFound`, `error` or `off`.
-* Each service is also a top-level key (`spotify`, `youtube`, `deezer`, ...). That gives the direct link if there is one, or else a search link. Streamer.bot can then use `%song.spotify%` without walking into `links`.
 * `text` is the chat message from your templates.
 
 ### UDP
@@ -75,10 +64,10 @@ Unknown receiver: `{"error":"unknown receiver"}`.
 
 ### Push to Streamer.bot on each new track
 
-Turn on **Run a Streamer.bot action on each new track**. Tapline then sends Streamer.bot's own UDP request to its UDP server (default 127.0.0.1:4242) once per track, after the links are found or after 5 seconds without them:
+Turn on **Run a Streamer.bot action on each new track**. Tapline then sends Streamer.bot's own UDP request to its UDP server (default 127.0.0.1:4242) once per track, after the link is found or after 5 seconds without them:
 
 ```json
-{"request":"DoAction","action":{"name":"Tapline song"},"args":{"title":"...","artist":"...","album":"...","link":"...","text":"...","spotify":"...", "...": "..."}}
+{"request":"DoAction","action":{"name":"Tapline song"},"args":{"title":"...","artist":"...","album":"...","link":"...","text":"...","receiver":"...","playing":true}}
 ```
 
 In Streamer.bot, turn on **Servers/Clients > UDP Server** and create an action with the same name. Its arguments are `%title%`, `%artist%`, `%link%`, `%text%` and so on. **Test** in the app sends the current song once.
@@ -102,7 +91,7 @@ That's it: `!song` answers with your chat text.
 To build the message in Streamer.bot instead, use `http://127.0.0.1:8765/song` with **Parse result as JSON** on, and send for example:
 
 ```
-🎵 %song.title% by %song.artist% | Spotify: %song.spotify% | Apple Music: %song.appleMusic% | All: %song.link%
+🎵 %song.title% by %song.artist% | Apple Music: %song.link%
 ```
 
 The Now Playing overlay in OBS can also pop up whenever someone asks: set its **Show** to *When a chat bot asks, !song*, or to *When the track changes or a chat bot asks* for both.
@@ -132,7 +121,7 @@ public class CPHInline
 
 ## Chat text templates
 
-Placeholders: `{title}`, `{artist}`, `{album}`, `{link}`, `{receiver}` and any service key (`{spotify}`, `{appleMusic}`, `{youtube}`, `{youtubeMusic}`, `{deezer}`, `{tidal}`, `{amazonMusic}`, `{soundcloud}`, ...). There are three templates: with a link, without a link, and nothing playing.
+Placeholders: `{title}`, `{artist}`, `{album}`, `{link}` (Apple Music) and `{receiver}`. There are three templates: with a link, without a link, and nothing playing.
 
 ## Settings
 
@@ -142,7 +131,6 @@ Placeholders: `{title}`, `{artist}`, `{album}`, `{link}`, `{receiver}` and any s
 |---|---|
 | `lookup` | `true` |
 | `country` | `""` (this PC's region) |
-| `songLinkKey` | `""` |
 | `chatText` | `Now playing: {title} by {artist} · {link}` |
 | `chatTextNoLink` | `Now playing: {title} by {artist}` |
 | `notPlayingText` | `Nothing is playing right now.` |
