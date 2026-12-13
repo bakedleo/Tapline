@@ -16,13 +16,9 @@
                 <c:SettingRow Header="Appear as" Description="The icon iPhones and Macs show next to the name" Separator="True">
                     <c:SettingRow.Action>
                         <ComboBox x:Name="AppearAs" Width="220" SelectionChanged="AppearAs_Changed">
-                            <ComboBoxItem Content="iMac" Tag="imac" />
-                            <ComboBoxItem Content="MacBook" Tag="macbook" />
-                            <ComboBoxItem Content="Mac mini" Tag="macmini" />
                             <ComboBoxItem Content="Speaker" Tag="speaker" />
                             <ComboBoxItem Content="HomePod" Tag="homepod" />
                             <ComboBoxItem Content="HomePod mini" Tag="homepodmini" />
-                            <ComboBoxItem Content="AirPort Express" Tag="airportexpress" />
                         </ComboBox>
                     </c:SettingRow.Action>
                 </c:SettingRow>

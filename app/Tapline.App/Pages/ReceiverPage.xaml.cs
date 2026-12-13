@@ -20,7 +20,7 @@ public sealed partial class ReceiverPage : UserControl, IPage
         {
             var r = await ServiceClient.Instance.CallAsync("settings.get", new JsonObject { ["section"] = "receiver" });
             _savedName = SpeakerName.Text = r?["name"]?.GetValue<string>() ?? "";
-            var appearAs = r?["appearAs"]?.GetValue<string>() ?? "imac";
+            var appearAs = r?["appearAs"]?.GetValue<string>() ?? "speaker";
             AppearAs.SelectedItem = AppearAs.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == appearAs) ?? AppearAs.Items[0];
             Ap2.IsOn = r?["airplay2"]?.GetValue<bool>() ?? true;
             Ap1.IsOn = r?["airplay1"]?.GetValue<bool>() ?? true;
