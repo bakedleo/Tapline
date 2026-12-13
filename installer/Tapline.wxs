@@ -119,11 +119,30 @@
                  Value="&quot;[INSTALLFOLDER]Tapline.exe&quot; --obs-plugin remove-portable-all" />
     <CustomAction Id="RemovePortable" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64" Execute="deferred" Impersonate="no" Return="ignore" />
 
+    <!-- upgrade/uninstall: end the tray app before Windows Installer looks for files in use, so there is no
+         "close applications" prompt and every file (service included) is replaced now, not at the next restart.
+         The tray app keeps no unsaved state; the finish page offers to open it again. -->
+    <SetProperty Id="WixQuietExec64CmdLine" Before="KillTray" Sequence="execute"
+                 Value="&quot;[System64Folder]taskkill.exe&quot; /F /IM Tapline.exe" />
+    <CustomAction Id="KillTray" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64" Execute="immediate" Return="ignore" />
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+
+    <!-- the last page's "Open Tapline" box (runs as the signed-in user, not elevated) -->
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Open Tapline" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <SetProperty Id="WixShellExecTarget" Value="[INSTALLFOLDER]Tapline.exe" After="CostFinalize" Sequence="both" />
+    <CustomAction Id="LaunchApp" BinaryRef="Wix4UtilCA_X64" DllEntry="WixShellExec" Impersonate="yes" Return="ignore" />
+
     <InstallExecuteSequence>
+      <Custom Action="KillTray" Before="InstallValidate" />
       <Custom Action="GrantData" After="InstallServices" Condition="NOT REMOVE" />
       <Custom Action="RemovePortable" Before="RemoveFiles" Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
 
-    <ui:WixUI Id="WixUI_FeatureTree" />
+    <UI>
+      <ui:WixUI Id="WixUI_FeatureTree" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApp"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+    </UI>
   </Package>
 </Wix>

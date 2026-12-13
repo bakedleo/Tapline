@@ -43,6 +43,12 @@ public sealed partial class AdvancedPage : UserControl, IPage
                 list.Add((h!["label"]!.GetValue<string>(), h["ok"]!.GetValue<bool>(), h["detail"]!.GetValue<string>(),
                           h["id"]!.GetValue<string>() == "network" && !h["ok"]!.GetValue<bool>() ? "private" : null));
 
+        // the running service must be the installed one (an upgrade that couldn't restart it shows here)
+        var appVersion = typeof(App).Assembly.GetName().Version is Version av ? $"{av.Major}.{av.Minor}.{av.Build}" : "?";
+        var serviceVersion = (await ServiceClient.Instance.CallAsync("service.info"))?["version"]?.GetValue<string>() ?? "?";
+        list.Add(("Version", serviceVersion == appVersion, serviceVersion == appVersion ? $"Tapline {appVersion}" :
+            $"App {appVersion}, but the running service is {serviceVersion}: restart the Tapline service", null));
+
         var plugin = ObsManager.InstalledVersion(ObsManager.SharedDll);
         var obs = ObsManager.FindObs();
         list.Add(("OBS plugin", plugin != null, plugin == null ? "Not installed (see OBS Studio)" :
