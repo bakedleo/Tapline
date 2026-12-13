@@ -469,7 +469,8 @@ namespace tapline::airplay
             ObsFeed::Options options;
             options.enabled = o.value("enabled", true);
             options.paused = o.value("paused", false);
-            options.followVolume = o.value("followVolume", false);
+            // following the sender's volume is the OBS source's own option now (it moves the source's fader)
+            options.followVolume = false;
             options.followMute = o.value("followMute", true);
             options.limiter = o.value("limiter", true);
             options.lowLatency = o.value("timing", "speakers") == "low-latency";
@@ -570,6 +571,7 @@ namespace tapline::airplay
                 if (m_context->obsFeed)
                 {
                     m_context->obsFeed->Heartbeat();
+                    m_context->obsFeed->SetSenderGain(ObsFeed::SenderVolumeToGain(SenderVolume()));
                 }
                 if (now - lastMeters >= 50ms)
                 {

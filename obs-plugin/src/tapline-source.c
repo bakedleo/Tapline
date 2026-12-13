@@ -9,6 +9,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <string.h>
+#include <math.h>
 
 #include "tapline/audio_ring.h"
 
@@ -17,7 +18,7 @@
 #define EARLY_NS 5000000LL       /* hand a block to OBS up to 5 ms before it is due */
 #define LATE_LIMIT_NS 500000000LL /* blocks more than 0.5 s late are skipped */
 
-enum tapline_state { STATE_NO_SERVICE, STATE_IDLE, STATE_PLAYING, STATE_FEED_OFF };
+enum tapline_state { STATE_CONNECTING, STATE_NO_SERVICE, STATE_IDLE, STATE_PLAYING, STATE_FEED_OFF };
 
 struct tapline_source {
 	obs_source_t *source;
@@ -33,6 +34,8 @@ struct tapline_source {
 	int64_t last_audio_ns;
 
 	volatile LONG state;
+	volatile LONG follow_volume; /* the source's fader follows the sender's volume */
+	float applied_gain;          /* the fader value last set by following, -1: none yet */
 	float buffer[TAPLINE_BLOCK_FRAMES * TAPLINE_MAX_CHANNELS];
 };
 
@@ -175,17 +178,27 @@ static DWORD WINAPI reader_thread(LPVOID param)
 	struct tapline_source *ctx = param;
 	int64_t next_open_try = 0;
 
+	LONG shown_state = STATE_CONNECTING;
+
 	while (!ctx->stop) {
+		/* the properties window shows the state as text: refresh it when the state changes */
+		const LONG state_now = ctx->state;
+		if (state_now != shown_state) {
+			shown_state = state_now;
+			obs_source_update_properties(ctx->source);
+		}
 		const int64_t now = (int64_t)os_gettime_ns();
 
 		if (!ctx->header) {
-			InterlockedExchange(&ctx->state, STATE_NO_SERVICE);
 			if (now >= next_open_try) {
-				open_ring(ctx);
+				if (!open_ring(ctx))
+					InterlockedExchange(&ctx->state, STATE_NO_SERVICE);
 				next_open_try = now + 1000000000LL;
 			}
-			Sleep(50);
-			continue;
+			if (!ctx->header) {
+				Sleep(50);
+				continue;
+			}
 		}
 		tapline_ring_header *h = ctx->header;
 
@@ -199,6 +212,18 @@ static DWORD WINAPI reader_thread(LPVOID param)
 			ctx->read_seq = h->write_seq;
 			Sleep(100);
 			continue;
+		}
+		/* "Follow AirPlay volume": move this source's fader with the sender's volume while a sender is connected */
+		if (ctx->follow_volume && (h->flags & TAPLINE_FLAG_SENDER_GAIN) && (h->flags & TAPLINE_FLAG_SESSION)) {
+			float gain = h->sender_gain;
+			if (gain < 0.f)
+				gain = 0.f;
+			if (gain > 1.f)
+				gain = 1.f;
+			if (ctx->applied_gain < 0.f || fabsf(gain - ctx->applied_gain) > 0.0005f) {
+				ctx->applied_gain = gain;
+				obs_source_set_volume(ctx->source, gain);
+			}
 		}
 		int guard = 0;
 		while (!ctx->stop && guard++ < 64 && read_one(ctx, (int64_t)os_gettime_ns()))
@@ -220,11 +245,27 @@ static const char *tapline_get_name(void *unused)
 	return "Tapline AirPlay";
 }
 
+static void tapline_update(void *data, obs_data_t *settings)
+{
+	struct tapline_source *ctx = data;
+	const LONG follow = obs_data_get_bool(settings, "follow_volume") ? 1 : 0;
+	if (follow && !ctx->follow_volume)
+		ctx->applied_gain = -1.f; /* set the fader at once */
+	InterlockedExchange(&ctx->follow_volume, follow);
+}
+
+static void tapline_defaults(obs_data_t *settings)
+{
+	obs_data_set_default_bool(settings, "follow_volume", false);
+}
+
 static void *tapline_create(obs_data_t *settings, obs_source_t *source)
 {
-	UNUSED_PARAMETER(settings);
 	struct tapline_source *ctx = bzalloc(sizeof(struct tapline_source));
 	ctx->source = source;
+	ctx->state = STATE_CONNECTING;
+	ctx->applied_gain = -1.f;
+	tapline_update(ctx, settings);
 	ctx->thread = CreateThread(NULL, 0, reader_thread, ctx, 0, NULL);
 	if (ctx->thread)
 		SetThreadPriority(ctx->thread, THREAD_PRIORITY_TIME_CRITICAL);
@@ -251,6 +292,8 @@ static const char *state_text(LONG state)
 		return "Ready. Pick this PC in the AirPlay list on an iPhone, iPad or Mac.";
 	case STATE_FEED_OFF:
 		return "\"Send audio to OBS\" is off in the Tapline app.";
+	case STATE_CONNECTING:
+		return "Connecting to the Tapline service...";
 	default:
 		return "Tapline service not running. Start it from the Tapline app, or reinstall Tapline.";
 	}
@@ -260,10 +303,11 @@ static obs_properties_t *tapline_properties(void *data)
 {
 	struct tapline_source *ctx = data;
 	obs_properties_t *props = obs_properties_create();
-	const LONG state = ctx ? ctx->state : STATE_NO_SERVICE;
-	obs_property_t *p = obs_properties_add_text(props, "status", state_text(state), OBS_TEXT_INFO);
-	obs_property_set_long_description(p, "The level of this source is set in the Tapline app (OBS feed level) "
-					     "and with this source's own fader; the sender's volume does not change it.");
+	const LONG state = ctx ? ctx->state : STATE_CONNECTING;
+	obs_properties_add_text(props, "status", state_text(state), OBS_TEXT_INFO);
+	obs_property_t *p = obs_properties_add_bool(props, "follow_volume", "Follow AirPlay volume");
+	obs_property_set_long_description(p, "Moves this source's volume fader with the volume set on the iPhone, iPad or "
+					     "Mac. Off: the sender's volume doesn't change what OBS gets.");
 	return props;
 }
 
@@ -275,5 +319,7 @@ struct obs_source_info tapline_source_info = {
 	.create = tapline_create,
 	.destroy = tapline_destroy,
 	.get_properties = tapline_properties,
+	.get_defaults = tapline_defaults,
+	.update = tapline_update,
 	.icon_type = OBS_ICON_TYPE_AUDIO_INPUT,
 };

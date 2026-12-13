@@ -46,7 +46,6 @@ public sealed partial class RoutingPage : UserControl, IPage
             SpeakerFollow.IsOn = s?["followVolume"]?.GetValue<bool>() ?? true;
             var o = settings?["obs"];
             ObsEnabled.IsOn = o?["enabled"]?.GetValue<bool>() ?? true;
-            ObsFollow.IsOn = o?["followVolume"]?.GetValue<bool>() ?? false;
             ObsMute.IsOn = o?["followMute"]?.GetValue<bool>() ?? true;
             ObsLimiter.IsOn = o?["limiter"]?.GetValue<bool>() ?? true;
             ObsGain.Value = o?["gainDb"]?.GetValue<double>() ?? -6;
@@ -74,7 +73,6 @@ public sealed partial class RoutingPage : UserControl, IPage
         await Ui.Try(() => ServiceClient.Instance.SetSettingsAsync("obs", new JsonObject
         {
             ["enabled"] = ObsEnabled.IsOn,
-            ["followVolume"] = ObsFollow.IsOn,
             ["followMute"] = ObsMute.IsOn,
             ["limiter"] = ObsLimiter.IsOn,
         }));

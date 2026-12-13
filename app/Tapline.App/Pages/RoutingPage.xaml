@@ -36,12 +36,7 @@
                         <ToggleSwitch x:Name="ObsEnabled" OnContent="" OffContent="" MinWidth="0" Toggled="Obs_Toggled" />
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Follow AirPlay volume" Description="Off keeps a fixed level whatever the sender does" Separator="True">
-                    <c:SettingRow.Action>
-                        <ToggleSwitch x:Name="ObsFollow" OnContent="" OffContent="" MinWidth="0" Toggled="Obs_Toggled" />
-                    </c:SettingRow.Action>
-                </c:SettingRow>
-                <c:SettingRow Header="OBS feed level" Description="Gain before OBS; OBS's own fader still works" Separator="True">
+                <c:SettingRow Header="OBS feed level" Description="Gain before OBS. To follow the AirPlay volume, turn it on in the source's properties in OBS" Separator="True">
                     <c:SettingRow.Action>
                         <StackPanel Orientation="Horizontal" Spacing="12">
                             <Slider x:Name="ObsGain" Width="180" Minimum="-30" Maximum="6" StepFrequency="1" ValueChanged="ObsGain_Changed" />

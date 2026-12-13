@@ -25,6 +25,8 @@ namespace tapline::core
         void SetFlags(uint32_t set, uint32_t clear) noexcept;
         void SetSender(const std::string& name) noexcept;
         void Heartbeat() noexcept;
+        // the sender's volume as a linear gain (0: muted), for OBS sources whose fader follows it
+        void SetSenderGain(float gain) noexcept;
         int Readers() const noexcept;
 
     private:

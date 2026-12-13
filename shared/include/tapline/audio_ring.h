@@ -35,6 +35,7 @@ extern "C" {
 #define TAPLINE_FLAG_FEED_ENABLED 0x1u /* "Send audio to OBS" is on */
 #define TAPLINE_FLAG_SESSION 0x2u      /* a sender is connected */
 #define TAPLINE_FLAG_LOW_LATENCY 0x4u  /* blocks are due as soon as they are written */
+#define TAPLINE_FLAG_SENDER_GAIN 0x8u  /* sender_gain is set (services before 0.1.6 leave it 0) */
 
 /* block flags */
 #define TAPLINE_BLOCK_SILENT 0x1u
@@ -64,7 +65,10 @@ typedef struct tapline_ring_header {
 	volatile uint32_t service_pid;
 	volatile int32_t readers;  /* OBS sources reading (each increments on open, decrements on close) */
 	char sender[64];           /* UTF-8, the sender's name, may be empty */
-	char reserved[184];
+	volatile float sender_gain; /* the sender's volume as a linear gain, 0 when muted (TAPLINE_FLAG_SENDER_GAIN);
+	                               the blocks never have it applied: a source may follow it with its fader */
+	uint32_t reserved0;
+	char reserved[176];
 } tapline_ring_header;
 #pragma pack(pop)
 

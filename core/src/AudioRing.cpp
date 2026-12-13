@@ -157,6 +157,15 @@ namespace tapline::core
         }
     }
 
+    void AudioRingWriter::SetSenderGain(float gain) noexcept
+    {
+        if (m_header)
+        {
+            m_header->sender_gain = gain;
+            SetFlags(TAPLINE_FLAG_SENDER_GAIN, 0);
+        }
+    }
+
     void AudioRingWriter::Heartbeat() noexcept
     {
         if (m_header)

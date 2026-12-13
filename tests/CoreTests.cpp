@@ -106,6 +106,13 @@ TEST(AudioRing, BlocksAndFlush)
     writer.Write(pcm.data(), 10, 44100, 2, 0);
     EXPECT_EQ(tapline_ring_block(header, 3)->flush_epoch, 1u);
 
+    // the sender's volume for sources whose fader follows it
+    EXPECT_EQ(header->flags & TAPLINE_FLAG_SENDER_GAIN, 0u);
+    writer.SetSenderGain(0.25f);
+    EXPECT_NE(header->flags & TAPLINE_FLAG_SENDER_GAIN, 0u);
+    EXPECT_FLOAT_EQ(header->sender_gain, 0.25f);
+    EXPECT_EQ(sizeof(tapline_ring_header), 304u);   // layout unchanged for 0.1.x plugins
+
     ::UnmapViewOfFile(header);
     ::CloseHandle(mapping);
 }
