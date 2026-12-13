@@ -127,16 +127,6 @@ namespace tapline::overlay
             g.FillPath(&brush, &path);
         }
 
-        void Border(Graphics& g, GraphicsPath& path, uint32_t color, float width, float opacity)
-        {
-            if (width > 0.f && ((color >> 24) & 0xFF) != 0)
-            {
-                Pen pen(Argb(color, opacity), width);
-                pen.SetAlignment(PenAlignmentInset);
-                g.DrawPath(&pen, &path);
-            }
-        }
-
         float LineHeight(const Font& font)
         {
             return std::ceil(font.GetSize() * 1.32f);
@@ -245,7 +235,15 @@ namespace tapline::overlay
                 center.SetLineAlignment(StringAlignmentCenter);
                 g.DrawString(L"♪", -1, noteFont.get(), artRect, &center, &note);
             }
-            Border(g, clip, s.artBorder, s.artBorderWidth, s.contentOpacity);
+            // the border goes outward from the cover's edge (it doesn't cover the art)
+            if (s.artBorderWidth > 0.f && ((s.artBorder >> 24) & 0xFF) != 0)
+            {
+                const float bw = s.artBorderWidth;
+                GraphicsPath edge;
+                RoundRect(edge, RectF(artRect.X - bw / 2, artRect.Y - bw / 2, artRect.Width + bw, artRect.Height + bw), std::max(2.f, s.radius * 0.6f) + bw / 2);
+                Pen pen(Argb(s.artBorder, s.contentOpacity), bw);
+                g.DrawPath(&pen, &edge);
+            }
         }
         const float textWidth = cols.textW;
 

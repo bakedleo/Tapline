@@ -2,8 +2,8 @@
 1 ICON "Tapline.ico"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,1,14,0
- PRODUCTVERSION 0,1,14,0
+ FILEVERSION 0,1,15,0
+ PRODUCTVERSION 0,1,15,0
  FILEOS VOS_NT_WINDOWS32
  FILETYPE VFT_APP
 BEGIN
@@ -13,9 +13,9 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Tapline"
             VALUE "FileDescription", "Tapline AirPlay Receiver service"
-            VALUE "FileVersion", "0.1.14"
+            VALUE "FileVersion", "0.1.15"
             VALUE "ProductName", "Tapline"
-            VALUE "ProductVersion", "0.1.14"
+            VALUE "ProductVersion", "0.1.15"
             VALUE "LegalCopyright", "GPL-3.0"
         END
     END
