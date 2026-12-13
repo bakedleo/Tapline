@@ -2,7 +2,7 @@
 #   installer/build-installer.ps1 [-SkipNative]
 # Needs: tools/build.ps1 prerequisites, and the WiX 5 tool: dotnet tool install --global wix --version 5.0.2
 #        plus: wix extension add -g WixToolset.Firewall.wixext/5.0.2 WixToolset.Util.wixext/5.0.2 WixToolset.UI.wixext/5.0.2
-param([switch]$SkipNative, [string]$Version = "0.1.1")
+param([switch]$SkipNative, [string]$Version = "0.1.2")
 $ErrorActionPreference = "Stop"
 $repo = Resolve-Path (Join-Path $PSScriptRoot "..")
 $dist = Join-Path $repo "dist"
@@ -36,14 +36,28 @@ Stop-Process -Id $probe.Id -Force
 
 Copy-Item (Join-Path $native "service\TaplineService.exe") $stage
 $plugin = Join-Path $stage "obs-plugin\tapline-airplay"
+# OBS 33+ layout: <plugin>\tapline-airplay.dll + <plugin>\data\ (with manifest.json for OBS's plugin manager);
+# plus bin\64bit\tapline-airplay.dll, the legacy layout OBS 30-32 read (OBS 33 skips it, the top copy is loaded first)
 New-Item -ItemType Directory -Force (Join-Path $plugin "bin\64bit") | Out-Null
+Copy-Item (Join-Path $native "obs-plugin\tapline-airplay.dll") $plugin
 Copy-Item (Join-Path $native "obs-plugin\tapline-airplay.dll") (Join-Path $plugin "bin\64bit")
 Copy-Item (Join-Path $repo "obs-plugin\data") $plugin -Recurse
+[ordered]@{
+    display_name = "Tapline AirPlay"; id = "tapline-airplay"; name = "tapline-airplay"; version = $Version
+    description = "AirPlay audio from Tapline as an OBS source, independent of the sender's volume."
+    urls = [ordered]@{ repository = "https://git.szehner.com/claude/tapline"; website = ""; support = "" }
+    has_banner = $false; has_icon = $false
+} | ConvertTo-Json | Set-Content -Encoding utf8NoBOM (Join-Path $plugin "data\manifest.json")
 
-# a zip of the plugin alone, for portable OBS users
+# a zip of the plugin alone, for portable OBS 33+: unzip into <OBS folder>\plugins\ (new layout only)
 $zip = Join-Path $dist "tapline-airplay-obs-plugin-$Version.zip"
 if (Test-Path $zip) { Remove-Item $zip }
-Compress-Archive -Path $plugin -DestinationPath $zip
+$zipStage = Join-Path $dist "zipstage\tapline-airplay"
+if (Test-Path (Split-Path $zipStage)) { Remove-Item (Split-Path $zipStage) -Recurse -Force }
+New-Item -ItemType Directory -Force $zipStage | Out-Null
+Copy-Item (Join-Path $plugin "tapline-airplay.dll"), (Join-Path $plugin "data") $zipStage -Recurse
+Compress-Archive -Path $zipStage -DestinationPath $zip
+Remove-Item (Split-Path $zipStage) -Recurse -Force
 
 $msi = Join-Path $dist "Tapline-$Version-x64.msi"
 wix build (Join-Path $PSScriptRoot "Tapline.wxs") -arch x64 -d "Version=$Version" -d "StageDir=$stage" `

@@ -52,6 +52,10 @@ WinUI 3, unpackaged, self-contained (no runtime to install). `Services/ServiceCl
 receives `meters` (20 Hz), `airplay.status` and `settings.changed`. `Services/ObsManager.cs` finds OBS and manages the
 plugin: the shared folder through an elevated copy of the app (`Tapline.exe --obs-plugin install|remove`, one UAC
 prompt), portable OBS folders directly (list in `%ProgramData%\Tapline\obs-portable.json`).
+Plugin layout follows OBS 33's plugin loader: `C:\ProgramData\obs-studio\plugins\tapline-airplay\tapline-airplay.dll`
+with `data\` (locale, `manifest.json`) beside it. The installer also puts a copy in the legacy `bin\64bit\` subfolder
+for OBS 30-32; OBS 33 loads the new copy first and skips that one. Portable OBS 33 gets
+`<OBS>\plugins\tapline-airplay\`, older portable OBS the legacy `obs-plugins\64bit` + `data\obs-plugins`.
 `Tapline.exe --page obs` / `--flyout` / `--tray` open a page, the tray flyout, or the tray only.
 
 ## RPC methods

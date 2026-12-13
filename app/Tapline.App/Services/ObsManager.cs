@@ -8,6 +8,14 @@ namespace Tapline.App.Services;
 /// Finds OBS Studio and installs, repairs or removes the Tapline AirPlay plugin:
 /// the shared folder C:\ProgramData\obs-studio\plugins\tapline-airplay (needs admin: done by an elevated
 /// copy of this app, "Tapline.exe --obs-plugin install|remove"), and portable OBS folders.
+///
+/// Layouts (OBS frontend/plugin-manager/PluginModuleLoader_Windows.cpp, OBS 33):
+///   OBS 33+ : &lt;root&gt;\tapline-airplay\tapline-airplay.dll + &lt;root&gt;\tapline-airplay\data\
+///             root = C:\ProgramData\obs-studio\plugins, or &lt;OBS folder&gt;\plugins for portable OBS
+///   legacy  : ProgramData\...\tapline-airplay\bin\64bit\tapline-airplay.dll (OBS 30-32; OBS 33 shows it as "Legacy"),
+///             portable &lt;OBS folder&gt;\obs-plugins\64bit + data\obs-plugins\tapline-airplay
+/// The shared folder gets both (OBS 33 loads the new one first and skips the legacy copy);
+/// a portable OBS gets the layout its version reads.
 /// </summary>
 public static class ObsManager
 {
@@ -18,7 +26,7 @@ public static class ObsManager
     public static string SharedPluginDir =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "obs-studio", "plugins", PluginName);
 
-    // the plugin files shipped with the app: <app>\obs-plugin\tapline-airplay\{bin\64bit, data}
+    // the plugin files shipped with the app: <app>\obs-plugin\tapline-airplay\{tapline-airplay.dll, data, bin\64bit}
     public static string BundledPluginDir => Path.Combine(AppContext.BaseDirectory, "obs-plugin", PluginName);
 
     static string PortableListPath =>
@@ -57,12 +65,17 @@ public static class ObsManager
     public static string? InstalledVersion(string dllPath) =>
         File.Exists(dllPath) ? FileVersionInfo.GetVersionInfo(dllPath).FileVersion : null;
 
-    public static string SharedDll => Path.Combine(SharedPluginDir, "bin", "64bit", PluginName + ".dll");
-    public static string BundledDll => Path.Combine(BundledPluginDir, "bin", "64bit", PluginName + ".dll");
+    public const int NewLayoutObsMajor = 33;
+
+    public static string SharedDll => Path.Combine(SharedPluginDir, PluginName + ".dll");
+    public static string BundledDll => Path.Combine(BundledPluginDir, PluginName + ".dll");
+
+    static int? Major(string? version) =>
+        version != null && int.TryParse(version.Split('.')[0], out var major) ? major : null;
 
     public static bool IsTested(string? obsVersion)
     {
-        if (obsVersion == null || !int.TryParse(obsVersion.Split('.')[0], out var major)) return true;
+        if (Major(obsVersion) is not int major) return true;
         return major >= TestedObsMajorMin && major <= TestedObsMajorMax;
     }
 
@@ -133,16 +146,39 @@ public static class ObsManager
     public static bool IsObsFolder(string dir) =>
         File.Exists(Path.Combine(dir, "bin", "64bit", "obs64.exe"));
 
-    static string PortableDll(string obsDir) => Path.Combine(obsDir, "obs-plugins", "64bit", PluginName + ".dll");
-    static string PortableData(string obsDir) => Path.Combine(obsDir, "data", "obs-plugins", PluginName);
+    // OBS 33+ portable: <OBS folder>\plugins\tapline-airplay\{tapline-airplay.dll, data}
+    static string PortablePluginDir(string obsDir) => Path.Combine(obsDir, "plugins", PluginName);
+    static string PortableNewDll(string obsDir) => Path.Combine(PortablePluginDir(obsDir), PluginName + ".dll");
+    // OBS 30-32 portable (legacy): obs-plugins\64bit + data\obs-plugins\tapline-airplay
+    static string PortableLegacyDll(string obsDir) => Path.Combine(obsDir, "obs-plugins", "64bit", PluginName + ".dll");
+    static string PortableLegacyData(string obsDir) => Path.Combine(obsDir, "data", "obs-plugins", PluginName);
+
+    static bool UsesNewLayout(string obsDir) => Major(ObsVersion(obsDir)) is not int major || major >= NewLayoutObsMajor;
+
+    static void RemoveLegacyPortable(string obsDir)
+    {
+        if (File.Exists(PortableLegacyDll(obsDir))) File.Delete(PortableLegacyDll(obsDir));
+        if (Directory.Exists(PortableLegacyData(obsDir))) Directory.Delete(PortableLegacyData(obsDir), true);
+    }
 
     public static void InstallPortable(string obsDir)
     {
         if (!IsObsFolder(obsDir)) throw new InvalidOperationException("That folder doesn't contain bin\\64bit\\obs64.exe.");
-        Directory.CreateDirectory(Path.GetDirectoryName(PortableDll(obsDir))!);
-        File.Copy(BundledDll, PortableDll(obsDir), true);
         var data = Path.Combine(BundledPluginDir, "data");
-        if (Directory.Exists(data)) CopyPlugin(data, PortableData(obsDir));
+        if (UsesNewLayout(obsDir))
+        {
+            var dir = PortablePluginDir(obsDir);
+            Directory.CreateDirectory(dir);
+            File.Copy(BundledDll, PortableNewDll(obsDir), true);
+            if (Directory.Exists(data)) CopyPlugin(data, Path.Combine(dir, "data"));
+            RemoveLegacyPortable(obsDir);   // an older Tapline put it there; OBS 33 would list it as Legacy
+        }
+        else
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(PortableLegacyDll(obsDir))!);
+            File.Copy(BundledDll, PortableLegacyDll(obsDir), true);
+            if (Directory.Exists(data)) CopyPlugin(data, PortableLegacyData(obsDir));
+        }
         var list = PortableFolders();
         if (!list.Contains(obsDir, StringComparer.OrdinalIgnoreCase)) list.Add(obsDir);
         SavePortable(list);
@@ -150,14 +186,15 @@ public static class ObsManager
 
     public static void RemovePortable(string obsDir)
     {
-        if (File.Exists(PortableDll(obsDir))) File.Delete(PortableDll(obsDir));
-        if (Directory.Exists(PortableData(obsDir))) Directory.Delete(PortableData(obsDir), true);
+        if (Directory.Exists(PortablePluginDir(obsDir))) Directory.Delete(PortablePluginDir(obsDir), true);
+        RemoveLegacyPortable(obsDir);
         var list = PortableFolders();
         list.RemoveAll(d => string.Equals(d, obsDir, StringComparison.OrdinalIgnoreCase));
         SavePortable(list);
     }
 
-    public static string? PortableVersion(string obsDir) => InstalledVersion(PortableDll(obsDir));
+    public static string? PortableVersion(string obsDir) =>
+        InstalledVersion(PortableNewDll(obsDir)) ?? InstalledVersion(PortableLegacyDll(obsDir));
 
     /// <summary>Brings portable copies up to the bundled version (after a Tapline update).</summary>
     public static void UpdatePortableCopies()
@@ -167,7 +204,9 @@ public static class ObsManager
         {
             try
             {
-                if (IsObsFolder(dir) && PortableVersion(dir) != bundled) InstallPortable(dir);
+                // also moves a copy to the new layout after the portable OBS was updated to 33
+                var wrongLayout = UsesNewLayout(dir) && File.Exists(PortableLegacyDll(dir));
+                if (IsObsFolder(dir) && (PortableVersion(dir) != bundled || wrongLayout)) InstallPortable(dir);
             }
             catch { }
         }

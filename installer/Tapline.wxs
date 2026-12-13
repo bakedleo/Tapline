@@ -2,7 +2,9 @@
 <!--
   Tapline setup (WiX v5). Built by installer/build-installer.ps1 from the staged files in dist/stage:
     stage\                     the app (dotnet publish, self-contained) + TaplineService.exe
-    stage\obs-plugin\tapline-airplay\   the OBS plugin (bin\64bit\tapline-airplay.dll, data\)
+    stage\obs-plugin\tapline-airplay\   the OBS plugin: tapline-airplay.dll + data\ (the plugin layout of OBS 33 and later),
+                                          and bin\64bit\tapline-airplay.dll (the legacy layout OBS 30-32 read; OBS 33
+                                          loads the top-level copy first and skips this one)
   Features: Tapline (service, app; required) and the OBS Studio plugin (default on; OBSPLUGIN=0 leaves it out).
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
@@ -93,8 +95,14 @@
 
     <!-- explicit files: the same files are also in the app folder (the app's copy for Repair and portable OBS) -->
     <ComponentGroup Id="ObsPluginFiles">
+      <Component Id="ObsPluginDllNew" Directory="ObsPluginDir" Guid="3E7A9C52-8D1F-4B6A-9E2C-5F0D7A1B3C84">
+        <File Id="ObsPluginDllShared" Name="tapline-airplay.dll" Source="$(StageDir)\obs-plugin\tapline-airplay\tapline-airplay.dll" KeyPath="yes" />
+      </Component>
+      <Component Id="ObsPluginManifest" Directory="ObsPluginData" Guid="B5D2F8A1-6C3E-4F97-8A0B-2E4C6D8F1A37">
+        <File Id="ObsPluginManifestShared" Name="manifest.json" Source="$(StageDir)\obs-plugin\tapline-airplay\data\manifest.json" KeyPath="yes" />
+      </Component>
       <Component Id="ObsPluginDll" Directory="ObsPluginBin" Guid="4D8C2E61-7B3A-4F59-A1E0-9C6B2D4F8A13">
-        <File Id="ObsPluginDllShared" Name="tapline-airplay.dll" Source="$(StageDir)\obs-plugin\tapline-airplay\bin\64bit\tapline-airplay.dll" KeyPath="yes" />
+        <File Id="ObsPluginDllLegacy" Name="tapline-airplay.dll" Source="$(StageDir)\obs-plugin\tapline-airplay\bin\64bit\tapline-airplay.dll" KeyPath="yes" />
       </Component>
       <Component Id="ObsPluginLocale" Directory="ObsPluginLocale" Guid="9B1E5A47-2C6D-4E83-B0F2-6A7D3C1E9F58">
         <File Id="ObsPluginLocaleShared" Name="en-US.ini" Source="$(StageDir)\obs-plugin\tapline-airplay\data\locale\en-US.ini" KeyPath="yes" />
