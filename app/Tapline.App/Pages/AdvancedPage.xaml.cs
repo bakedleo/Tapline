@@ -23,7 +23,7 @@ public sealed partial class AdvancedPage : UserControl, IPage
         _loading = true;
         try
         {
-            var all = await ServiceClient.Instance.CallAsync("settings.get");
+            var all = await Receivers.GetAsync();
             Select(Latency, all?["speakers"]?["latency"]?.GetValue<string>() ?? "balanced");
             Select(Timing, all?["obs"]?["timing"]?.GetValue<string>() ?? "speakers");
             Exclusive.IsOn = all?["speakers"]?["exclusive"]?.GetValue<bool>() ?? false;
@@ -81,19 +81,19 @@ public sealed partial class AdvancedPage : UserControl, IPage
     async void Latency_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (_loading) return;
-        await Ui.Try(() => ServiceClient.Instance.SetSettingsAsync("speakers", new JsonObject { ["latency"] = Tag(Latency) }));
+        await Ui.Try(() => Receivers.SetAsync(new JsonObject { ["speakers"] = new JsonObject { ["latency"] = Tag(Latency) } }));
     }
 
     async void Timing_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (_loading) return;
-        await Ui.Try(() => ServiceClient.Instance.SetSettingsAsync("obs", new JsonObject { ["timing"] = Tag(Timing) }));
+        await Ui.Try(() => Receivers.SetAsync(new JsonObject { ["obs"] = new JsonObject { ["timing"] = Tag(Timing) } }));
     }
 
     async void Exclusive_Toggled(object sender, RoutedEventArgs e)
     {
         if (_loading) return;
-        await Ui.Try(() => ServiceClient.Instance.SetSettingsAsync("speakers", new JsonObject { ["exclusive"] = Exclusive.IsOn }));
+        await Ui.Try(() => Receivers.SetAsync(new JsonObject { ["speakers"] = new JsonObject { ["exclusive"] = Exclusive.IsOn } }));
     }
 
     async void MakePrivate_Click(object sender, RoutedEventArgs e)

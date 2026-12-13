@@ -40,6 +40,25 @@ namespace AirPlay2
         // supported formats (see Ap2Decoder.cpp)
         constexpr uint64_t RealtimeFormats = 0x40000 | 0x400000;                        // ALAC/44.1k/16, AAC-LC/44.1k
         constexpr uint64_t BufferedFormats = 0x40000 | 0x200000 | 0x400000 | 0x800000; // + ALAC/48k/24, AAC-LC/48k
+        constexpr uint64_t LosslessFormats = 0x40000 | 0x200000;                        // ALAC
+        constexpr uint64_t LossyFormats = 0x400000 | 0x800000;                          // AAC-LC
+
+        // Tapline: the config value "AudioFormats" limits what the receiver offers: "lossless" (ALAC only),
+        // "lossy" (AAC only) or anything else (both; the sender picks)
+        uint64_t OfferedFormats(const SharedPtr<IValueCollection>& config, uint64_t formats)
+        {
+            const string offer = VariantValue::Key("AudioFormats").TryGet<string>(config).value_or(string{});
+
+            if (offer == "lossless")
+            {
+                return formats & LosslessFormats;
+            }
+            if (offer == "lossy")
+            {
+                return formats & LossyFormats;
+            }
+            return formats;
+        }
 
         const char* Hex = "0123456789abcdef";
 
@@ -821,8 +840,8 @@ namespace AirPlay2
         info.Set("senderAddress", Plist::String(request.remoteAddr));
 
         auto formats = Plist::Dict();
-        formats.Set("audioStream", Plist::UInteger(RealtimeFormats));
-        formats.Set("bufferStream", Plist::UInteger(BufferedFormats));
+        formats.Set("audioStream", Plist::UInteger(OfferedFormats(m_config, RealtimeFormats)));
+        formats.Set("bufferStream", Plist::UInteger(OfferedFormats(m_config, BufferedFormats)));
         info.Set("supportedFormats", move(formats));
 
         // the TXT records of the _airplay._tcp service
@@ -845,7 +864,17 @@ namespace AirPlay2
 
         if (!m_clock)
         {
-            m_clock = make_shared<PtpClock>();
+            // Tapline: one PTP clock for every receiver of the process (only one can listen on ports 319/320)
+            static mutex mtxShared;
+            static weak_ptr<PtpClock> shared;
+            const lock_guard<mutex> sharedGuard(mtxShared);
+            m_clock = shared.lock();
+
+            if (!m_clock)
+            {
+                m_clock = make_shared<PtpClock>();
+                shared = m_clock;
+            }
         }
         return m_clock;
     }

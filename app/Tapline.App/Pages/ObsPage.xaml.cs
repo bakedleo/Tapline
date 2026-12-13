@@ -127,5 +127,5 @@ public sealed partial class ObsPage : UserControl, IPage
     }
 
     async void Chime_Click(object sender, RoutedEventArgs e) =>
-        await Ui.Try(() => ServiceClient.Instance.CallAsync("obs.testChime"));
+        await Ui.Try(() => ServiceClient.Instance.CallAsync("obs.testChime", Receivers.Param()));
 }

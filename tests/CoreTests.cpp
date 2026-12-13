@@ -78,10 +78,10 @@ TEST(Rpc, CallsAndErrors)
 
 TEST(AudioRing, BlocksAndFlush)
 {
-    AudioRingWriter writer(false);
+    AudioRingWriter writer(false, "test1");
     ASSERT_TRUE(writer.IsOpen());
 
-    HANDLE mapping = ::OpenFileMappingW(FILE_MAP_READ, FALSE, TAPLINE_RING_NAME_LOCAL);
+    HANDLE mapping = ::OpenFileMappingW(FILE_MAP_READ, FALSE, TAPLINE_RING_NAME_LOCAL L".test1");
     ASSERT_NE(mapping, nullptr);
     auto* header = static_cast<tapline_ring_header*>(::MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, TAPLINE_RING_SIZE));
     ASSERT_NE(header, nullptr);
@@ -114,5 +114,25 @@ TEST(AudioRing, BlocksAndFlush)
     EXPECT_EQ(sizeof(tapline_ring_header), 304u);   // layout unchanged for 0.1.x plugins
 
     ::UnmapViewOfFile(header);
+    ::CloseHandle(mapping);
+}
+
+TEST(AudioRing, Directory)
+{
+    FeedDirectoryWriter dir(false);
+    ASSERT_TRUE(dir.IsOpen());
+    dir.Set({ { "abc123", "Living room" }, { "def456", std::string(100, 'x') } });
+
+    HANDLE mapping = ::OpenFileMappingW(FILE_MAP_READ, FALSE, TAPLINE_DIR_NAME_LOCAL);
+    ASSERT_NE(mapping, nullptr);
+    auto* d = static_cast<tapline_directory*>(::MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, sizeof(tapline_directory)));
+    ASSERT_NE(d, nullptr);
+    EXPECT_EQ(d->magic, TAPLINE_DIR_MAGIC);
+    EXPECT_EQ(d->count, 2u);
+    EXPECT_EQ(d->change % 2, 0u);
+    EXPECT_STREQ(d->entries[0].id, "abc123");
+    EXPECT_STREQ(d->entries[0].name, "Living room");
+    EXPECT_EQ(std::strlen(d->entries[1].name), TAPLINE_NAME_CHARS - 1);   // cut, NUL-terminated
+    ::UnmapViewOfFile(d);
     ::CloseHandle(mapping);
 }

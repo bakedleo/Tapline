@@ -26,7 +26,7 @@ namespace tapline::service
         const bool m_console;
         core::Settings m_settings;
         core::RpcServer m_rpc;
-        std::shared_ptr<core::AudioRingWriter> m_ring;
+        std::shared_ptr<core::FeedDirectoryWriter> m_feeds;
         std::unique_ptr<core::ModuleContext> m_context;
         std::vector<std::unique_ptr<core::IFeatureModule>> m_modules;
     };

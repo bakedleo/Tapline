@@ -10,6 +10,8 @@
 #include <windows.h>
 #include <string.h>
 #include <math.h>
+#include <stdio.h>
+#include <wchar.h>
 
 #include "tapline/audio_ring.h"
 
@@ -18,7 +20,7 @@
 #define EARLY_NS 5000000LL       /* hand a block to OBS up to 5 ms before it is due */
 #define LATE_LIMIT_NS 500000000LL /* blocks more than 0.5 s late are skipped */
 
-enum tapline_state { STATE_CONNECTING, STATE_NO_SERVICE, STATE_IDLE, STATE_PLAYING, STATE_FEED_OFF };
+enum tapline_state { STATE_CONNECTING, STATE_NO_SERVICE, STATE_IDLE, STATE_PLAYING, STATE_FEED_OFF, STATE_NO_RECEIVER };
 
 struct tapline_source {
 	obs_source_t *source;
@@ -32,6 +34,16 @@ struct tapline_source {
 	uint32_t service_pid;
 	int64_t read_seq;
 	int64_t last_audio_ns;
+
+	/* which receiver: "receiver" in the settings (an id; empty: the first one) */
+	CRITICAL_SECTION lock;          /* wanted_id, ring_name */
+	char wanted_id[TAPLINE_ID_CHARS];
+	char ring_id[TAPLINE_ID_CHARS];  /* the receiver whose ring is open */
+	char ring_name[TAPLINE_NAME_CHARS];
+	volatile LONG reselect;          /* the setting changed: look again */
+	HANDLE dir_mapping;
+	const tapline_directory *dir;
+	uint32_t dir_change;
 
 	volatile LONG state;
 	volatile LONG follow_volume; /* the source's fader follows the sender's volume */
@@ -53,17 +65,77 @@ static void close_ring(struct tapline_source *ctx)
 	ctx->counted = false;
 }
 
-static bool open_ring(struct tapline_source *ctx)
+/* the directory of receivers (read-only); NULL when the service doesn't run */
+static const tapline_directory *open_directory(HANDLE *mapping_out)
 {
-	const wchar_t *names[] = {TAPLINE_RING_NAME_GLOBAL, TAPLINE_RING_NAME_LOCAL};
+	const wchar_t *names[] = {TAPLINE_DIR_NAME_GLOBAL, TAPLINE_DIR_NAME_LOCAL};
 
 	for (int i = 0; i < 2; i++) {
+		HANDLE mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, names[i]);
+		if (!mapping)
+			continue;
+		const tapline_directory *dir = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, sizeof(tapline_directory));
+		if (!dir || dir->magic != TAPLINE_DIR_MAGIC || dir->version != TAPLINE_DIR_VERSION) {
+			if (dir)
+				UnmapViewOfFile(dir);
+			CloseHandle(mapping);
+			continue;
+		}
+		*mapping_out = mapping;
+		return dir;
+	}
+	return NULL;
+}
+
+static void close_directory(HANDLE mapping, const tapline_directory *dir)
+{
+	if (dir)
+		UnmapViewOfFile(dir);
+	if (mapping)
+		CloseHandle(mapping);
+}
+
+/* a consistent copy of the list (seqlock); returns the count */
+static uint32_t read_directory(const tapline_directory *dir, tapline_dir_entry *entries, uint32_t *change)
+{
+	for (int attempt = 0; attempt < 100; attempt++) {
+		const uint32_t before = dir->change;
+		MemoryBarrier();
+		if (before & 1) {
+			Sleep(1);
+			continue;
+		}
+		uint32_t count = dir->count;
+		if (count > TAPLINE_MAX_RECEIVERS)
+			count = TAPLINE_MAX_RECEIVERS;
+		memcpy(entries, (const void *)dir->entries, sizeof(tapline_dir_entry) * TAPLINE_MAX_RECEIVERS);
+		MemoryBarrier();
+		if (dir->change == before) {
+			for (uint32_t i = 0; i < TAPLINE_MAX_RECEIVERS; i++) {
+				entries[i].id[TAPLINE_ID_CHARS - 1] = 0;
+				entries[i].name[TAPLINE_NAME_CHARS - 1] = 0;
+			}
+			if (change)
+				*change = before;
+			return count;
+		}
+	}
+	return 0;
+}
+
+static bool open_ring(struct tapline_source *ctx, const char *id)
+{
+	const wchar_t *prefixes[] = {TAPLINE_RING_NAME_GLOBAL, TAPLINE_RING_NAME_LOCAL};
+
+	for (int i = 0; i < 2; i++) {
+		wchar_t name[96];
+		swprintf(name, 96, L"%ls.%hs", prefixes[i], id);
 		bool writable = true;
-		HANDLE mapping = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, names[i]);
+		HANDLE mapping = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, name);
 
 		if (!mapping) {
 			writable = false;
-			mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, names[i]);
+			mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, name);
 		}
 		if (!mapping)
 			continue;
@@ -91,7 +163,7 @@ static bool open_ring(struct tapline_source *ctx)
 			InterlockedIncrement((volatile LONG *)&header->readers);
 			ctx->counted = true;
 		}
-		blog(LOG_INFO, LOG_PREFIX "connected to the Tapline service (%s)", i == 0 ? "global" : "console");
+		blog(LOG_INFO, LOG_PREFIX "connected to receiver %s (%s)", id, i == 0 ? "global" : "console");
 		return true;
 	}
 	return false;
@@ -189,16 +261,68 @@ static DWORD WINAPI reader_thread(LPVOID param)
 		}
 		const int64_t now = (int64_t)os_gettime_ns();
 
-		if (!ctx->header) {
-			if (now >= next_open_try) {
-				if (!open_ring(ctx))
-					InterlockedExchange(&ctx->state, STATE_NO_SERVICE);
-				next_open_try = now + 1000000000LL;
-			}
-			if (!ctx->header) {
+		/* the directory: is the service there, which receiver is wanted, is it still there */
+		if (!ctx->dir) {
+			if (now < next_open_try) {
 				Sleep(50);
 				continue;
 			}
+			next_open_try = now + 1000000000LL;
+			ctx->dir = open_directory(&ctx->dir_mapping);
+			if (!ctx->dir) {
+				close_ring(ctx);
+				InterlockedExchange(&ctx->state, STATE_NO_SERVICE);
+				continue;
+			}
+			ctx->dir_change = 0xFFFFFFFFu;
+		}
+		if (ctx->dir->magic != TAPLINE_DIR_MAGIC || now - ctx->dir->heartbeat_ns > HEARTBEAT_TIMEOUT_NS) {
+			/* the service stopped (or restarted with a new directory) */
+			close_ring(ctx);
+			close_directory(ctx->dir_mapping, ctx->dir);
+			ctx->dir = NULL;
+			ctx->dir_mapping = NULL;
+			InterlockedExchange(&ctx->state, STATE_NO_SERVICE);
+			next_open_try = now + 1000000000LL;
+			continue;
+		}
+		if (ctx->dir->change != ctx->dir_change || InterlockedExchange(&ctx->reselect, 0)) {
+			tapline_dir_entry entries[TAPLINE_MAX_RECEIVERS];
+			const uint32_t count = read_directory(ctx->dir, entries, &ctx->dir_change);
+			char wanted[TAPLINE_ID_CHARS];
+			EnterCriticalSection(&ctx->lock);
+			memcpy(wanted, ctx->wanted_id, sizeof(wanted));
+			LeaveCriticalSection(&ctx->lock);
+
+			int found = -1;
+			for (uint32_t i = 0; i < count; i++) {
+				if (wanted[0] ? strcmp(entries[i].id, wanted) == 0 : i == 0) {
+					found = (int)i;
+					break;
+				}
+			}
+			if (found < 0) {
+				close_ring(ctx);
+				ctx->ring_id[0] = 0;
+				InterlockedExchange(&ctx->state, STATE_NO_RECEIVER);
+			} else {
+				if (strcmp(entries[found].id, ctx->ring_id) != 0)
+					close_ring(ctx);
+				memcpy(ctx->ring_id, entries[found].id, sizeof(ctx->ring_id));
+				EnterCriticalSection(&ctx->lock);
+				memcpy(ctx->ring_name, entries[found].name, sizeof(ctx->ring_name));
+				LeaveCriticalSection(&ctx->lock);
+				shown_state = -1; /* the name may have changed: refresh the properties */
+			}
+		}
+		if (!ctx->ring_id[0]) {
+			Sleep(50);
+			continue;
+		}
+		if (!ctx->header && !open_ring(ctx, ctx->ring_id)) {
+			InterlockedExchange(&ctx->state, STATE_NO_SERVICE);
+			Sleep(100);
+			continue;
 		}
 		tapline_ring_header *h = ctx->header;
 
@@ -236,6 +360,9 @@ static DWORD WINAPI reader_thread(LPVOID param)
 		Sleep(2);
 	}
 	close_ring(ctx);
+	close_directory(ctx->dir_mapping, ctx->dir);
+	ctx->dir = NULL;
+	ctx->dir_mapping = NULL;
 	return 0;
 }
 
@@ -248,6 +375,13 @@ static const char *tapline_get_name(void *unused)
 static void tapline_update(void *data, obs_data_t *settings)
 {
 	struct tapline_source *ctx = data;
+	const char *id = obs_data_get_string(settings, "receiver");
+	EnterCriticalSection(&ctx->lock);
+	if (strcmp(ctx->wanted_id, id ? id : "") != 0) {
+		snprintf(ctx->wanted_id, sizeof(ctx->wanted_id), "%s", id ? id : "");
+		InterlockedExchange(&ctx->reselect, 1);
+	}
+	LeaveCriticalSection(&ctx->lock);
 	const LONG follow = obs_data_get_bool(settings, "follow_volume") ? 1 : 0;
 	if (follow && !ctx->follow_volume)
 		ctx->applied_gain = -1.f; /* set the fader at once */
@@ -257,6 +391,7 @@ static void tapline_update(void *data, obs_data_t *settings)
 static void tapline_defaults(obs_data_t *settings)
 {
 	obs_data_set_default_bool(settings, "follow_volume", false);
+	obs_data_set_default_string(settings, "receiver", "");
 }
 
 static void *tapline_create(obs_data_t *settings, obs_source_t *source)
@@ -265,6 +400,7 @@ static void *tapline_create(obs_data_t *settings, obs_source_t *source)
 	ctx->source = source;
 	ctx->state = STATE_CONNECTING;
 	ctx->applied_gain = -1.f;
+	InitializeCriticalSection(&ctx->lock);
 	tapline_update(ctx, settings);
 	ctx->thread = CreateThread(NULL, 0, reader_thread, ctx, 0, NULL);
 	if (ctx->thread)
@@ -280,6 +416,7 @@ static void tapline_destroy(void *data)
 		WaitForSingleObject(ctx->thread, 5000);
 		CloseHandle(ctx->thread);
 	}
+	DeleteCriticalSection(&ctx->lock);
 	bfree(ctx);
 }
 
@@ -287,9 +424,11 @@ static const char *state_text(LONG state)
 {
 	switch (state) {
 	case STATE_PLAYING:
-		return "Receiving AirPlay audio.";
+		return "Receiving AirPlay audio from \"%s\".";
 	case STATE_IDLE:
-		return "Ready. Pick this PC in the AirPlay list on an iPhone, iPad or Mac.";
+		return "Ready. Pick \"%s\" in the AirPlay list on an iPhone, iPad or Mac.";
+	case STATE_NO_RECEIVER:
+		return "This receiver was removed in the Tapline app. Pick another one.";
 	case STATE_FEED_OFF:
 		return "\"Send audio to OBS\" is off in the Tapline app.";
 	case STATE_CONNECTING:
@@ -304,7 +443,39 @@ static obs_properties_t *tapline_properties(void *data)
 	struct tapline_source *ctx = data;
 	obs_properties_t *props = obs_properties_create();
 	const LONG state = ctx ? ctx->state : STATE_CONNECTING;
-	obs_properties_add_text(props, "status", state_text(state), OBS_TEXT_INFO);
+
+	/* the receivers, by name */
+	obs_property_t *list = obs_properties_add_list(props, "receiver", "AirPlay receiver", OBS_COMBO_TYPE_LIST,
+						       OBS_COMBO_FORMAT_STRING);
+	HANDLE mapping = NULL;
+	const tapline_directory *dir = open_directory(&mapping);
+	tapline_dir_entry entries[TAPLINE_MAX_RECEIVERS];
+	const uint32_t count = dir ? read_directory(dir, entries, NULL) : 0;
+	close_directory(mapping, dir);
+
+	char first[TAPLINE_NAME_CHARS + 32];
+	snprintf(first, sizeof(first), count ? "First receiver (%s)" : "First receiver", count ? entries[0].name : "");
+	obs_property_list_add_string(list, first, "");
+	bool wanted_listed = false;
+	char wanted[TAPLINE_ID_CHARS] = "";
+	char name[TAPLINE_NAME_CHARS] = "";
+	if (ctx) {
+		EnterCriticalSection(&ctx->lock);
+		memcpy(wanted, ctx->wanted_id, sizeof(wanted));
+		memcpy(name, ctx->ring_name, sizeof(name));
+		LeaveCriticalSection(&ctx->lock);
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		obs_property_list_add_string(list, entries[i].name, entries[i].id);
+		wanted_listed |= strcmp(entries[i].id, wanted) == 0;
+	}
+	if (wanted[0] && !wanted_listed)
+		obs_property_list_add_string(list, "(removed receiver)", wanted);
+	obs_property_set_long_description(list, "Add, rename and remove receivers in the Tapline app.");
+
+	char text[256];
+	snprintf(text, sizeof(text), state_text(state), name);
+	obs_properties_add_text(props, "status", text, OBS_TEXT_INFO);
 	obs_property_t *p = obs_properties_add_bool(props, "follow_volume", "Follow AirPlay volume");
 	obs_property_set_long_description(p, "Moves this source's volume fader with the volume set on the iPhone, iPad or "
 					     "Mac. Off: the sender's volume doesn't change what OBS gets.");

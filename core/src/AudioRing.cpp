@@ -20,17 +20,111 @@ namespace tapline::core
         return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     }
 
-    AudioRingWriter::AudioRingWriter(bool global)
+    namespace
     {
-        PSECURITY_DESCRIPTOR sd = nullptr;
-        ::ConvertStringSecurityDescriptorToSecurityDescriptorW(RingSddl, SDDL_REVISION_1, &sd, nullptr);
-        SECURITY_ATTRIBUTES sa{ sizeof(sa), sd, FALSE };
+        void* CreateShared(const std::wstring& name, uint64_t size)
+        {
+            PSECURITY_DESCRIPTOR sd = nullptr;
+            ::ConvertStringSecurityDescriptorToSecurityDescriptorW(RingSddl, SDDL_REVISION_1, &sd, nullptr);
+            SECURITY_ATTRIBUTES sa{ sizeof(sa), sd, FALSE };
+            void* mapping = ::CreateFileMappingW(INVALID_HANDLE_VALUE, sd ? &sa : nullptr, PAGE_READWRITE,
+                static_cast<DWORD>(size >> 32), static_cast<DWORD>(size), name.c_str());
+            ::LocalFree(sd);
+            return mapping;
+        }
 
+        void CopyText(char* dst, size_t size, const std::string& text)
+        {
+            std::memset(dst, 0, size);
+            size_t n = std::min(text.size(), size - 1);
+
+            // don't cut a UTF-8 character in two
+            while (n > 0 && n < text.size() && (static_cast<unsigned char>(text[n]) & 0xC0) == 0x80)
+            {
+                --n;
+            }
+            std::memcpy(dst, text.data(), n);
+        }
+    }
+
+    FeedDirectoryWriter::FeedDirectoryWriter(bool global)
+        : m_global(global)
+    {
+        const uint64_t size = sizeof(tapline_directory);
+        m_mapping = CreateShared(global ? TAPLINE_DIR_NAME_GLOBAL : TAPLINE_DIR_NAME_LOCAL, size);
+
+        if (!m_mapping)
+        {
+            spdlog::error("obs feed: can't create the receiver directory {}: {}", global ? "Global" : "Local", ::GetLastError());
+            return;
+        }
+        m_dir = static_cast<tapline_directory*>(::MapViewOfFile(m_mapping, FILE_MAP_ALL_ACCESS, 0, 0, size));
+
+        if (!m_dir)
+        {
+            ::CloseHandle(m_mapping);
+            m_mapping = nullptr;
+            return;
+        }
+        std::memset(m_dir, 0, sizeof(tapline_directory));
+        m_dir->version = TAPLINE_DIR_VERSION;
+        m_dir->service_pid = ::GetCurrentProcessId();
+        m_dir->heartbeat_ns = SteadyNowNs();
+        std::atomic_thread_fence(std::memory_order_release);
+        m_dir->magic = TAPLINE_DIR_MAGIC;
+    }
+
+    FeedDirectoryWriter::~FeedDirectoryWriter()
+    {
+        if (m_dir)
+        {
+            m_dir->heartbeat_ns = 0;
+            m_dir->count = 0;
+            ::UnmapViewOfFile(m_dir);
+        }
+        if (m_mapping)
+        {
+            ::CloseHandle(m_mapping);
+        }
+    }
+
+    void FeedDirectoryWriter::Set(const std::vector<std::pair<std::string, std::string>>& receivers) noexcept
+    {
+        if (!m_dir)
+        {
+            return;
+        }
+        const std::lock_guard<std::mutex> guard(m_mtx);
+        m_dir->change = m_dir->change + 1;   // odd: being written
+        std::atomic_thread_fence(std::memory_order_release);
+
+        const size_t count = std::min<size_t>(receivers.size(), TAPLINE_MAX_RECEIVERS);
+
+        for (size_t i = 0; i < TAPLINE_MAX_RECEIVERS; ++i)
+        {
+            tapline_dir_entry& e = m_dir->entries[i];
+            CopyText(e.id, sizeof(e.id), i < count ? receivers[i].first : std::string());
+            CopyText(e.name, sizeof(e.name), i < count ? receivers[i].second : std::string());
+        }
+        m_dir->count = static_cast<uint32_t>(count);
+        std::atomic_thread_fence(std::memory_order_release);
+        m_dir->change = m_dir->change + 1;   // even: done
+    }
+
+    void FeedDirectoryWriter::Heartbeat() noexcept
+    {
+        if (m_dir)
+        {
+            m_dir->heartbeat_ns = SteadyNowNs();
+        }
+    }
+
+    AudioRingWriter::AudioRingWriter(bool global, const std::string& id)
+    {
         const uint64_t size = TAPLINE_RING_SIZE;
-        const wchar_t* name = global ? TAPLINE_RING_NAME_GLOBAL : TAPLINE_RING_NAME_LOCAL;
-        m_mapping = ::CreateFileMappingW(INVALID_HANDLE_VALUE, sd ? &sa : nullptr, PAGE_READWRITE,
-            static_cast<DWORD>(size >> 32), static_cast<DWORD>(size), name);
-        ::LocalFree(sd);
+        const std::wstring name = std::wstring(global ? TAPLINE_RING_NAME_GLOBAL : TAPLINE_RING_NAME_LOCAL) + L"." +
+            std::wstring(id.begin(), id.end());   // ids are [0-9a-z]
+        m_mapping = CreateShared(name, size);
 
         if (!m_mapping)
         {

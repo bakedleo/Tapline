@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Tapline VERSION 0.1.6 LANGUAGES C CXX)
+project(Tapline VERSION 0.1.7 LANGUAGES C CXX)
 
 if (NOT WIN32)
     message(FATAL_ERROR "Tapline builds on Windows only")

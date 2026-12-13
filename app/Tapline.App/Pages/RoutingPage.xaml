@@ -31,7 +31,7 @@
         <TextBlock Text="OBS feed (Tapline AirPlay source)" Style="{StaticResource SectionHeader}" />
         <Border Style="{StaticResource CardBorder}">
             <StackPanel>
-                <c:SettingRow Header="Send audio to OBS" Description="Feeds every Tapline AirPlay source in OBS">
+                <c:SettingRow Header="Send audio to OBS" Description="Feeds the Tapline AirPlay sources in OBS that use this receiver">
                     <c:SettingRow.Action>
                         <ToggleSwitch x:Name="ObsEnabled" OnContent="" OffContent="" MinWidth="0" Toggled="Obs_Toggled" />
                     </c:SettingRow.Action>

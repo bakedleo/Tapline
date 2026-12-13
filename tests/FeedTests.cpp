@@ -14,7 +14,7 @@ namespace
 
         RingView()
         {
-            mapping = ::OpenFileMappingW(FILE_MAP_READ, FALSE, TAPLINE_RING_NAME_LOCAL);
+            mapping = ::OpenFileMappingW(FILE_MAP_READ, FALSE, TAPLINE_RING_NAME_LOCAL L".feedtest");
             header = static_cast<tapline_ring_header*>(::MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, TAPLINE_RING_SIZE));
         }
         ~RingView()
@@ -28,7 +28,7 @@ namespace
 
 TEST(ObsFeed, IgnoresSenderVolumeByDefault)
 {
-    auto ring = std::make_shared<core::AudioRingWriter>(false);
+    auto ring = std::make_shared<core::AudioRingWriter>(false, "feedtest");
     airplay::ObsFeed feed(ring);
     airplay::ObsFeed::Options options;
     options.gainDb = 0.f;
@@ -49,7 +49,7 @@ TEST(ObsFeed, IgnoresSenderVolumeByDefault)
 
 TEST(ObsFeed, MuteGainAndLimiter)
 {
-    auto ring = std::make_shared<core::AudioRingWriter>(false);
+    auto ring = std::make_shared<core::AudioRingWriter>(false, "feedtest");
     airplay::ObsFeed feed(ring);
     RingView view;
     std::vector<float> pcm(4800 * 2, 0.9f);

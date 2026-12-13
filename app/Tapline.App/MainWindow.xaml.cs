@@ -19,6 +19,7 @@ public sealed partial class MainWindow : Window
         AppWindow.Closing += (s, e) => { e.Cancel = true; AppWindow.Hide(); };
 
         ServiceClient.Instance.ConnectionChanged += connected => DispatcherQueue.TryEnqueue(() => UpdateServiceBar(connected));
+        Receivers.Changed += () => DispatcherQueue.TryEnqueue(ShowReceivers);
         UpdateServiceBar(ServiceClient.Instance.IsConnected);
         Show("routing");
     }
@@ -27,7 +28,80 @@ public sealed partial class MainWindow : Window
     {
         ServiceBar.IsOpen = !connected;
         Scroller.Margin = new Thickness(0, connected ? 0 : 64, 0, 0);
-        if (connected) Current?.Reload();
+        if (connected) _ = LoadReceivers();
+    }
+
+    bool _showingReceivers;
+    string? _shownId;
+
+    async Task LoadReceivers()
+    {
+        try { await Receivers.RefreshAsync(); }
+        catch (ServiceException) { }
+        Current?.Reload();
+    }
+
+    // the picker follows the list; when the selected receiver changes, the page shows the new one
+    void ShowReceivers()
+    {
+        _showingReceivers = true;
+        var list = Receivers.List;
+        ReceiverPicker.ItemsSource = list.ToList();
+        ReceiverPicker.SelectedItem = list.FirstOrDefault(r => r.Id == Receivers.SelectedId);
+        AddReceiver.IsEnabled = list.Count < Receivers.Max;
+        RemoveReceiver.IsEnabled = list.Count > 1;
+        _showingReceivers = false;
+        if (Receivers.SelectedId != _shownId)
+        {
+            _shownId = Receivers.SelectedId;
+            Current?.Reload();
+        }
+    }
+
+    void ReceiverPicker_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_showingReceivers || ReceiverPicker.SelectedItem is not Receivers.Item item) return;
+        Receivers.SelectedId = item.Id;
+    }
+
+    async void AddReceiver_Click(object sender, RoutedEventArgs e)
+    {
+        var name = new TextBox { PlaceholderText = "For example: Studio", MaxLength = 50 };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            Title = "Add an AirPlay receiver",
+            Content = new StackPanel
+            {
+                Spacing = 10,
+                Children =
+                {
+                    new TextBlock { Text = "iPhones and Macs list it under this name. It gets its own speakers and its own OBS feed (pick it in the Tapline AirPlay source in OBS).", TextWrapping = TextWrapping.Wrap },
+                    name,
+                },
+            },
+            PrimaryButtonText = "Add",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        await Ui.TryShow(Content.XamlRoot, () => Receivers.AddAsync(name.Text.Trim()));
+    }
+
+    async void RemoveReceiver_Click(object sender, RoutedEventArgs e)
+    {
+        if (ReceiverPicker.SelectedItem is not Receivers.Item item) return;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            Title = $"Remove \"{item.Name}\"?",
+            Content = new TextBlock { Text = "It disappears from the AirPlay list, and OBS sources that use it go quiet. Its settings are deleted.", TextWrapping = TextWrapping.Wrap },
+            PrimaryButtonText = "Remove",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        await Ui.TryShow(Content.XamlRoot, () => Receivers.RemoveAsync(item.Id));
     }
 
     IPage? Current => Nav.SelectedItem is NavigationViewItem item ? PageFor((string)item.Tag) : null;
@@ -54,6 +128,8 @@ public sealed partial class MainWindow : Window
         var tag = (string)((NavigationViewItem)args.SelectedItem).Tag;
         foreach (var page in new UIElement[] { OverviewPage, RoutingPage, ObsPage, ReceiverPage, AdvancedPage })
             page.Visibility = page == (UIElement)PageFor(tag) ? Visibility.Visible : Visibility.Collapsed;
+        // the OBS Studio page is about OBS itself, not about one receiver
+        ReceiverBar.Visibility = tag == "obs" ? Visibility.Collapsed : Visibility.Visible;
         PageFor(tag).Reload();
     }
 

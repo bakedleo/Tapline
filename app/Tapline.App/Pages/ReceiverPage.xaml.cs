@@ -18,10 +18,12 @@ public sealed partial class ReceiverPage : UserControl, IPage
         _loading = true;
         try
         {
-            var r = await ServiceClient.Instance.CallAsync("settings.get", new JsonObject { ["section"] = "receiver" });
+            var r = await Receivers.GetAsync();
             _savedName = SpeakerName.Text = r?["name"]?.GetValue<string>() ?? "";
             var appearAs = r?["appearAs"]?.GetValue<string>() ?? "speaker";
             AppearAs.SelectedItem = AppearAs.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == appearAs) ?? AppearAs.Items[0];
+            var formats = r?["formats"]?.GetValue<string>() ?? "any";
+            Formats.SelectedItem = Formats.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == formats) ?? Formats.Items[0];
             Ap2.IsOn = r?["airplay2"]?.GetValue<bool>() ?? true;
             Ap1.IsOn = r?["airplay1"]?.GetValue<bool>() ?? true;
             var hasPassword = r?["hasPassword"]?.GetValue<bool>() ?? false;
@@ -45,7 +47,11 @@ public sealed partial class ReceiverPage : UserControl, IPage
         var name = SpeakerName.Text.Trim();
         if (_loading || name.Length == 0 || name == _savedName) return;
         _savedName = name;
-        await Ui.Try(() => ServiceClient.Instance.SetSettingsAsync("receiver", new JsonObject { ["name"] = name }));
+        await Ui.TryShow(XamlRoot, async () =>
+        {
+            try { await Receivers.SetAsync(new JsonObject { ["name"] = name }); }
+            catch (ServiceException) { SpeakerName.Text = _savedName = (await Receivers.GetAsync())?["name"]?.GetValue<string>() ?? ""; throw; }
+        });
     }
 
     async void Name_LostFocus(object sender, RoutedEventArgs e) => await SaveName();
@@ -58,13 +64,19 @@ public sealed partial class ReceiverPage : UserControl, IPage
     async void AppearAs_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (_loading || AppearAs.SelectedItem is not ComboBoxItem item) return;
-        await Ui.Try(() => ServiceClient.Instance.SetSettingsAsync("receiver", new JsonObject { ["appearAs"] = (string)item.Tag }));
+        await Ui.Try(() => Receivers.SetAsync(new JsonObject { ["appearAs"] = (string)item.Tag }));
+    }
+
+    async void Formats_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || Formats.SelectedItem is not ComboBoxItem item) return;
+        await Ui.Try(() => Receivers.SetAsync(new JsonObject { ["formats"] = (string)item.Tag }));
     }
 
     async void Toggle_Changed(object sender, RoutedEventArgs e)
     {
         if (_loading) return;
-        await Ui.Try(() => ServiceClient.Instance.SetSettingsAsync("receiver", new JsonObject { ["airplay2"] = Ap2.IsOn, ["airplay1"] = Ap1.IsOn }));
+        await Ui.Try(() => Receivers.SetAsync(new JsonObject { ["airplay2"] = Ap2.IsOn, ["airplay1"] = Ap1.IsOn }));
     }
 
     async void Who_Changed(object sender, SelectionChangedEventArgs e)
@@ -72,7 +84,7 @@ public sealed partial class ReceiverPage : UserControl, IPage
         if (_loading) return;
         Password.Visibility = Who.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
         if (Who.SelectedIndex == 0)
-            await Ui.Try(() => ServiceClient.Instance.SetSettingsAsync("receiver", new JsonObject { ["password"] = "" }));
+            await Ui.Try(() => Receivers.SetAsync(new JsonObject { ["password"] = "" }));
         else
             Password.Focus(FocusState.Programmatic);
     }
@@ -83,6 +95,6 @@ public sealed partial class ReceiverPage : UserControl, IPage
         var password = Password.Password;
         Password.Password = "";
         Password.PlaceholderText = "(unchanged)";
-        await Ui.Try(() => ServiceClient.Instance.SetSettingsAsync("receiver", new JsonObject { ["password"] = password }));
+        await Ui.Try(() => Receivers.SetAsync(new JsonObject { ["password"] = password }));
     }
 }

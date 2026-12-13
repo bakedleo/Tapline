@@ -11,6 +11,15 @@ public sealed partial class TrayFlyoutWindow : Window
     const int WidthDip = 320, HeightDip = 292;
     bool _loading;
     CancellationTokenSource? _debounce;
+    // the receiver the flyout controls: the one playing when it opened, else the one the settings window shows
+    string? _receiver;
+
+    JsonObject Param(JsonObject? more = null)
+    {
+        var p = more ?? new JsonObject();
+        if (_receiver != null) p["receiver"] = _receiver;
+        return p;
+    }
 
     public TrayFlyoutWindow()
     {
@@ -23,7 +32,8 @@ public sealed partial class TrayFlyoutWindow : Window
 
         ServiceClient.Instance.Notification += (method, p) =>
         {
-            if (method == "airplay.status" && p != null) DispatcherQueue.TryEnqueue(() => ShowStatus(p));
+            if (method == "airplay.status" && p != null && (p["receiver"]?.GetValue<string>() ?? _receiver) == _receiver)
+                DispatcherQueue.TryEnqueue(() => ShowStatus(p));
         };
     }
 
@@ -49,11 +59,12 @@ public sealed partial class TrayFlyoutWindow : Window
         _loading = true;
         try
         {
-            var settings = await ServiceClient.Instance.CallAsync("settings.get");
+            var list = await Receivers.RefreshAsync();
+            _receiver = list.FirstOrDefault(r => r.Receiving)?.Id ?? Receivers.SelectedId;
+            var settings = await ServiceClient.Instance.CallAsync("receivers.get", Param());
             StreamSlider.Value = settings?["obs"]?["gainDb"]?.GetValue<double>() ?? -6;
             PauseFeed.IsOn = settings?["obs"]?["paused"]?.GetValue<bool>() ?? false;
-            var status = await ServiceClient.Instance.CallAsync("service.status");
-            if (status?["airplay"] is JsonNode a) ShowStatus(a);
+            if (await ServiceClient.Instance.CallAsync("airplay.status", Param()) is JsonNode a) ShowStatus(a);
         }
         catch (ServiceException)
         {
@@ -69,8 +80,9 @@ public sealed partial class TrayFlyoutWindow : Window
         var track = a["track"]?.GetValue<string>() ?? "";
         Track.Text = track.Length > 0 ? track : receiving ? "Playing" : "Nothing playing";
         var sender = a["senderAddress"]?.GetValue<string>() ?? "";
-        var connection = a["connection"]?.GetValue<string>() ?? "";
-        Sub.Text = string.Join(" · ", new[] { sender.Length > 0 ? "from " + sender : "", connection }.Where(s => s.Length > 0));
+        var name = a["name"]?.GetValue<string>() ?? "";
+        var multiple = Receivers.List.Count > 1;
+        Sub.Text = string.Join(" · ", new[] { multiple ? name : "", sender.Length > 0 ? "from " + sender : "" }.Where(s => s.Length > 0));
         var volume = a["senderVolumeDb"]?.GetValue<double>() ?? 0;
         var wasLoading = _loading;
         _loading = true;
@@ -89,23 +101,23 @@ public sealed partial class TrayFlyoutWindow : Window
     async void Speaker_Changed(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
     {
         if (_loading) return;
-        await Debounced(() => ServiceClient.Instance.CallAsync("airplay.setVolume", new JsonObject { ["db"] = e.NewValue }));
+        await Debounced(() => ServiceClient.Instance.CallAsync("airplay.setVolume", Param(new JsonObject { ["db"] = e.NewValue })));
     }
 
     async void Stream_Changed(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
     {
         if (_loading) return;
-        await Debounced(() => ServiceClient.Instance.SetSettingsAsync("obs", new JsonObject { ["gainDb"] = e.NewValue }));
+        await Debounced(() => ServiceClient.Instance.CallAsync("receivers.set", Param(new JsonObject { ["values"] = new JsonObject { ["obs"] = new JsonObject { ["gainDb"] = e.NewValue } } })));
     }
 
     async void Pause_Toggled(object sender, RoutedEventArgs e)
     {
         if (_loading) return;
-        await Ui.Try(() => ServiceClient.Instance.SetSettingsAsync("obs", new JsonObject { ["paused"] = PauseFeed.IsOn }));
+        await Ui.Try(() => ServiceClient.Instance.CallAsync("receivers.set", Param(new JsonObject { ["values"] = new JsonObject { ["obs"] = new JsonObject { ["paused"] = PauseFeed.IsOn } } })));
     }
 
     async void Disconnect_Click(object sender, RoutedEventArgs e) =>
-        await Ui.Try(() => ServiceClient.Instance.CallAsync("airplay.disconnect"));
+        await Ui.Try(() => ServiceClient.Instance.CallAsync("airplay.disconnect", Param()));
 
     void Settings_Click(object sender, RoutedEventArgs e) => App.ShowSettings();
 }

@@ -14,7 +14,7 @@ class DnsSD;   // AppleCore (engine/sonoraplay/inc/dnssd.h)
 
 namespace tapline::core
 {
-    class AudioRingWriter;
+    class FeedDirectoryWriter;
 
     // What the service hands every feature module. Shared Apple pieces live here, so a later module
     // (AirDrop, AirPlay sending, ...) reuses them instead of starting its own.
@@ -23,7 +23,8 @@ namespace tapline::core
         Settings& settings;
         IRpcRegistry& rpc;
         SharedPtr<DnsSD> dnsSD;                // mDNS / DNS-SD (Windows DnsService API, or Bonjour if forced)
-        std::shared_ptr<AudioRingWriter> obsFeed; // the OBS feed (shared memory ring)
+        std::shared_ptr<FeedDirectoryWriter> feedDirectory; // the OBS feeds' directory (receivers by name)
+        bool globalObjects = true;             // shared memory in Global\ (the service), else Local\ (console runs)
         bool console = false;                  // the service runs in a console (development)
     };
 

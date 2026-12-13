@@ -20,7 +20,7 @@ public sealed partial class RoutingPage : UserControl, IPage
 
     void OnNotification(string method, JsonNode? p)
     {
-        if (method != "meters" || p == null) return;
+        if (method != "meters" || p == null || !Receivers.IsSelected(p)) return;
         DispatcherQueue.TryEnqueue(() =>
         {
             SpeakerMeter.Value = Meter.ToPercent(p["speakers"]?.GetValue<double>() ?? 0);
@@ -34,7 +34,7 @@ public sealed partial class RoutingPage : UserControl, IPage
         try
         {
             var devices = await ServiceClient.Instance.CallAsync("audio.devices");
-            var settings = await ServiceClient.Instance.CallAsync("settings.get");
+            var settings = await Receivers.GetAsync();
             if (devices is JsonArray list)
             {
                 var items = list.Select(d => new DeviceItem(d!["id"]!.GetValue<string>(), d["name"]!.GetValue<string>())).ToList();
@@ -58,24 +58,24 @@ public sealed partial class RoutingPage : UserControl, IPage
     async void Device_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (_loading || Device.SelectedItem is not DeviceItem item) return;
-        await Ui.Try(() => ServiceClient.Instance.SetSettingsAsync("speakers", new JsonObject { ["device"] = item.Id }));
+        await Ui.Try(() => Receivers.SetAsync(new JsonObject { ["speakers"] = new JsonObject { ["device"] = item.Id } }));
     }
 
     async void SpeakerFollow_Toggled(object sender, RoutedEventArgs e)
     {
         if (_loading) return;
-        await Ui.Try(() => ServiceClient.Instance.SetSettingsAsync("speakers", new JsonObject { ["followVolume"] = SpeakerFollow.IsOn }));
+        await Ui.Try(() => Receivers.SetAsync(new JsonObject { ["speakers"] = new JsonObject { ["followVolume"] = SpeakerFollow.IsOn } }));
     }
 
     async void Obs_Toggled(object sender, RoutedEventArgs e)
     {
         if (_loading) return;
-        await Ui.Try(() => ServiceClient.Instance.SetSettingsAsync("obs", new JsonObject
+        await Ui.Try(() => Receivers.SetAsync(new JsonObject { ["obs"] = new JsonObject
         {
             ["enabled"] = ObsEnabled.IsOn,
             ["followMute"] = ObsMute.IsOn,
             ["limiter"] = ObsLimiter.IsOn,
-        }));
+        } }));
     }
 
     async void ObsGain_Changed(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
@@ -85,6 +85,6 @@ public sealed partial class RoutingPage : UserControl, IPage
         _gainDebounce?.Cancel();
         var cts = _gainDebounce = new CancellationTokenSource();
         try { await Task.Delay(120, cts.Token); } catch { return; }
-        await Ui.Try(() => ServiceClient.Instance.SetSettingsAsync("obs", new JsonObject { ["gainDb"] = e.NewValue }));
+        await Ui.Try(() => Receivers.SetAsync(new JsonObject { ["obs"] = new JsonObject { ["gainDb"] = e.NewValue } }));
     }
 }

@@ -318,6 +318,11 @@ namespace AirPlay2
         mutable std::mutex                  m_mtxInfo;
         std::optional<AudioFormat>          m_activeFormat;
 
+        // Tapline: the incoming bitrate (codec payload of new packets, measured over ~2 s of audio)
+        std::atomic_int                     m_bitrateKbps{ 0 };
+        uint64_t                            m_rateBytes{ 0 };
+        uint64_t                            m_rateFrames{ 0 };
+
         std::atomic_int                     m_rtpRate{ 44100 };
         std::atomic_bool                    m_outputActive{ false };
         std::atomic_int64_t                 m_progressFrames{ 0 };

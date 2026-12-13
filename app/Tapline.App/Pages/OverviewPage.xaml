@@ -23,7 +23,7 @@
                     </Border>
                     <TextBlock x:Name="Track" FontSize="17" FontWeight="SemiBold" Margin="0,6,0,0" Text="Nothing playing" />
                     <TextBlock x:Name="Artist" Opacity="0.75" />
-                    <TextBlock x:Name="Connection" Opacity="0.75" FontSize="12.5" Margin="0,4,0,0" />
+                    <TextBlock x:Name="Connection" Opacity="0.75" FontSize="12.5" Margin="0,4,0,0" TextWrapping="Wrap" />
                 </StackPanel>
             </StackPanel>
         </Border>
@@ -42,7 +42,7 @@
         </Border>
         <Border Style="{StaticResource CardBorder}">
             <c:SettingRow x:Name="ServiceRow" Header="Service">
-                <c:SettingRow.Action><Button Content="Restart" Click="Restart_Click" /></c:SettingRow.Action>
+                <c:SettingRow.Action><Button Content="Restart receiver" Click="Restart_Click" /></c:SettingRow.Action>
             </c:SettingRow>
         </Border>
     </StackPanel>

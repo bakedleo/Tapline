@@ -38,7 +38,13 @@ namespace tapline::core
         // a section without defaults: stored as given (lists, identities)
         void SetRaw(const std::string& section, json value);
 
+        // removes a section (an old one, after its values moved elsewhere)
+        void Remove(const std::string& section);
+
         void Subscribe(Listener listener);
+
+        // a value with the shape of defaults: missing or mistyped leaves get the default, unknown keys go
+        static json Conform(const json& defaults, const json& value) { return Merge(defaults, value); }
 
         const std::filesystem::path& Path() const noexcept { return m_path; }
 

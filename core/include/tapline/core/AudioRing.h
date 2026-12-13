@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace tapline::core
 {
@@ -13,8 +15,8 @@ namespace tapline::core
     class AudioRingWriter
     {
     public:
-        // global: Global\TaplineAudio (the service); otherwise Local\TaplineAudio (console runs)
-        explicit AudioRingWriter(bool global);
+        // global: Global\TaplineAudio.<id> (the service); otherwise Local\TaplineAudio.<id> (console runs)
+        AudioRingWriter(bool global, const std::string& id);
         ~AudioRingWriter();
 
         bool IsOpen() const noexcept { return m_header != nullptr; }
@@ -32,6 +34,27 @@ namespace tapline::core
     private:
         void* m_mapping = nullptr;
         tapline_ring_header* m_header = nullptr;
+        std::mutex m_mtx;
+    };
+
+    // The directory of receivers (Global\TaplineReceivers): ids and names, for the OBS source's list.
+    class FeedDirectoryWriter
+    {
+    public:
+        explicit FeedDirectoryWriter(bool global);
+        ~FeedDirectoryWriter();
+
+        bool IsOpen() const noexcept { return m_dir != nullptr; }
+        bool IsGlobal() const noexcept { return m_global; }
+
+        // (id, name) in display order; at most TAPLINE_MAX_RECEIVERS
+        void Set(const std::vector<std::pair<std::string, std::string>>& receivers) noexcept;
+        void Heartbeat() noexcept;
+
+    private:
+        const bool m_global;
+        void* m_mapping = nullptr;
+        tapline_directory* m_dir = nullptr;
         std::mutex m_mtx;
     };
 

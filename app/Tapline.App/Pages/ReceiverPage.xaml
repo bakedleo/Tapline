@@ -22,6 +22,15 @@
                         </ComboBox>
                     </c:SettingRow.Action>
                 </c:SettingRow>
+                <c:SettingRow Header="Audio formats" Description="What senders may use. The sender picks among them; lossless is ALAC, CD quality or 24-bit/48 kHz" Separator="True">
+                    <c:SettingRow.Action>
+                        <ComboBox x:Name="Formats" Width="220" SelectionChanged="Formats_Changed">
+                            <ComboBoxItem Content="Lossy and lossless" Tag="any" />
+                            <ComboBoxItem Content="Lossless only (ALAC)" Tag="lossless" />
+                            <ComboBoxItem Content="Lossy only (AAC)" Tag="lossy" />
+                        </ComboBox>
+                    </c:SettingRow.Action>
+                </c:SettingRow>
                 <c:SettingRow Header="AirPlay 2" Description="Buffered audio, multi-room with other AirPlay 2 speakers" Separator="True">
                     <c:SettingRow.Action><ToggleSwitch x:Name="Ap2" OnContent="" OffContent="" MinWidth="0" Toggled="Toggle_Changed" /></c:SettingRow.Action>
                 </c:SettingRow>

@@ -386,6 +386,21 @@ namespace AirPlay2
             // realtime packets: 2 byte sequence number
             frame.seq &= 0xffff;
         }
+        if (!resent)
+        {
+            // Tapline: bitrate of the stream, from the payload sizes (the codec's own bytes, no headers)
+            const AudioFormat format = FormatOf(frame);
+            m_rateBytes += frame.payload.size();
+            m_rateFrames += static_cast<uint64_t>(max(format.framesPerPacket, 1));
+
+            if (format.sampleRate > 0 && m_rateFrames >= static_cast<uint64_t>(format.sampleRate) * 2)
+            {
+                const double seconds = static_cast<double>(m_rateFrames) / format.sampleRate;
+                m_bitrateKbps = static_cast<int>(lround(static_cast<double>(m_rateBytes) * 8.0 / seconds / 1000.0));
+                m_rateBytes = 0;
+                m_rateFrames = 0;
+            }
+        }
         optional<SequenceGapDetector::Gap> gap;
         EnqueueFrame(move(frame), resent ? nullptr : &gap);
 
@@ -921,6 +936,7 @@ namespace AirPlay2
             (format.codec == AudioCodec::AAC ? "AAC"s : "ALAC"s) + " "s + to_string(format.sampleRate) + " Hz, "s +
             to_string(format.bitDepth) + "-bit, "s + to_string(format.channels) + " ch"s +
             (decoding ? " -> "s + to_string(format.sampleRate) + " Hz "s + DescribeSampleFormat(OutputFormatFor(format)) : " (announced)"s) +
+            (m_bitrateKbps > 0 ? " | "s + to_string(m_bitrateKbps.load()) + " kbps"s : ""s) +
             " | ChaCha20-Poly1305"s;
 
         bool ptp = false;
@@ -1013,7 +1029,7 @@ namespace AirPlay2
         }
         // the output starts with silence right away: the audio starts when it's due (in sync)
         WriteSilence(NsToFrames(PipeTargetNs, m_pcmFormat.sampleRate));
-        m_playAudio = Audio::Play(m_pcm, m_audioDevice);
+        m_playAudio = Audio::Play(m_pcm, m_audioDevice, Tap::OutputOptionsFor(m_config));   // Tapline: options per receiver
 
         spdlog::info("AirPlay2: audio output opened: {} Hz, {}, {} channels", m_pcmFormat.sampleRate, DescribeSampleFormat(m_pcmFormat), m_pcmFormat.channels);
         return true;
@@ -1028,7 +1044,7 @@ namespace AirPlay2
                 // drop what's not been played yet (the output drops its device buffer) and end the stream
                 m_pcm->Discard(m_headerSize);
                 m_pcm->SetMode(BlobStream::Mode::pipeClosed);
-                Tap::Flush();   // Tapline
+                Tap::Flush(m_config);   // Tapline
 
                 if (m_playAudio.valid())
                 {
@@ -1071,7 +1087,7 @@ namespace AirPlay2
             {
                 // the output stops at once (it drops its device buffer as well) and stays open
                 m_pcm->Discard(m_headerSize);
-                Tap::Flush();   // Tapline
+                Tap::Flush(m_config);   // Tapline
 
                 if (m_audioStarted)
                 {
@@ -1125,7 +1141,7 @@ namespace AirPlay2
         const int64_t volume = VariantValue::Key("Volume").TryGet<int64_t>(m_config).value_or(0);
 
         // Tapline: the tap decides whether the speakers follow the sender's volume
-        const float gain = Tap::SpeakerGain(volume, VolumeToGain(volume));
+        const float gain = Tap::SpeakerGain(m_config, volume, VolumeToGain(volume));
 
         if (force || !m_volumeValid || volume != m_volume || gain != m_speakerGain)
         {
@@ -1249,7 +1265,7 @@ namespace AirPlay2
         // Tapline: the OBS path gets the audio at unity gain, due when the speakers play it
         {
             const int64_t nowNs = LocalTimeNs();
-            Tap::Pcm(pcm.data(), pcm.size() / static_cast<size_t>(m_pcmFormat.channels), static_cast<uint32_t>(m_pcmFormat.sampleRate),
+            Tap::Pcm(m_config, pcm.data(), pcm.size() / static_cast<size_t>(m_pcmFormat.channels), static_cast<uint32_t>(m_pcmFormat.sampleRate),
                 static_cast<uint16_t>(m_pcmFormat.channels), nowNs + MeasureOutput(nowNs).pipeNs);
         }
         m_writtenFrames += static_cast<int64_t>(pcm.size() / static_cast<size_t>(m_pcmFormat.channels));

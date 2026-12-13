@@ -11,6 +11,10 @@
  *
  * Several readers (OBS sources, scenes, OBS instances) read independently.
  *
+ * Every AirPlay receiver of the service has its own ring, named after the receiver's id
+ * (Global\TaplineAudio.<id>). The directory (Global\TaplineReceivers) lists the receivers, so a
+ * source can offer them by name.
+ *
  * Licence: GPL-2.0-or-later (compatible with OBS and with Tapline's GPL-3.0).
  */
 #ifndef TAPLINE_AUDIO_RING_H
@@ -22,8 +26,10 @@
 extern "C" {
 #endif
 
-#define TAPLINE_RING_NAME_GLOBAL L"Global\\TaplineAudio"
-#define TAPLINE_RING_NAME_LOCAL L"Local\\TaplineAudio" /* service run in a console for development */
+#define TAPLINE_RING_NAME_GLOBAL L"Global\\TaplineAudio" /* + L"." + the receiver's id */
+#define TAPLINE_RING_NAME_LOCAL L"Local\\TaplineAudio"   /* service run in a console for development */
+#define TAPLINE_DIR_NAME_GLOBAL L"Global\\TaplineReceivers"
+#define TAPLINE_DIR_NAME_LOCAL L"Local\\TaplineReceivers"
 #define TAPLINE_RING_MAGIC 0x314C5054u                /* 'TPL1' */
 #define TAPLINE_RING_VERSION 1u
 #define TAPLINE_RING_BLOCKS 512u
@@ -73,6 +79,32 @@ typedef struct tapline_ring_header {
 #pragma pack(pop)
 
 #define TAPLINE_RING_SIZE (sizeof(tapline_ring_header) + (uint64_t)TAPLINE_RING_BLOCKS * sizeof(tapline_block))
+
+/* the directory of receivers */
+#define TAPLINE_DIR_MAGIC 0x31445054u /* 'TPD1' */
+#define TAPLINE_DIR_VERSION 1u
+#define TAPLINE_MAX_RECEIVERS 10u
+#define TAPLINE_ID_CHARS 16u   /* the id: up to 15 characters [0-9a-z], NUL-terminated */
+#define TAPLINE_NAME_CHARS 64u /* UTF-8, NUL-terminated */
+
+#pragma pack(push, 8)
+typedef struct tapline_dir_entry {
+	char id[TAPLINE_ID_CHARS];
+	char name[TAPLINE_NAME_CHARS];
+} tapline_dir_entry;
+
+typedef struct tapline_directory {
+	uint32_t magic;            /* TAPLINE_DIR_MAGIC */
+	uint32_t version;          /* TAPLINE_DIR_VERSION */
+	volatile uint32_t change;  /* odd while the list is written; readers copy it and check it again (seqlock) */
+	volatile uint32_t count;   /* entries in use, in the app's order */
+	volatile uint32_t service_pid;
+	uint32_t reserved0;
+	volatile int64_t heartbeat_ns; /* updated by the service at least every 500 ms (QPC clock, ns) */
+	tapline_dir_entry entries[TAPLINE_MAX_RECEIVERS];
+	char reserved[256];
+} tapline_directory;
+#pragma pack(pop)
 
 static inline tapline_block *tapline_ring_block(tapline_ring_header *header, int64_t seq)
 {

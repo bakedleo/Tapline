@@ -30,14 +30,15 @@ namespace tapline::service
 
         // the OBS feed: Global\ for the service (OBS runs in the user's session); a console run without the
         // privilege for global objects falls back to Local\ (the plugin tries both)
-        m_ring = std::make_shared<core::AudioRingWriter>(true);
+        // (each receiver has its own ring; the directory lists them)
+        m_feeds = std::make_shared<core::FeedDirectoryWriter>(true);
 
-        if (!m_ring->IsOpen())
+        if (!m_feeds->IsOpen())
         {
-            m_ring = std::make_shared<core::AudioRingWriter>(false);
+            m_feeds = std::make_shared<core::FeedDirectoryWriter>(false);
         }
         m_context = std::make_unique<core::ModuleContext>(core::ModuleContext{
-            m_settings, m_rpc, MakeShared<DnsSD>(true), m_ring, m_console });
+            m_settings, m_rpc, MakeShared<DnsSD>(true), m_feeds, m_feeds->IsGlobal(), m_console });
 
         // feature modules: AirPlay receive today; AirDrop, AirPlay send, ... plug in here
         m_modules.push_back(airplay::CreateReceiverModule());
@@ -79,7 +80,7 @@ namespace tapline::service
         }
         m_rpc.Stop();
         m_modules.clear();
-        m_ring.reset();
+        m_feeds.reset();
         spdlog::info("Tapline service stopped");
     }
 
@@ -94,7 +95,7 @@ namespace tapline::service
             }
             return core::json{ { "version", TAPLINE_VERSION }, { "pid", ::GetCurrentProcessId() },
                 { "console", m_console }, { "modules", modules }, { "dataDir", core::ToUtf8(core::DataDir().wstring()) },
-                { "obsFeed", m_ring && m_ring->IsOpen() } };
+                { "obsFeed", m_feeds && m_feeds->IsOpen() } };
         });
         m_rpc.Register("service.status", [this](const core::json&) {
             core::json status = core::json::object();
@@ -115,28 +116,21 @@ namespace tapline::service
                     list.push_back(item);
                 }
             }
-            list.push_back({ { "id", "obsfeed" }, { "label", "OBS feed" }, { "ok", m_ring && m_ring->IsOpen() },
-                { "detail", m_ring && m_ring->IsOpen() ? "Shared memory ready" : "Shared memory could not be created" } });
+            const bool feeds = m_feeds && m_feeds->IsOpen();
+            list.push_back({ { "id", "obsfeed" }, { "label", "OBS feed" }, { "ok", feeds },
+                { "detail", feeds ? "Shared memory ready" : "Shared memory could not be created" } });
             return list;
         });
         m_rpc.Register("settings.get", [this](const core::json& params) {
             const std::string section = params.value("section", "");
             auto all = m_settings.GetAll();
-            all.erase("airplayIdentity");   // never leaves the service
-
-            // the password never leaves the service either: the app sees whether there is one
-            if (all.contains("receiver"))
-            {
-                auto& r = all["receiver"];
-                r["hasPassword"] = !r.value("password", std::string()).empty();
-                r["password"] = "";
-            }
+            all.erase("receivers");   // the receivers module's own RPC hands them out (without passwords and keys)
             return section.empty() ? all : (all.contains(section) ? all[section] : core::json::object());
         });
         m_rpc.Register("settings.set", [this](const core::json& params) {
             const std::string section = params.value("section", "");
 
-            if (section.empty() || section == "airplayIdentity" || !params.contains("values") || !params["values"].is_object())
+            if (section.empty() || section == "receivers" || !params.contains("values") || !params["values"].is_object())
             {
                 throw core::RpcError(-32602, "settings.set needs a section and values");
             }

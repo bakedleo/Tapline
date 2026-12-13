@@ -171,6 +171,21 @@ namespace tapline::core
         Notify(section, value);
     }
 
+    void Settings::Remove(const std::string& section)
+    {
+        {
+            const std::lock_guard<std::mutex> guard(m_mtx);
+
+            if (!m_values.contains(section))
+            {
+                return;
+            }
+            m_values.erase(section);
+            m_defaults.erase(section);
+        }
+        Save();
+    }
+
     void Settings::Subscribe(Listener listener)
     {
         const std::lock_guard<std::mutex> guard(m_mtx);

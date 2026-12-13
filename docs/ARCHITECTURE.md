@@ -43,8 +43,23 @@ plugin hands a block to OBS when it is due (or at once in "Low latency" mode) wi
 up with video and with the PC's speakers (minus the speaker device's own latency). A flush (pause, skip, seek) bumps
 the epoch so queued audio is dropped. OBS resamples 44.1 kHz streams itself.
 
-The ring is `Global\TaplineAudio` for the service. A console run without the privilege for global objects falls
-back to `Local\TaplineAudio`; the plugin tries both. Signed-in users can map it read/write (the reader count).
+## Several receivers (0.1.7)
+
+The service runs 1 to 10 receivers, each its own engine instance (RaopServer on its own RTSP port from 5000 up,
+own name, identity, speakers and OBS feed); they share one PTP clock (ports 319/320). Settings: the section
+`receivers` = `{ "list": [ ... ] }`, managed only by the receivers.* RPC (settings.get leaves it out). The single
+receiver of 0.1.x (sections `receiver`, `speakers`, `obs`, `airplayIdentity`) becomes the first entry.
+The engine taps PCM per receiver (`Tap::Install(id, tap)`, the engine config's `TapId`), and the speaker output
+options come from the engine config (`OutputExclusive`, `OutputBufferMs`).
+
+Each receiver has its own ring `Global\TaplineAudio.<id>`; `Global\TaplineReceivers` lists the receivers (id,
+name, seqlock `change` counter, heartbeat). The OBS source reads the list for its "AirPlay receiver" choice
+(empty = the first one) and opens that receiver's ring. A console run without the privilege for global objects
+falls back to `Local\` names; the plugin tries both. Signed-in users can map the rings read/write (the reader count).
+`tests/obs-harness` runs the plugin against a stand-in obs.dll (picking, switching, removing, following the volume).
+
+"Audio formats" per receiver (`formats`: any / lossless / lossy) sets the `supportedFormats` of /info. The sender
+picks among them; Apple Music on iOS sends AAC in buffered mode even for lossless tracks.
 
 ## The app
 
@@ -61,8 +76,10 @@ for OBS 30-32; OBS 33 loads the new copy first and skips that one. Portable OBS 
 ## RPC methods
 
 `service.info`, `service.status`, `service.health`, `settings.get {section?}`, `settings.set {section, values}`,
-`airplay.status`, `airplay.artwork`, `airplay.remote {command}`, `airplay.setVolume {db}`, `airplay.disconnect`,
-`airplay.restart`, `audio.devices`, `network.adapters`, `obs.testChime`, `events.subscribe`, `rpc.ping`.
+`receivers.list`, `receivers.get {receiver}`, `receivers.set {receiver, values}`, `receivers.add {name}`,
+`receivers.remove {receiver}`, `airplay.status`, `airplay.artwork`, `airplay.remote {command}`, `airplay.setVolume {db}`, `airplay.disconnect`,
+`airplay.restart`, `audio.devices`, `network.adapters`, `obs.testChime` (the airplay.* and obs.* calls take
+`receiver`, an id; without it, the first one), `events.subscribe`, `rpc.ping`.
 Try them with `TaplineService.exe --call METHOD [JSON]`.
 
 ## Status (13 Dec 2026, first build)

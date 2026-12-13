@@ -15,7 +15,7 @@ public sealed partial class OverviewPage : UserControl, IPage
         InitializeComponent();
         ServiceClient.Instance.Notification += (method, p) =>
         {
-            if (p == null) return;
+            if (p == null || !Receivers.IsSelected(p)) return;
             if (method == "meters")
                 DispatcherQueue.TryEnqueue(() =>
                 {
@@ -33,11 +33,13 @@ public sealed partial class OverviewPage : UserControl, IPage
     {
         try
         {
-            var settings = await ServiceClient.Instance.CallAsync("settings.get");
-            var device = settings?["speakers"]?["device"]?.GetValue<string>() ?? "default";
+            _artworkVersion = -1;
+            var receiver = await Receivers.GetAsync();
+            var device = receiver?["speakers"]?["device"]?.GetValue<string>() ?? "default";
+            if (device != "default" && device != "off" && await ServiceClient.Instance.CallAsync("audio.devices") is JsonArray devices)
+                device = devices.FirstOrDefault(d => d?["id"]?.GetValue<string>() == device)?["name"]?.GetValue<string>() ?? device;
             SpeakersRow.Description = device == "default" ? "Windows default output" : device == "off" ? "Off" : device;
-            var status = await ServiceClient.Instance.CallAsync("service.status");
-            if (status?["airplay"] is JsonNode a) ShowStatus(a);
+            if (await ServiceClient.Instance.CallAsync("airplay.status", Receivers.Param()) is JsonNode a) ShowStatus(a);
         }
         catch (ServiceException) { }
     }
@@ -52,7 +54,8 @@ public sealed partial class OverviewPage : UserControl, IPage
         var artist = a["artist"]?.GetValue<string>() ?? "";
         var sender = a["senderAddress"]?.GetValue<string>() ?? "";
         Artist.Text = string.Join(" · ", new[] { artist, string.IsNullOrEmpty(sender) ? "" : "from " + sender }.Where(s => s.Length > 0));
-        Connection.Text = connection;
+        // one detail per line (protocol, transport, format, bitrate, encryption, timing)
+        Connection.Text = connection.Replace(" | ", "\n");
         SenderVolume.Text = Meter.FormatDb(a["senderVolumeDb"]?.GetValue<double>() ?? 0) is var v && (a["senderVolumeDb"]?.GetValue<double>() ?? 0) <= -144 ? "mute" : v;
         var name = a["name"]?.GetValue<string>() ?? "";
         var running = a["running"]?.GetValue<bool>() ?? false;
@@ -62,7 +65,7 @@ public sealed partial class OverviewPage : UserControl, IPage
         {
             try
             {
-                var art = await ServiceClient.Instance.CallAsync("airplay.artwork");
+                var art = await ServiceClient.Instance.CallAsync("airplay.artwork", Receivers.Param());
                 var version = art?["version"]?.GetValue<int>() ?? 0;
                 if (version != _artworkVersion && art?["data"]?.GetValue<string>() is string b64 && b64.Length > 0)
                 {
@@ -83,5 +86,5 @@ public sealed partial class OverviewPage : UserControl, IPage
     }
 
     async void Restart_Click(object sender, RoutedEventArgs e) =>
-        await Ui.Try(() => ServiceClient.Instance.CallAsync("airplay.restart"));
+        await Ui.Try(() => ServiceClient.Instance.CallAsync("airplay.restart", Receivers.Param()));
 }

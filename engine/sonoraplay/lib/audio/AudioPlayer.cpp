@@ -2062,6 +2062,12 @@ namespace Audio
 {
     future<int> Play(IStream* stream, string device /*= "default"*/)
     {
+        return Play(stream, move(device), GetOutputOptions());
+    }
+
+    // Tapline: the options of one receiver (several receivers play side by side with their own options)
+    future<int> Play(IStream* stream, string device, const OutputOptions& options)
+    {
         future<int> result;
 
         if (!stream)
@@ -2069,7 +2075,6 @@ namespace Audio
             return result;
         }
         const ComPtr<IStream> ref(stream);
-        const OutputOptions options = GetOutputOptions();
 
         result = async(launch::async, [ref, device, options]() -> int
             {

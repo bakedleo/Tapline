@@ -24,4 +24,22 @@ public static class Ui
         try { await action(); }
         catch (ServiceException) { }
     }
+
+    /// <summary>As Try, but shows the service's answer when it refuses (a name already used, the last receiver).</summary>
+    public static async Task TryShow(Microsoft.UI.Xaml.XamlRoot? root, Func<Task> action)
+    {
+        try { await action(); }
+        catch (ServiceException e)
+        {
+            if (root == null) return;
+            var dialog = new Microsoft.UI.Xaml.Controls.ContentDialog
+            {
+                XamlRoot = root,
+                Title = "Tapline",
+                Content = e.Message,
+                CloseButtonText = "OK",
+            };
+            try { await dialog.ShowAsync(); } catch (Exception) { }
+        }
+    }
 }
