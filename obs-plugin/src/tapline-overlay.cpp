@@ -69,7 +69,7 @@ namespace
         CardStyle style;
         Show show = Show::Playing;
         double holdSeconds = 8;
-        bool showOnRequest = true;   // "when the track changes": also when a chat bot asks for the song (!song)
+        bool showOnRequest = false;   // "when the track changes": also when a chat bot asks for the song (!song)
         Anim animIn = Anim::SlideUp;
         Anim animOut = Anim::Fade;
         double animSeconds = 0.4;
@@ -412,7 +412,10 @@ namespace
         }
         const std::string show = obs_data_get_string(settings, "show");
         s.show = show == "always" ? Show::Always : show == "track" ? Show::TrackChange : show == "request" ? Show::Request : Show::Playing;
-        s.showOnRequest = obs_data_get_bool(settings, "show_on_request");
+        // "track_request": on track changes and when a chat bot asks
+        s.showOnRequest = show == "track_request";
+        if (show == "track_request")
+            s.show = Show::TrackChange;
         s.holdSeconds = static_cast<double>(obs_data_get_int(settings, "hold_seconds"));
         s.animIn = AnimFrom(obs_data_get_string(settings, "anim_in"));
         s.animOut = AnimFrom(obs_data_get_string(settings, "anim_out"));
@@ -441,7 +444,6 @@ namespace
         obs_data_set_default_bool(settings, "show_progress", true);
         obs_data_set_default_string(settings, "show", "playing");
         obs_data_set_default_int(settings, "hold_seconds", 8);
-        obs_data_set_default_bool(settings, "show_on_request", true);
         obs_data_set_default_string(settings, "art_side", "left");
         obs_data_set_default_string(settings, "anim_in", "slide_up");
         obs_data_set_default_string(settings, "anim_out", "fade");
@@ -676,8 +678,7 @@ namespace
     bool ShowModified(obs_properties_t* props, obs_property_t*, obs_data_t* settings)
     {
         const std::string show = obs_data_get_string(settings, "show");
-        obs_property_set_visible(obs_properties_get(props, "hold_seconds"), show == "track" || show == "request");
-        obs_property_set_visible(obs_properties_get(props, "show_on_request"), show == "track");
+        obs_property_set_visible(obs_properties_get(props, "hold_seconds"), show == "track" || show == "request" || show == "track_request");
         return true;
     }
 
@@ -727,13 +728,13 @@ namespace
 
         obs_property_t* show = obs_properties_add_list(props, "show", "Show", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
         obs_property_list_add_string(show, "While playing", "playing");
-        obs_property_list_add_string(show, "When the track changes, for a few seconds", "track");
-        obs_property_list_add_string(show, "Only when a chat bot asks (!song), for a few seconds", "request");
+        obs_property_list_add_string(show, "When the track changes (for a few seconds)", "track");
+        obs_property_list_add_string(show, "When a chat bot asks, !song (for a few seconds)", "request");
+        obs_property_list_add_string(show, "When the track changes or a chat bot asks (for a few seconds)", "track_request");
         obs_property_list_add_string(show, "Always", "always");
         obs_property_set_modified_callback(show, ShowModified);
         obs_property_t* hold = obs_properties_add_int_slider(props, "hold_seconds", "Seconds shown", 2, 60, 1);
         obs_property_int_set_suffix(hold, " s");
-        obs_properties_add_bool(props, "show_on_request", "Also when a chat bot asks for the song (!song)");
 
         obs_properties_add_bool(props, "show_art", "Album art");
         obs_property_t* side = obs_properties_add_list(props, "art_side", "Album art side", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);

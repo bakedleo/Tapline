@@ -105,7 +105,7 @@ To build the message in Streamer.bot instead, use `http://127.0.0.1:8765/song` w
 🎵 %song.title% by %song.artist% | Spotify: %song.spotify% | Apple Music: %song.appleMusic% | All: %song.link%
 ```
 
-The Now Playing overlay in OBS can also pop up whenever someone asks: set its **Show** to *Only when a chat bot asks (!song)*, or tick *Also when a chat bot asks for the song* with *When the track changes*.
+The Now Playing overlay in OBS can also pop up whenever someone asks: set its **Show** to *When a chat bot asks, !song*, or to *When the track changes or a chat bot asks* for both.
 
 ### C# (UDP), if you prefer an Execute C# Code sub-action
 

@@ -214,6 +214,26 @@ static int OverlayTest(const std::vector<uint8_t>& cover)
     CHECK(fake->sprites_drawn > beforeAsk, "shown when a chat bot asks");
     run(2.5);
 
+    // both: track changes and chat bot requests
+    fake_data_set_string(settings, "show", "track_request");
+    overlay->update(source, settings);
+    run(0.5);
+    const long beforeBoth = fake->sprites_drawn;
+    run(0.3);
+    CHECK(fake->sprites_drawn == beforeBoth, "combined: hidden until something happens");
+    meta.RequestShow();
+    run(1.0);
+    CHECK(fake->sprites_drawn > beforeBoth, "combined: shown when a chat bot asks");
+    run(2.5);
+    const long afterAsk = fake->sprites_drawn;
+    meta.SetTrack("Third Song", "Someone Else", "");
+    run(1.0);
+    CHECK(fake->sprites_drawn > afterAsk, "combined: shown when the track changes");
+    run(2.5);
+
+    fake_data_set_string(settings, "show", "request");
+    overlay->update(source, settings);
+
     // margins: the source grows by them; slides draw the part inside the source
     fake_data_set_int(settings, "margin_top", 30);
     fake_data_set_int(settings, "margin_left", 20);
