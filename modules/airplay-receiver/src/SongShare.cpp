@@ -195,6 +195,11 @@ namespace tapline::airplay
                     out = out.substr(0, at - 1);
                 }
             }
+            // "Haute & Freddy" = "Haute and Freddy" (the "&" is already a space)
+            for (std::string::size_type at; (at = (" " + out + " ").find(" and ")) != std::string::npos;)
+            {
+                out.erase(at, out.size() > at + 3 ? 4 : 3);   // "and " (or a last "and")
+            }
             while (!out.empty() && out.back() == ' ')
             {
                 out.pop_back();
@@ -484,15 +489,24 @@ namespace tapline::airplay
             out["lookup"] = "error";
             return out;
         }
-        const json found = json::parse(body, nullptr, false);
         int best = 0;
         std::string appleUrl;
         int64_t trackId = 0;
 
-        if (found.is_object() && found.contains("results") && found["results"].is_array())
-        {
+        // the best match among catalogue results (title and artist must match; the album counts extra)
+        const auto pick = [&](const std::string& text) {
+            const json found = json::parse(text, nullptr, false);
+
+            if (!found.is_object() || !found.contains("results") || !found["results"].is_array())
+            {
+                return;
+            }
             for (const auto& r : found["results"])
             {
+                if (!r.is_object() || !r.contains("trackName") || !r["trackName"].is_string())
+                {
+                    continue;
+                }
                 const int t = Match(title, r.value("trackName", ""));
                 const int a = artist.empty() ? 2 : Match(artist, r.value("artistName", ""));
 
@@ -507,6 +521,46 @@ namespace tapline::airplay
                     best = score;
                     appleUrl = r.value("trackViewUrl", "");
                     trackId = r.value("trackId", int64_t{ 0 });
+                }
+            }
+        };
+        pick(body);
+
+        // Apple's search index misses some tracks (new releases): the title alone, then the artist's whole catalogue
+        if (appleUrl.empty() && !artist.empty())
+        {
+            const std::string byTitle = "https://itunes.apple.com/search?media=music&entity=song&limit=50&country=" + country + "&term=" + UrlEncode(Normalize(title));
+
+            if (HttpGet(byTitle, body, status) && status == 200)
+            {
+                pick(body);
+            }
+        }
+        if (appleUrl.empty() && !artist.empty())
+        {
+            const std::string artists = "https://itunes.apple.com/search?media=music&entity=musicArtist&limit=5&country=" + country + "&term=" + UrlEncode(artist);
+
+            if (HttpGet(artists, body, status) && status == 200)
+            {
+                const json found = json::parse(body, nullptr, false);
+
+                if (found.is_object() && found.contains("results") && found["results"].is_array())
+                {
+                    for (const auto& r : found["results"])
+                    {
+                        if (!appleUrl.empty() || !r.is_object() || Match(artist, r.value("artistName", "")) < 2 || !r.contains("artistId"))
+                        {
+                            continue;
+                        }
+                        const std::string songs = "https://itunes.apple.com/lookup?entity=song&limit=200&country=" + country +
+                            "&id=" + std::to_string(r.value("artistId", int64_t{ 0 }));
+                        std::string catalogue;
+
+                        if (HttpGet(songs, catalogue, status) && status == 200)
+                        {
+                            pick(catalogue);
+                        }
+                    }
                 }
             }
         }
