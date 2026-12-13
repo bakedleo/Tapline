@@ -258,6 +258,18 @@ namespace tapline::core
         }
     }
 
+    void NowPlayingWriter::RequestShow() noexcept
+    {
+        const std::lock_guard<std::mutex> guard(m_mtx);
+
+        if (m_meta)
+        {
+            Begin();
+            m_meta->show_count = m_meta->show_count + 1;
+            End();
+        }
+    }
+
     AudioRingWriter::AudioRingWriter(bool global, const std::string& id)
     {
         const uint64_t size = TAPLINE_RING_SIZE;

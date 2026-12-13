@@ -133,7 +133,7 @@ typedef struct tapline_meta {
 	volatile uint32_t track_version; /* +1 when title, artist or album change */
 	volatile uint32_t art_version;   /* +1 when the cover changes */
 	volatile uint32_t art_size;      /* 0: no cover */
-	uint32_t reserved0;
+	volatile uint32_t show_count;    /* +1 when a chat bot asks for the song (!song): overlays may show the card */
 	volatile int64_t position_ms;    /* the position at position_at_ns */
 	volatile int64_t position_at_ns; /* QPC clock (ns); while playing, the position moves on from here */
 	volatile int64_t duration_ms;

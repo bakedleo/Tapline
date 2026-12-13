@@ -80,12 +80,22 @@ static void SavePreviews(const std::vector<uint8_t>& cover)
     plain.showArt = false;
     plain.radius = 6;
     plain.background = 0xC0000000;
+    CardStyle right = dark;
+    right.artRight = true;
+    right.radius = 40;
+    CardStyle glass = dark;
+    glass.backgroundOpacity = 0.45f;
+    CardStyle round = plain;
+    round.radius = 44;
     const Variant variants[] = {
         { L"previews\\overlay-dark.png", dark, true, 0.42, true },
         { L"previews\\overlay-light.png", light, true, 0.7, true },
         { L"previews\\overlay-large-album.png", wide, true, 0.15, true },
         { L"previews\\overlay-no-art.png", plain, false, 0.0, false },
         { L"previews\\overlay-no-cover.png", dark, false, 0.55, true },
+        { L"previews\\overlay-art-right.png", right, true, 0.6, true },
+        { L"previews\\overlay-glass.png", glass, true, 0.5, true },
+        { L"previews\\overlay-round-no-art.png", round, false, 0.35, true },
     };
     for (const auto& v : variants) {
         auto art = v.art ? DecodeArt(cover.data(), cover.size(), ArtSize(v.style)) : nullptr;
@@ -180,6 +190,40 @@ static int OverlayTest(const std::vector<uint8_t>& cover)
     const long after = fake->sprites_drawn;
     run(0.5);
     CHECK(fake->sprites_drawn == after, "hidden after the hold time");
+
+    // the same track from the start again: shown as for a new track
+    meta.SetProgress(true, 60000, 180000);
+    run(3.0);
+    const long beforeRestart = fake->sprites_drawn;
+    run(0.3);
+    CHECK(fake->sprites_drawn == beforeRestart, "hidden before the restart");
+    meta.SetProgress(true, 0, 180000);
+    run(1.0);
+    CHECK(fake->sprites_drawn > beforeRestart, "shown when the track starts again");
+    run(2.5);
+
+    // a chat bot asks (!song): shown in "only on !song" mode
+    fake_data_set_string(settings, "show", "request");
+    overlay->update(source, settings);
+    run(0.5);
+    const long beforeAsk = fake->sprites_drawn;
+    run(0.3);
+    CHECK(fake->sprites_drawn == beforeAsk, "hidden until asked");
+    meta.RequestShow();
+    run(1.0);
+    CHECK(fake->sprites_drawn > beforeAsk, "shown when a chat bot asks");
+    run(2.5);
+
+    // margins: the source grows by them; slides draw the part inside the source
+    fake_data_set_int(settings, "margin_top", 30);
+    fake_data_set_int(settings, "margin_left", 20);
+    fake_data_set_int(settings, "margin_bottom", 10);
+    fake_data_set_string(settings, "anim_in", "slide_up");
+    overlay->update(source, settings);
+    CHECK(overlay->get_width(source) == 460, "margins widen the source");
+    meta.RequestShow();
+    run(1.0);
+    CHECK(fake->sprites_drawn > beforeAsk, "slides in with margins");
 
     fake_data_set_string(settings, "show", "always");
     overlay->update(source, settings);

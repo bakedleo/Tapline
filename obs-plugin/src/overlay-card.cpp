@@ -82,6 +82,30 @@ namespace tapline::overlay
             return std::make_unique<Font>(&family, px, bold ? FontStyleBold : FontStyleRegular, UnitPixel);
         }
 
+        // where the cover, the text and the progress line go across the card
+        struct Columns
+        {
+            float artX, textX, textW, barX, barW;
+        };
+
+        Columns ColumnsFor(const CardStyle& s, const Layout& l)
+        {
+            const float w = static_cast<float>(s.width);
+            Columns c{};
+            const float artW = s.showArt ? l.art + l.gap : 0.f;
+            c.artX = s.artRight ? w - l.pad - l.art : l.pad;
+            c.textX = l.pad + (s.showArt && !s.artRight ? artW : 0.f);
+            c.textW = std::max(1.f, w - 2 * l.pad - artW);
+
+            // a big corner radius curves into the card's sides: the line keeps clear of it at the ends next to an edge
+            const float inset = std::max(0.f, static_cast<float>(s.radius) - l.pad) * 0.75f;
+            const bool leftEdge = !s.showArt || s.artRight;
+            const bool rightEdge = !s.showArt || !s.artRight;
+            c.barX = c.textX + (leftEdge ? inset : 0.f);
+            c.barW = std::max(0.f, c.textW - (leftEdge ? inset : 0.f) - (rightEdge ? inset : 0.f));
+            return c;
+        }
+
         float LineHeight(const Font& font)
         {
             return std::ceil(font.GetSize() * 1.32f);
@@ -118,8 +142,7 @@ namespace tapline::overlay
     int ProgressWidth(const CardStyle& style)
     {
         const Layout l = LayoutFor(style);
-        const float x = l.pad + (style.showArt ? l.art + l.gap : 0.f);
-        return std::max(0, static_cast<int>(style.width - x - l.pad));
+        return static_cast<int>(ColumnsFor(style, l).barW);
     }
 
     void DrawCard(Graphics& g, const CardStyle& s, const CardContent& c)
@@ -138,41 +161,52 @@ namespace tapline::overlay
         {
             GraphicsPath card;
             RoundRect(card, RectF(0.5f, 0.5f, w - 1.f, h - 1.f), static_cast<float>(s.radius));
-            SolidBrush bg(Argb(s.background));
+            SolidBrush bg(Argb(s.background, s.backgroundOpacity));
             g.FillPath(&bg, &card);
-            Pen edge(Color(static_cast<BYTE>(std::min(255.f, ((s.background >> 24) & 0xFF) * 0.10f)), 255, 255, 255), 1.f);
+            Pen edge(Color(static_cast<BYTE>(std::min(255.f, ((s.background >> 24) & 0xFF) * 0.10f * s.backgroundOpacity)), 255, 255, 255), 1.f);
             g.DrawPath(&edge, &card);
         }
 
-        float x = l.pad;
+        const Columns cols = ColumnsFor(s, l);
+        const float x = cols.textX;
 
         if (s.showArt)
         {
-            const RectF artRect(l.pad, l.pad, l.art, l.art);
+            const RectF artRect(cols.artX, l.pad, l.art, l.art);
             GraphicsPath clip;
             RoundRect(clip, artRect, std::max(2.f, s.radius * 0.6f));
 
             if (c.art)
             {
                 g.SetClip(&clip);
-                g.DrawImage(c.art, artRect);
+
+                if (s.contentOpacity < 0.999f)
+                {
+                    ColorMatrix fade = { { { 1, 0, 0, 0, 0 }, { 0, 1, 0, 0, 0 }, { 0, 0, 1, 0, 0 }, { 0, 0, 0, s.contentOpacity, 0 }, { 0, 0, 0, 0, 1 } } };
+                    ImageAttributes attributes;
+                    attributes.SetColorMatrix(&fade);
+                    g.DrawImage(c.art, artRect, 0, 0, static_cast<REAL>(c.art->GetWidth()), static_cast<REAL>(c.art->GetHeight()), UnitPixel, &attributes);
+                }
+                else
+                {
+                    g.DrawImage(c.art, artRect);
+                }
                 g.ResetClip();
             }
             else
             {
                 // no cover: a soft tile with a note
-                SolidBrush tile(Argb(s.text, 0.10f));
+                SolidBrush tile(Argb(s.text, 0.10f * s.contentOpacity));
                 g.FillPath(&tile, &clip);
                 auto noteFont = MakeFont(L"Segoe UI Symbol", l.art * 0.42f, false);
-                SolidBrush note(Argb(s.text, 0.55f));
+                SolidBrush note(Argb(s.text, 0.55f * s.contentOpacity));
                 StringFormat center;
                 center.SetAlignment(StringAlignmentCenter);
                 center.SetLineAlignment(StringAlignmentCenter);
                 g.DrawString(L"♪", -1, noteFont.get(), artRect, &center, &note);
             }
-            x += l.art + l.gap;
         }
-        const float textWidth = std::max(1.f, w - x - l.pad);
+        const float textWidth = cols.textW;
 
         auto titleFont = MakeFont(s.font, l.titleSize, s.bold);
         auto subFont = MakeFont(s.font, l.subSize, false);
@@ -194,8 +228,8 @@ namespace tapline::overlay
         line.SetFormatFlags(StringFormatFlagsNoWrap);
         line.SetTrimming(StringTrimmingEllipsisCharacter);
 
-        SolidBrush text(Argb(s.text));
-        SolidBrush secondary(Argb(s.text, 0.68f));
+        SolidBrush text(Argb(s.text, s.contentOpacity));
+        SolidBrush secondary(Argb(s.text, 0.68f * s.contentOpacity));
         g.DrawString(c.title.empty() ? L"Not playing" : c.title.c_str(), -1, titleFont.get(), RectF(x - 1.f, y, textWidth + 2.f, titleH), &line, &text);
         y += titleH;
 
@@ -207,10 +241,11 @@ namespace tapline::overlay
         if (bar)
         {
             y += l.lineGap * 2.5f;
-            const float barW = static_cast<float>(ProgressWidth(s));
+            const float barW = std::floor(cols.barW);
+            const float barX = cols.barX;
             GraphicsPath track;
-            RoundRect(track, RectF(x, y, barW, l.barHeight), l.barHeight / 2);
-            SolidBrush trackBrush(Argb(s.text, 0.20f));
+            RoundRect(track, RectF(barX, y, barW, l.barHeight), l.barHeight / 2);
+            SolidBrush trackBrush(Argb(s.text, 0.20f * s.contentOpacity));
             g.FillPath(&trackBrush, &track);
 
             const float filled = std::round(barW * static_cast<float>(std::clamp(c.progress, 0.0, 1.0)));
@@ -218,8 +253,8 @@ namespace tapline::overlay
             if (filled >= 1.f)
             {
                 GraphicsPath fill;
-                RoundRect(fill, RectF(x, y, std::max(filled, l.barHeight), l.barHeight), l.barHeight / 2);
-                SolidBrush accent(Argb(s.accent));
+                RoundRect(fill, RectF(barX, y, std::max(filled, l.barHeight), l.barHeight), l.barHeight / 2);
+                SolidBrush accent(Argb(s.accent, s.contentOpacity));
                 g.FillPath(&accent, &fill);
             }
         }

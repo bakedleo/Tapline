@@ -9,6 +9,14 @@ namespace Tapline.App.Pages;
 public sealed partial class OverviewPage : UserControl, IPage
 {
     int _artworkVersion = -1;
+    string _shareLink = "";
+
+    void CopyShare_Click(object sender, RoutedEventArgs e)
+    {
+        var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        data.SetText(_shareLink);
+        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data);
+    }
 
     public OverviewPage()
     {
@@ -56,6 +64,10 @@ public sealed partial class OverviewPage : UserControl, IPage
         Artist.Text = string.Join(" · ", new[] { artist, string.IsNullOrEmpty(sender) ? "" : "from " + sender }.Where(s => s.Length > 0));
         // one detail per line (protocol, transport, format, bitrate, encryption, timing)
         Connection.Text = connection.Replace(" | ", "\n");
+        var shareLink = a["share"]?["link"]?.GetValue<string>() ?? "";
+        ShareRow.Description = shareLink.Length > 0 ? shareLink : (a["share"]?["lookup"]?.GetValue<string>() == "pending" ? "Looking up…" : "Links appear here for tracks with a title (see Song sharing)");
+        CopyShare.IsEnabled = shareLink.Length > 0;
+        _shareLink = shareLink;
         SenderVolume.Text = Meter.FormatDb(a["senderVolumeDb"]?.GetValue<double>() ?? 0) is var v && (a["senderVolumeDb"]?.GetValue<double>() ?? 0) <= -144 ? "mute" : v;
         var name = a["name"]?.GetValue<string>() ?? "";
         var running = a["running"]?.GetValue<bool>() ?? false;

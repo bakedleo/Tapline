@@ -72,6 +72,10 @@ rules and writes preview images (previews\overlay-*.png; copies in docs/images).
 
 ![Now Playing card](images/overlay-dark.png)
 
+## Song sharing and the song API (0.1.9)
+
+modules/airplay-receiver/src/SongShare.cpp: LinkResolver (one worker thread, a cache of 500 tracks) looks a track up in the iTunes Search API, reads the platform links from song.link's page for the Apple track (or its API with a key; the free API was retired in July 2026), then falls back to Deezer search. SongServer serves the song on HTTP (127.0.0.1:8765) and UDP (127.0.0.1:8766), or on all adapters with "lan", and can push each new track to Streamer.bot's UDP server as a DoAction. Settings section "share"; RPC share.song, share.lookup, share.testAnnounce; airplay.status carries "share". A song request bumps tapline_meta.show_count, which the Now Playing overlay can show the card on. Protocol and Streamer.bot setup: docs/SONG-API.md.
+
 ## The app
 
 WinUI 3, unpackaged, self-contained (no runtime to install). `Services/ServiceClient.cs` talks to the pipe and

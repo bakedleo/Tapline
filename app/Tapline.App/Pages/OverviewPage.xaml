@@ -35,6 +35,9 @@
                 <c:SettingRow x:Name="ObsRow" Header="OBS feed" Separator="True">
                     <c:SettingRow.Action><ProgressBar x:Name="ObsMeter" Width="180" Maximum="100" /></c:SettingRow.Action>
                 </c:SettingRow>
+                <c:SettingRow x:Name="ShareRow" Header="Share link" Description="Links appear here for tracks with a title (see Song sharing)" Separator="True">
+                    <c:SettingRow.Action><Button x:Name="CopyShare" Content="Copy" IsEnabled="False" Click="CopyShare_Click" /></c:SettingRow.Action>
+                </c:SettingRow>
                 <c:SettingRow Header="Sender volume" Description="Set on the iPhone; affects speakers only" Separator="True">
                     <c:SettingRow.Action><TextBlock x:Name="SenderVolume" Text="0 dB" /></c:SettingRow.Action>
                 </c:SettingRow>

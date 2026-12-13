@@ -9,6 +9,7 @@
 #include "dnssd.h"
 #include "audio/PlaySound.h"
 #include "tap/PcmTap.h"
+#include "SongShare.h"
 
 #include <spdlog/spdlog.h>
 #include <windows.h>
@@ -20,6 +21,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <random>
+#include <map>
 #include <set>
 #include <thread>
 
@@ -301,6 +303,24 @@ namespace tapline::airplay
         }
 
         bool TakeStatusDirty() noexcept { return m_statusDirty.exchange(false); }
+        void MarkStatusDirty() noexcept { m_statusDirty = true; }
+
+        // the track (title, artist, album) and whether audio is arriving, for sharing
+        DmapInfo Track()
+        {
+            const std::lock_guard<std::mutex> guard(m_stateMtx);
+            return m_track;
+        }
+
+        bool IsReceiving() const noexcept { return Receiving(1500ms); }
+
+        void RequestShow() noexcept
+        {
+            if (m_nowPlaying)
+            {
+                m_nowPlaying->RequestShow();
+            }
+        }
 
         json Status()
         {
@@ -664,6 +684,13 @@ namespace tapline::airplay
         void Configure(core::ModuleContext& context) override
         {
             m_context = &context;
+            context.settings.RegisterDefaults("share", ShareDefaults());
+            context.settings.Subscribe([this](const std::string& section, const json& value) {
+                if (section == "share")
+                {
+                    ApplyShare(value);
+                }
+            });
             RegisterRpc(context.rpc);
         }
 
@@ -685,6 +712,26 @@ namespace tapline::airplay
             SaveList();
             PublishDirectory();
 
+            // song sharing: links (online lookup) and the local song API for chat bots
+            m_links = std::make_unique<LinkResolver>();
+            m_links->onResolved = [this] {
+                for (auto& r : Receivers())
+                {
+                    r->MarkStatusDirty();
+                }
+            };
+            m_songs = std::make_unique<SongServer>(
+                [this](const std::string& receiver) { return SongFor(receiver, true); },
+                [this] {
+                    json list = json::array();
+                    for (auto& r : Receivers())
+                    {
+                        list.push_back({ { "id", r->Id() }, { "name", r->Name() }, { "playing", r->IsReceiving() } });
+                    }
+                    return list;
+                });
+            ApplyShare(m_context->settings.Get("share"));
+
             m_stop = false;
             m_worker = std::thread([this] { WorkerLoop(); });
         }
@@ -701,6 +748,8 @@ namespace tapline::airplay
             {
                 m_worker.join();
             }
+            m_songs.reset();
+            m_links.reset();
             std::vector<std::shared_ptr<Receiver>> receivers;
             {
                 const std::lock_guard<std::mutex> guard(m_mtx);
@@ -718,7 +767,7 @@ namespace tapline::airplay
 
             for (auto& r : Receivers())
             {
-                list.push_back(r->Status());
+                list.push_back(StatusOf(*r));
             }
             return { { "receivers", list } };
         }
@@ -746,6 +795,25 @@ namespace tapline::airplay
             {
                 list.push_back(r->Health());
             }
+            if (m_songs)
+            {
+                const json h = m_songs->Health();
+
+                for (const char* kind : { "http", "udp" })
+                {
+                    const json& k = h[kind];
+
+                    if (!k.value("enabled", false))
+                    {
+                        continue;
+                    }
+                    const bool ok = k.value("listening", false);
+                    const std::string name = std::string(kind) == "http" ? "HTTP" : "UDP";
+                    list.push_back({ { "id", std::string("song-") + kind }, { "label", "Song API (" + name + ")" }, { "ok", ok },
+                        { "detail", ok ? "Port " + std::to_string(k.value("port", 0)) + ", from " + h.value("reachableFrom", "")
+                                       : k.value("error", std::string("not listening")) } });
+                }
+            }
             return list;
         }
 
@@ -754,6 +822,146 @@ namespace tapline::airplay
         {
             const std::lock_guard<std::mutex> guard(m_mtx);
             return m_receivers;
+        }
+
+        void ApplyShare(const json& share)
+        {
+            {
+                const std::lock_guard<std::mutex> guard(m_shareMtx);
+                m_share = share;
+            }
+            if (m_links)
+            {
+                m_links->SetEnabled(share.value("lookup", true), share.value("country", ""), share.value("songLinkKey", ""));
+            }
+            if (m_songs)
+            {
+                m_songs->Configure(share);
+            }
+            for (auto& r : Receivers())
+            {
+                r->MarkStatusDirty();
+            }
+        }
+
+        json Share()
+        {
+            const std::lock_guard<std::mutex> guard(m_shareMtx);
+            return m_share;
+        }
+
+        // what the song API returns for a receiver (flat keys, so Streamer.bot's "Parse result as JSON" gets
+        // %song.title%, %song.link%, %song.spotify%, ...)
+        json Song(Receiver& r)
+        {
+            const DmapInfo track = r.Track();
+            const json found = m_links ? m_links->Get(track.track, track.artist, track.album) : json{ { "lookup", "off" }, { "link", "" }, { "links", json::object() } };
+            json song = {
+                { "receiver", r.Name() },
+                { "receiverId", r.Id() },
+                { "playing", r.IsReceiving() },
+                { "title", track.track },
+                { "artist", track.artist },
+                { "album", track.album },
+                { "lookup", found.value("lookup", "off") },
+                { "link", found.value("link", "") },
+                { "links", found.value("links", json::object()) },
+            };
+            // flat keys: the direct link where one was found, else a search on that service ("search" lists those)
+            json search = json::object();
+
+            if (!track.track.empty())
+            {
+                for (const auto& [platform, url] : SearchLinks(track.track, track.artist).items())
+                {
+                    if (!song["links"].contains(platform))
+                    {
+                        search[platform] = url;
+                        song[platform] = url;
+                    }
+                }
+            }
+            for (const auto& [platform, url] : song["links"].items())
+            {
+                song[platform] = url;
+            }
+            song["search"] = search;
+            const json share = Share();
+            song["text"] = track.track.empty() ? share.value("notPlayingText", "")
+                : FormatSong(song["link"].get<std::string>().empty() ? share.value("chatTextNoLink", "") : share.value("chatText", ""), song);
+            return song;
+        }
+
+        // by id or by name (any case); empty: the first receiver; null if there's no such receiver
+        // asked: a chat bot asked (the song API), so overlays set to show on !song do
+        json SongFor(const std::string& receiver, bool asked = false)
+        {
+            const auto lower = [](std::string v) {
+                std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                return v;
+            };
+            for (auto& r : Receivers())
+            {
+                if (receiver.empty() || r->Id() == receiver || lower(r->Name()) == lower(receiver))
+                {
+                    if (asked)
+                    {
+                        r->RequestShow();
+                    }
+                    return Song(*r);
+                }
+            }
+            return nullptr;
+        }
+
+        json StatusOf(Receiver& r)
+        {
+            json status = r.Status();
+            const json song = Song(r);
+            status["share"] = { { "lookup", song["lookup"] }, { "link", song["link"] }, { "links", song["links"] }, { "text", song["text"] } };
+            return status;
+        }
+
+        // Streamer.bot's UDP server gets each new track once, when its links are found (or after 5 s without)
+        void AnnounceTracks()
+        {
+            const json announce = Share().value("announce", json::object());
+
+            if (!announce.value("enabled", false))
+            {
+                return;
+            }
+            const auto now = std::chrono::steady_clock::now();
+
+            for (auto& r : Receivers())
+            {
+                const DmapInfo track = r->Track();
+                const std::string key = track.track + "\n" + track.artist;
+                auto& state = m_announced[r->Id()];
+
+                if (track.track.empty() || !r->IsReceiving())
+                {
+                    continue;
+                }
+                if (key != state.key)
+                {
+                    state.key = key;
+                    state.since = now;
+                    state.sent = false;
+                }
+                if (state.sent)
+                {
+                    continue;
+                }
+                const json song = Song(*r);
+
+                if (song.value("lookup", "") == "pending" && now - state.since < 5s)
+                {
+                    continue;
+                }
+                SongServer::Announce(announce, song);
+                state.sent = true;
+            }
         }
 
         // the receiver named by params["receiver"] (an id), or the first one
@@ -1021,7 +1229,18 @@ namespace tapline::airplay
                 return json{ { "ok", true } };
             });
 
-            rpc.Register("airplay.status", [this](const json& params) { return Find(params)->Status(); });
+            rpc.Register("airplay.status", [this](const json& params) { return StatusOf(*Find(params)); });
+            rpc.Register("share.song", [this](const json& params) { return Song(*Find(params)); });
+            // the links of any track (a check of the online lookup): "pending" first, then the result
+            rpc.Register("share.lookup", [this](const json& params) {
+                return m_links ? m_links->Get(params.value("title", ""), params.value("artist", ""), params.value("album", "")) : json();
+            });
+            rpc.Register("share.testAnnounce", [this](const json& params) {
+                json announce = Share().value("announce", json::object());
+                announce["enabled"] = true;
+                SongServer::Announce(announce, Song(*Find(params)));
+                return json{ { "ok", true } };
+            });
             rpc.Register("airplay.artwork", [this](const json& params) { return Find(params)->Artwork(); });
 
             rpc.Register("airplay.remote", [this](const json& params) {
@@ -1111,17 +1330,33 @@ namespace tapline::airplay
 
                     if (r->TakeStatusDirty() || statusTime)
                     {
-                        m_context->rpc.Broadcast("airplay.status", r->Status());
+                        m_context->rpc.Broadcast("airplay.status", StatusOf(*r));
                     }
                 }
                 if (identityChanged)
                 {
                     SaveList();
                 }
+                if (statusTime)
+                {
+                    AnnounceTracks();
+                }
             }
         }
 
         core::ModuleContext* m_context = nullptr;
+
+        std::mutex m_shareMtx;
+        json m_share;
+        std::unique_ptr<LinkResolver> m_links;
+        std::unique_ptr<SongServer> m_songs;
+        struct Announced
+        {
+            std::string key;
+            std::chrono::steady_clock::time_point since;
+            bool sent = false;
+        };
+        std::map<std::string, Announced> m_announced;   // worker thread only
 
         std::mutex m_mtx;
         std::vector<std::shared_ptr<Receiver>> m_receivers;

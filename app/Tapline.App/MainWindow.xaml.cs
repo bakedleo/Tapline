@@ -112,6 +112,7 @@ public sealed partial class MainWindow : Window
         "obs" => ObsPage,
         "receiver" => ReceiverPage,
         "advanced" => AdvancedPage,
+        "share" => SharePage,
         _ => RoutingPage,
     };
 
@@ -126,7 +127,7 @@ public sealed partial class MainWindow : Window
     void Nav_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
         var tag = (string)((NavigationViewItem)args.SelectedItem).Tag;
-        foreach (var page in new UIElement[] { OverviewPage, RoutingPage, ObsPage, ReceiverPage, AdvancedPage })
+        foreach (var page in new UIElement[] { OverviewPage, RoutingPage, ObsPage, ReceiverPage, SharePage, AdvancedPage })
             page.Visibility = page == (UIElement)PageFor(tag) ? Visibility.Visible : Visibility.Collapsed;
         // the OBS Studio page is about OBS itself, not about one receiver
         ReceiverBar.Visibility = tag == "obs" ? Visibility.Collapsed : Visibility.Visible;

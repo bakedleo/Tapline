@@ -27,6 +27,8 @@ namespace tapline::core
         void SetFlags(uint32_t set, uint32_t clear) noexcept;
         void SetSender(const std::string& name) noexcept;
         void Heartbeat() noexcept;
+        // a chat bot asked for the song: overlays set to show then do so
+        void RequestShow() noexcept;
         // the sender's volume as a linear gain (0: muted), for OBS sources whose fader follows it
         void SetSenderGain(float gain) noexcept;
         int Readers() const noexcept;
@@ -50,6 +52,8 @@ namespace tapline::core
         // (id, name) in display order; at most TAPLINE_MAX_RECEIVERS
         void Set(const std::vector<std::pair<std::string, std::string>>& receivers) noexcept;
         void Heartbeat() noexcept;
+        // a chat bot asked for the song: overlays set to show then do so
+        void RequestShow() noexcept;
 
     private:
         const bool m_global;
@@ -74,6 +78,8 @@ namespace tapline::core
         // positionMs < 0 or durationMs <= 0: no progress
         void SetProgress(bool playing, int64_t positionMs, int64_t durationMs) noexcept;
         void Heartbeat() noexcept;
+        // a chat bot asked for the song: overlays set to show then do so
+        void RequestShow() noexcept;
 
     private:
         void Begin() noexcept;

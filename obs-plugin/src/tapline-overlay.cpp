@@ -17,6 +17,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #define LOG_PREFIX "[tapline-airplay] "
@@ -31,7 +32,8 @@ namespace
     ULONG_PTR g_gdiplusToken = 0;
     gs_effect_t* g_effect = nullptr;   // draws premultiplied texels with an opacity
 
-    enum class Show { Playing, Always, TrackChange };
+    enum class Show { Playing, Always, TrackChange, Request };
+    constexpr int64_t JumpMs = 3000;   // the position moved this far from where it should be: a restart or a seek
     enum class Anim { None, Fade, SlideUp, SlideDown, SlideLeft, SlideRight, Scale, Pop };
 
     Anim AnimFrom(const char* s)
@@ -67,10 +69,13 @@ namespace
         CardStyle style;
         Show show = Show::Playing;
         double holdSeconds = 8;
+        bool showOnRequest = true;   // "when the track changes": also when a chat bot asks for the song (!song)
         Anim animIn = Anim::SlideUp;
         Anim animOut = Anim::Fade;
         double animSeconds = 0.4;
         float opacity = 1.f;
+        int margins[4] = { 0, 0, 0, 0 };
+        bool slideFade = false;   // slides fade too   // left, top, right, bottom: room between the card and the source's edges
     };
 
     struct Overlay
@@ -94,6 +99,7 @@ namespace
         uint32_t seenChange = 0xFFFFFFFFu;
         uint32_t trackVersion = 0;
         uint32_t artVersion = 0;
+        uint32_t showCount = 0;
         bool firstRead = true;
         std::wstring title, artist, album;
         std::vector<uint8_t> artBytes;
@@ -255,6 +261,7 @@ namespace
         const uint32_t flags = m->flags;
         const uint32_t trackVersion = m->track_version;
         const uint32_t artVersion = m->art_version;
+        const uint32_t showCount = m->show_count;
         const int64_t position = m->position_ms, at = m->position_at_ns, duration = m->duration_ms;
         char title[TAPLINE_META_TEXT_CHARS], artist[TAPLINE_META_TEXT_CHARS], album[TAPLINE_META_TEXT_CHARS];
         std::memcpy(title, const_cast<const char*>(m->title), sizeof(title));
@@ -297,11 +304,28 @@ namespace
             o->contentDirty = true;
         }
         const bool playing = (flags & TAPLINE_META_PLAYING) != 0;
+        const bool hasProgress = (flags & TAPLINE_META_PROGRESS) != 0 && duration > 0;
+        const bool sameTrack = trackVersion == o->trackVersion;
 
         if (playing && !o->playing && !o->firstRead && !o->title.empty())
             o->holdUntil = o->now + o->s.holdSeconds;   // playing again after a pause
+
+        // the same track from the start again (or a seek): shown as for a new track
+        if (!o->firstRead && sameTrack && hasProgress && o->hasProgress && playing && !o->title.empty())
+        {
+            const double expected = static_cast<double>(o->positionMs) +
+                (o->playing ? static_cast<double>(at - o->positionAtNs) / 1e6 : 0.0);
+
+            if (std::abs(static_cast<double>(position) - expected) > JumpMs)
+                o->holdUntil = o->now + o->s.holdSeconds;
+        }
+        // a chat bot asked for the song (!song)
+        if (!o->firstRead && showCount != o->showCount && !o->title.empty() &&
+            (o->s.show == Show::Request || (o->s.show == Show::TrackChange && o->s.showOnRequest)))
+            o->holdUntil = o->now + o->s.holdSeconds;
+        o->showCount = showCount;
         o->playing = playing;
-        o->hasProgress = (flags & TAPLINE_META_PROGRESS) != 0 && duration > 0;
+        o->hasProgress = hasProgress;
         o->positionMs = position;
         o->positionAtNs = at;
         o->durationMs = duration;
@@ -327,6 +351,7 @@ namespace
         case Show::Always:
             return true;
         case Show::TrackChange:
+        case Show::Request:
             return o->meta && !o->title.empty() && o->now < o->holdUntil;
         default:
             return o->meta && !o->title.empty() && o->now - o->lastPlaying < PlayingGraceSeconds;
@@ -371,7 +396,8 @@ namespace
         s.style.showProgress = obs_data_get_bool(settings, "show_progress");
         s.style.width = static_cast<int>(obs_data_get_int(settings, "width"));
         s.style.radius = static_cast<int>(obs_data_get_int(settings, "radius"));
-        s.style.background = ObsToArgb(obs_data_get_int(settings, "bg_color"));
+        s.style.background = ObsToArgb(obs_data_get_int(settings, "bg_color")) | 0xFF000000u;   // see-through only by the opacity slider
+        s.style.artRight = std::string(obs_data_get_string(settings, "art_side")) == "right";
         s.style.text = ObsToArgb(obs_data_get_int(settings, "text_color"));
         s.style.accent = ObsToArgb(obs_data_get_int(settings, "accent_color"));
 
@@ -385,11 +411,21 @@ namespace
             obs_data_release(font);
         }
         const std::string show = obs_data_get_string(settings, "show");
-        s.show = show == "always" ? Show::Always : show == "track" ? Show::TrackChange : Show::Playing;
+        s.show = show == "always" ? Show::Always : show == "track" ? Show::TrackChange : show == "request" ? Show::Request : Show::Playing;
+        s.showOnRequest = obs_data_get_bool(settings, "show_on_request");
         s.holdSeconds = static_cast<double>(obs_data_get_int(settings, "hold_seconds"));
         s.animIn = AnimFrom(obs_data_get_string(settings, "anim_in"));
         s.animOut = AnimFrom(obs_data_get_string(settings, "anim_out"));
         s.animSeconds = std::max(0.05, static_cast<double>(obs_data_get_int(settings, "anim_ms")) / 1000.0);
+        s.slideFade = obs_data_get_bool(settings, "slide_fade");
+        s.style.backgroundOpacity = static_cast<float>(std::clamp<long long>(obs_data_get_int(settings, "bg_opacity"), 0, 100)) / 100.f;
+        s.style.contentOpacity = static_cast<float>(std::clamp<long long>(obs_data_get_int(settings, "content_opacity"), 0, 100)) / 100.f;
+        s.margins[0] = static_cast<int>(obs_data_get_int(settings, "margin_left"));
+        s.margins[1] = static_cast<int>(obs_data_get_int(settings, "margin_top"));
+        s.margins[2] = static_cast<int>(obs_data_get_int(settings, "margin_right"));
+        s.margins[3] = static_cast<int>(obs_data_get_int(settings, "margin_bottom"));
+        for (int& m : s.margins)
+            m = std::clamp(m, 0, 2000);
         s.opacity = static_cast<float>(std::clamp<long long>(obs_data_get_int(settings, "opacity"), 0, 100)) / 100.f;
 
         const std::lock_guard<std::mutex> guard(o->mtx);
@@ -405,13 +441,22 @@ namespace
         obs_data_set_default_bool(settings, "show_progress", true);
         obs_data_set_default_string(settings, "show", "playing");
         obs_data_set_default_int(settings, "hold_seconds", 8);
+        obs_data_set_default_bool(settings, "show_on_request", true);
+        obs_data_set_default_string(settings, "art_side", "left");
         obs_data_set_default_string(settings, "anim_in", "slide_up");
         obs_data_set_default_string(settings, "anim_out", "fade");
         obs_data_set_default_int(settings, "anim_ms", 400);
         obs_data_set_default_int(settings, "width", 440);
         obs_data_set_default_int(settings, "radius", 14);
         obs_data_set_default_int(settings, "opacity", 100);
-        obs_data_set_default_int(settings, "bg_color", 0xE0181818);   // ABGR
+        obs_data_set_default_int(settings, "bg_opacity", 100);
+        obs_data_set_default_int(settings, "content_opacity", 100);
+        obs_data_set_default_bool(settings, "slide_fade", false);
+        obs_data_set_default_int(settings, "margin_top", 0);
+        obs_data_set_default_int(settings, "margin_bottom", 0);
+        obs_data_set_default_int(settings, "margin_left", 0);
+        obs_data_set_default_int(settings, "margin_right", 0);
+        obs_data_set_default_int(settings, "bg_color", 0xFF181818);   // ABGR
         obs_data_set_default_int(settings, "text_color", 0xFFFFFFFF);
         obs_data_set_default_int(settings, "accent_color", 0xFF6BA800);   // #00A86B
         obs_data_t* font = obs_data_create();
@@ -535,21 +580,55 @@ namespace
         const Anim anim = o->entering ? o->s.animIn : o->s.animOut;
         const double t = std::clamp(o->anim, 0.0, 1.0);
         const double e = o->entering ? (anim == Anim::Pop ? EaseOutBack(t) : EaseOutCubic(t)) : 1 - EaseOutCubic(1 - t);
-        float alpha = static_cast<float>(anim == Anim::None ? 1.0 : std::clamp(o->entering ? EaseOutCubic(t) : t, 0.0, 1.0));
+        const bool slide = anim == Anim::SlideUp || anim == Anim::SlideDown || anim == Anim::SlideLeft || anim == Anim::SlideRight;
+        float alpha = static_cast<float>(anim == Anim::None || (slide && !o->s.slideFade) ? 1.0 : std::clamp(o->entering ? EaseOutCubic(t) : t, 0.0, 1.0));
         float dx = 0, dy = 0, scale = 1;
         const float w = static_cast<float>(o->width), h = static_cast<float>(o->height);
-        const float rest = static_cast<float>(1 - e);
 
-        switch (anim)
+        // the card rests at the margins inside the source; slides move it in from beyond the source's edge (or out past
+        // it) and draw only the part inside the source, so it appears from the edge
+        const float ml = static_cast<float>(o->s.margins[0]), mt = static_cast<float>(o->s.margins[1]);
+        const float W = w + ml + static_cast<float>(o->s.margins[2]), H = h + mt + static_cast<float>(o->s.margins[3]);
+        float px = ml, py = mt;
+        uint32_t srcX = 0, srcY = 0, srcW = static_cast<uint32_t>(o->width), srcH = static_cast<uint32_t>(o->height);
+
+        if (slide)
         {
-        case Anim::SlideUp: dy = h * 0.6f * rest; break;
-        case Anim::SlideDown: dy = -h * 0.6f * rest; break;
-        case Anim::SlideLeft: dx = w * 0.12f * rest; break;
-        case Anim::SlideRight: dx = -w * 0.12f * rest; break;
-        case Anim::Scale: scale = static_cast<float>(0.85 + 0.15 * e); break;
-        case Anim::Pop: scale = static_cast<float>(0.6 + 0.4 * e); break;
-        default: break;
+            const float shown = static_cast<float>(std::clamp(o->entering ? EaseOutCubic(t) : 1 - EaseOutCubic(1 - t), 0.0, 1.0));
+            // where the card comes from (entering) or goes to (leaving): +1 below/right, -1 above/left
+            int sx = 0, sy = 0;
+            switch (anim)
+            {
+            case Anim::SlideUp: sy = o->entering ? 1 : -1; break;      // moves up
+            case Anim::SlideDown: sy = o->entering ? -1 : 1; break;    // moves down
+            case Anim::SlideLeft: sx = o->entering ? 1 : -1; break;    // moves left
+            default: sx = o->entering ? -1 : 1; break;                 // moves right
+            }
+            const float hidden = 1.f - shown;
+            if (sy > 0) py = mt + (H - mt) * hidden;
+            if (sy < 0) py = mt - (mt + h) * hidden;
+            if (sx > 0) px = ml + (W - ml) * hidden;
+            if (sx < 0) px = ml - (ml + w) * hidden;
+            px = std::round(px);
+            py = std::round(py);
+
+            // clip the card to the source
+            const float x0 = std::max(px, 0.f), y0 = std::max(py, 0.f);
+            const float x1 = std::min(px + w, W), y1 = std::min(py + h, H);
+
+            if (x1 - x0 < 1.f || y1 - y0 < 1.f)
+                return;
+            srcX = static_cast<uint32_t>(x0 - px);
+            srcY = static_cast<uint32_t>(y0 - py);
+            srcW = static_cast<uint32_t>(x1 - x0);
+            srcH = static_cast<uint32_t>(y1 - y0);
+            dx = x0 - ml;
+            dy = y0 - mt;
         }
+        else if (anim == Anim::Scale)
+            scale = static_cast<float>(0.85 + 0.15 * e);
+        else if (anim == Anim::Pop)
+            scale = static_cast<float>(0.6 + 0.4 * e);
         const float opacity = alpha * o->s.opacity;
 
         if (opacity <= 0.001f)
@@ -559,16 +638,22 @@ namespace
         gs_blend_state_push();
         gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
         gs_matrix_push();
-        gs_matrix_translate3f(w / 2 + dx, h / 2 + dy, 0);
+        gs_matrix_translate3f(ml + w / 2 + dx, mt + h / 2 + dy, 0);
         gs_matrix_scale3f(scale, scale, 1);
         gs_matrix_translate3f(-w / 2, -h / 2, 0);
+        const bool whole = srcX == 0 && srcY == 0 && srcW == static_cast<uint32_t>(o->width) && srcH == static_cast<uint32_t>(o->height);
 
         gs_effect_set_texture(gs_effect_get_param_by_name(effect, "image"), o->texture);
 
         if (g_effect)
             gs_effect_set_float(gs_effect_get_param_by_name(effect, "opacity"), opacity);
         while (gs_effect_loop(effect, "Draw"))
-            gs_draw_sprite(o->texture, 0, o->width, o->height);
+        {
+            if (whole)
+                gs_draw_sprite(o->texture, 0, o->width, o->height);
+            else
+                gs_draw_sprite_subregion(o->texture, 0, srcX, srcY, srcW, srcH);
+        }
 
         gs_matrix_pop();
         gs_blend_state_pop();
@@ -578,31 +663,33 @@ namespace
     {
         auto* o = static_cast<Overlay*>(data);
         const std::lock_guard<std::mutex> guard(o->mtx);
-        return static_cast<uint32_t>(std::max(1, o->settings.style.width));
+        return static_cast<uint32_t>(std::max(1, o->settings.style.width + o->settings.margins[0] + o->settings.margins[2]));
     }
 
     uint32_t GetHeight(void* data)
     {
         auto* o = static_cast<Overlay*>(data);
         const std::lock_guard<std::mutex> guard(o->mtx);
-        return static_cast<uint32_t>(std::max(1, CardHeight(o->settings.style)));
+        return static_cast<uint32_t>(std::max(1, CardHeight(o->settings.style) + o->settings.margins[1] + o->settings.margins[3]));
     }
 
     bool ShowModified(obs_properties_t* props, obs_property_t*, obs_data_t* settings)
     {
         const std::string show = obs_data_get_string(settings, "show");
-        obs_property_set_visible(obs_properties_get(props, "hold_seconds"), show == "track");
+        obs_property_set_visible(obs_properties_get(props, "hold_seconds"), show == "track" || show == "request");
+        obs_property_set_visible(obs_properties_get(props, "show_on_request"), show == "track");
         return true;
     }
 
-    void AddAnimations(obs_property_t* list)
+    // the slide names say which way the card moves
+    void AddAnimations(obs_property_t* list, bool in)
     {
         obs_property_list_add_string(list, "None", "none");
         obs_property_list_add_string(list, "Fade", "fade");
-        obs_property_list_add_string(list, "Slide up", "slide_up");
-        obs_property_list_add_string(list, "Slide down", "slide_down");
-        obs_property_list_add_string(list, "Slide from the right", "slide_left");
-        obs_property_list_add_string(list, "Slide from the left", "slide_right");
+        obs_property_list_add_string(list, in ? "Slide in from the bottom" : "Slide out at the top", "slide_up");
+        obs_property_list_add_string(list, in ? "Slide in from the top" : "Slide out at the bottom", "slide_down");
+        obs_property_list_add_string(list, in ? "Slide in from the right" : "Slide out to the left", "slide_left");
+        obs_property_list_add_string(list, in ? "Slide in from the left" : "Slide out to the right", "slide_right");
         obs_property_list_add_string(list, "Scale", "scale");
         obs_property_list_add_string(list, "Pop", "pop");
     }
@@ -641,30 +728,47 @@ namespace
         obs_property_t* show = obs_properties_add_list(props, "show", "Show", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
         obs_property_list_add_string(show, "While playing", "playing");
         obs_property_list_add_string(show, "When the track changes, for a few seconds", "track");
+        obs_property_list_add_string(show, "Only when a chat bot asks (!song), for a few seconds", "request");
         obs_property_list_add_string(show, "Always", "always");
         obs_property_set_modified_callback(show, ShowModified);
         obs_property_t* hold = obs_properties_add_int_slider(props, "hold_seconds", "Seconds shown", 2, 60, 1);
         obs_property_int_set_suffix(hold, " s");
+        obs_properties_add_bool(props, "show_on_request", "Also when a chat bot asks for the song (!song)");
 
         obs_properties_add_bool(props, "show_art", "Album art");
+        obs_property_t* side = obs_properties_add_list(props, "art_side", "Album art side", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+        obs_property_list_add_string(side, "Left", "left");
+        obs_property_list_add_string(side, "Right", "right");
         obs_properties_add_bool(props, "show_album", "Album name");
         obs_properties_add_bool(props, "show_progress", "Progress line (when the app sends the position)");
 
         obs_property_t* in = obs_properties_add_list(props, "anim_in", "Appear", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-        AddAnimations(in);
+        AddAnimations(in, true);
         obs_property_t* out = obs_properties_add_list(props, "anim_out", "Disappear", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-        AddAnimations(out);
+        AddAnimations(out, false);
+        obs_properties_add_bool(props, "slide_fade", "Fade while sliding");
         obs_property_t* ms = obs_properties_add_int_slider(props, "anim_ms", "Animation length", 100, 2000, 50);
         obs_property_int_set_suffix(ms, " ms");
 
         obs_property_t* width = obs_properties_add_int_slider(props, "width", "Width", 240, 1400, 10);
         obs_property_int_set_suffix(width, " px");
+        for (const auto& [key, label] : { std::pair{ "margin_top", "Space above" }, std::pair{ "margin_bottom", "Space below" },
+                 std::pair{ "margin_left", "Space on the left" }, std::pair{ "margin_right", "Space on the right" } })
+        {
+            obs_property_t* margin = obs_properties_add_int(props, key, label, 0, 2000, 1);
+            obs_property_int_set_suffix(margin, " px");
+            obs_property_set_long_description(margin, "Room between the card and the source's edge: the source grows by it, the card rests this far in, and slides still start beyond the edge");
+        }
         obs_properties_add_font(props, "font", "Font (its size sets the height)");
         obs_property_t* radius = obs_properties_add_int_slider(props, "radius", "Corner radius", 0, 60, 1);
         obs_property_int_set_suffix(radius, " px");
-        obs_property_t* opacity = obs_properties_add_int_slider(props, "opacity", "Opacity", 0, 100, 1);
+        obs_property_t* opacity = obs_properties_add_int_slider(props, "opacity", "Opacity (whole card)", 0, 100, 1);
         obs_property_int_set_suffix(opacity, "%");
-        obs_properties_add_color_alpha(props, "bg_color", "Background");
+        obs_property_t* bgOpacity = obs_properties_add_int_slider(props, "bg_opacity", "Background opacity", 0, 100, 1);
+        obs_property_int_set_suffix(bgOpacity, "%");
+        obs_property_t* contentOpacity = obs_properties_add_int_slider(props, "content_opacity", "Text and album art opacity", 0, 100, 1);
+        obs_property_int_set_suffix(contentOpacity, "%");
+        obs_properties_add_color(props, "bg_color", "Background");
         obs_properties_add_color_alpha(props, "text_color", "Text");
         obs_properties_add_color_alpha(props, "accent_color", "Progress line");
         return props;

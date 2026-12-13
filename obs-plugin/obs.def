@@ -23,8 +23,10 @@ EXPORTS
     obs_data_get_string
     obs_data_set_default_string
     obs_properties_add_int_slider
+    obs_properties_add_int
     obs_property_int_set_suffix
     obs_properties_add_color_alpha
+    obs_properties_add_color
     obs_properties_add_font
     obs_properties_get
     obs_property_set_modified_callback
@@ -51,6 +53,7 @@ EXPORTS
     gs_texture_destroy
     gs_texture_set_image
     gs_draw_sprite
+    gs_draw_sprite_subregion
     gs_blend_state_push
     gs_blend_state_pop
     gs_blend_function

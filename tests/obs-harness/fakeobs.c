@@ -132,7 +132,9 @@ static obs_property_t *prop(const char *name, const char *description) { add_tex
 obs_property_t *obs_properties_add_text(obs_properties_t *props, const char *name, const char *description, enum obs_text_type type) { (void)props; (void)type; return prop(name, description); }
 obs_property_t *obs_properties_add_bool(obs_properties_t *props, const char *name, const char *description) { (void)props; return prop(name, description); }
 obs_property_t *obs_properties_add_list(obs_properties_t *props, const char *name, const char *description, enum obs_combo_type type, enum obs_combo_format format) { (void)props; (void)type; (void)format; return prop(name, description); }
+obs_property_t *obs_properties_add_int(obs_properties_t *props, const char *name, const char *description, int min, int max, int step) { (void)props; (void)min; (void)max; (void)step; return prop(name, description); }
 obs_property_t *obs_properties_add_int_slider(obs_properties_t *props, const char *name, const char *description, int min, int max, int step) { (void)props; (void)min; (void)max; (void)step; return prop(name, description); }
+obs_property_t *obs_properties_add_color(obs_properties_t *props, const char *name, const char *description) { (void)props; return prop(name, description); }
 obs_property_t *obs_properties_add_color_alpha(obs_properties_t *props, const char *name, const char *description) { (void)props; return prop(name, description); }
 obs_property_t *obs_properties_add_font(obs_properties_t *props, const char *name, const char *description) { (void)props; return prop(name, description); }
 size_t obs_property_list_add_string(obs_property_t *p, const char *name, const char *val) { (void)p; add_text("item:", name); add_text("value:", val); return 0; }
@@ -162,6 +164,7 @@ gs_texture_t *gs_texture_create(uint32_t width, uint32_t height, enum gs_color_f
 }
 void gs_texture_destroy(gs_texture_t *tex) { free(tex); }
 void gs_texture_set_image(gs_texture_t *tex, const uint8_t *data, uint32_t linesize, bool invert) { (void)tex; (void)data; (void)linesize; (void)invert; state.texture_uploads++; }
+void gs_draw_sprite_subregion(gs_texture_t *tex, uint32_t flip, uint32_t x, uint32_t y, uint32_t cx, uint32_t cy) { (void)tex; (void)flip; (void)x; (void)y; (void)cx; (void)cy; state.sprites_drawn++; }
 void gs_draw_sprite(gs_texture_t *tex, uint32_t flip, uint32_t width, uint32_t height) { (void)tex; (void)flip; (void)width; (void)height; state.sprites_drawn++; }
 void gs_blend_state_push(void) {}
 void gs_blend_state_pop(void) {}

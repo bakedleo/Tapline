@@ -29,6 +29,9 @@ namespace tapline::overlay
         uint32_t text = 0xFFFFFFFF;
         uint32_t accent = 0xFF00A86B;
         bool showArt = true;
+        bool artRight = false;
+        float backgroundOpacity = 1.f;   // the card's background (and its edge)
+        float contentOpacity = 1.f;      // text, cover and progress line        // the cover on the right (the text on the left)
         bool showAlbum = false;
         bool showProgress = true;
     };
