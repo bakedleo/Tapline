@@ -294,19 +294,31 @@ namespace tapline::airplay
             // "OBS fader sets the AirPlay volume": the user moved the fader of an OBS source of this receiver
             float fader = 0.f;
 
+            const auto now = std::chrono::steady_clock::now();
+
             if (m_ring->TakeFader(m_faderSeq, fader) && m_faderToSender && server && Receiving(5s))
             {
                 const double db = fader <= 0.f ? -144.0 : 20.0 * std::log10(static_cast<double>(fader));
                 const double senderDb = db < -30.0 ? -144.0 : std::min(db, 0.0);
-                const bool sent = server->SendAirPlay2Volume(senderDb);
+                // while the fader is dragged, steps start from what we sent last (not from a volume the sender
+                // may echo late), so the phone's slider only moves the fader's way
+                const bool dragging = now < m_faderHoldUntil;
+                const bool sent = server->SendAirPlay2Volume(senderDb, dragging ? m_faderDb : std::numeric_limits<double>::quiet_NaN());
 
                 // the sender moves its slider but doesn't send the volume back (as with a HomePod, the receiver
                 // applies it itself): set it here too, so the speakers (and the OBS follow) get it
                 if (sent)
                 {
-                    SetVolume(senderDb);
+                    m_faderDb = senderDb;
+                    m_faderMilliDb = SetVolume(senderDb);
+                    m_faderHoldUntil = now + 1500ms;
                 }
                 spdlog::info("receiver {}: OBS fader {:.1f} dB -> sender volume {:.1f} dB ({})", m_id, db, senderDb, sent ? "sent" : "not sent: AirPlay 2 senders only");
+            }
+            // for a moment after a fader move, the fader's volume wins over late volume messages from the sender
+            else if (now < m_faderHoldUntil && SenderVolume() != m_faderMilliDb)
+            {
+                VariantValue::Key("Volume").Set(m_engineConfig, m_faderMilliDb);
             }
             return identityChanged;
         }
@@ -685,7 +697,10 @@ namespace tapline::airplay
         std::atomic_bool m_speakersOff{ false };
         std::atomic_bool m_speakersFollowVolume{ true };
         std::atomic_bool m_faderToSender{ false };
-        uint32_t m_faderSeq = 0;   // worker thread (Tick)
+        uint32_t m_faderSeq = 0;   // worker thread (Tick), as the next three
+        double m_faderDb = 0.0;
+        int64_t m_faderMilliDb = 0;
+        std::chrono::steady_clock::time_point m_faderHoldUntil{};
         std::atomic<float> m_speakerPeak{ 0.f };
         std::atomic<int64_t> m_lastAudio{ 0 };
 

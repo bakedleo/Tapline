@@ -49,6 +49,7 @@ struct tapline_source {
 	volatile LONG state;
 	volatile LONG follow_volume; /* the source's fader follows the sender's volume */
 	float applied_gain;          /* the fader value last set by following, -1: none yet */
+	int64_t user_move_ns;        /* when the user last moved the fader: following waits a moment after it */
 	float seen_fader;            /* the fader as last seen, -1: not yet (user moves go to the service: fader_seq) */
 	float buffer[TAPLINE_BLOCK_FRAMES * TAPLINE_MAX_CHANNELS];
 };
@@ -282,7 +283,8 @@ static DWORD WINAPI reader_thread(LPVOID param)
 			continue;
 		}
 		/* "Follow AirPlay volume": move this source's fader with the sender's volume while a sender is connected */
-		if (ctx->follow_volume && (h->flags & TAPLINE_FLAG_SENDER_GAIN) && (h->flags & TAPLINE_FLAG_SESSION)) {
+		if (ctx->follow_volume && (h->flags & TAPLINE_FLAG_SENDER_GAIN) && (h->flags & TAPLINE_FLAG_SESSION) &&
+		    now - ctx->user_move_ns > 1500000000LL) { /* not while the user drags the fader (late echoes) */
 			float gain = h->sender_gain;
 			if (gain < 0.f)
 				gain = 0.f;
@@ -302,6 +304,8 @@ static DWORD WINAPI reader_thread(LPVOID param)
 			} else if (fabsf(fader - ctx->seen_fader) > 0.0005f) {
 				ctx->seen_fader = fader;
 				const bool following = ctx->applied_gain >= 0.f && fabsf(fader - ctx->applied_gain) <= 0.0005f;
+				if (!following)
+					ctx->user_move_ns = now;
 				if (!following && ctx->writable) {
 					h->fader_gain = fader;
 					MemoryBarrier();

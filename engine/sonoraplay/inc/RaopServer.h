@@ -1,5 +1,6 @@
 #pragma once
 
+#include <limits>
 #include <thread>
 #include <memory>
 #include <mutex>
@@ -77,7 +78,8 @@ public:
 	// remote control of an AirPlay 2 sender ("playpause", "nextitem", "volumeup", ...)
 	bool SendAirPlay2Command(const std::string& cmd) noexcept;
 	// Tapline: the sender's volume slider (AirPlay 2 only), in AirPlay dB (-30..0, -144 = mute)
-	bool SendAirPlay2Volume(double db) noexcept;
+	// fromDb: what the sender's slider shows now (big jumps go in steps from there); NaN: our own volume
+	bool SendAirPlay2Volume(double db, double fromDb = std::numeric_limits<double>::quiet_NaN()) noexcept;
 
 	SharedPtr<IValueCollection> GetClient(const std::string& remoteAddr);
 

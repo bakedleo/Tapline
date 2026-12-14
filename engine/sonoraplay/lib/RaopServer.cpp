@@ -526,7 +526,7 @@ bool RaopServer::SendAirPlay2Command(const string& cmd) noexcept
 
 // Tapline: the sender's volume from here (OBS fader). Big jumps go in steps of 0.09: Apple Music on macOS
 // mishandles a large single change (shairport-sync's finding)
-bool RaopServer::SendAirPlay2Volume(double db) noexcept
+bool RaopServer::SendAirPlay2Volume(double db, double fromDb) noexcept
 {
 	try
 	{
@@ -536,7 +536,7 @@ bool RaopServer::SendAirPlay2Volume(double db) noexcept
 		}
 		const auto unit = [](double v) { return v < -30.0 ? 0.0 : std::clamp(v / 30.0 + 1.0, 0.0, 1.0); };
 		const int64_t now = VariantValue::Key("Volume").TryGet<int64_t>(m_config).value_or(0);
-		double present = unit(static_cast<double>(now) / 1000.0);
+		double present = unit(std::isnan(fromDb) ? static_cast<double>(now) / 1000.0 : fromDb);
 		const double target = unit(db);
 		bool ok = true;
 
