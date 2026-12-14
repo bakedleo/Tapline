@@ -47,6 +47,7 @@ public sealed partial class RoutingPage : UserControl, IPage
             var o = settings?["obs"];
             ObsEnabled.IsOn = o?["enabled"]?.GetValue<bool>() ?? true;
             ObsMute.IsOn = o?["followMute"]?.GetValue<bool>() ?? true;
+            ObsFaderToSender.IsOn = o?["faderToSender"]?.GetValue<bool>() ?? false;
             ObsLimiter.IsOn = o?["limiter"]?.GetValue<bool>() ?? true;
             ObsGain.Value = o?["gainDb"]?.GetValue<double>() ?? -6;
             ObsGainText.Text = Meter.FormatDb(ObsGain.Value);
@@ -74,6 +75,7 @@ public sealed partial class RoutingPage : UserControl, IPage
         {
             ["enabled"] = ObsEnabled.IsOn,
             ["followMute"] = ObsMute.IsOn,
+            ["faderToSender"] = ObsFaderToSender.IsOn,
             ["limiter"] = ObsLimiter.IsOn,
         } }));
     }

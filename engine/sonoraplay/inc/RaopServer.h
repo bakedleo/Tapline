@@ -76,6 +76,8 @@ public:
 
 	// remote control of an AirPlay 2 sender ("playpause", "nextitem", "volumeup", ...)
 	bool SendAirPlay2Command(const std::string& cmd) noexcept;
+	// Tapline: the sender's volume slider (AirPlay 2 only), in AirPlay dB (-30..0, -144 = mute)
+	bool SendAirPlay2Volume(double db) noexcept;
 
 	SharedPtr<IValueCollection> GetClient(const std::string& remoteAddr);
 

@@ -258,6 +258,23 @@ namespace tapline::core
         }
     }
 
+    bool AudioRingWriter::TakeFader(uint32_t& lastSeq, float& gain) const noexcept
+    {
+        if (!m_header)
+        {
+            return false;
+        }
+        const uint32_t seq = m_header->fader_seq;
+
+        if (seq == lastSeq)
+        {
+            return false;
+        }
+        lastSeq = seq;
+        gain = m_header->fader_gain;
+        return true;
+    }
+
     void NowPlayingWriter::RequestShow() noexcept
     {
         const std::lock_guard<std::mutex> guard(m_mtx);

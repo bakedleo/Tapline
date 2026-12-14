@@ -73,8 +73,9 @@ typedef struct tapline_ring_header {
 	char sender[64];           /* UTF-8, the sender's name, may be empty */
 	volatile float sender_gain; /* the sender's volume as a linear gain, 0 when muted (TAPLINE_FLAG_SENDER_GAIN);
 	                               the blocks never have it applied: a source may follow it with its fader */
-	uint32_t reserved0;
-	char reserved[176];
+	volatile uint32_t fader_seq; /* +1 by an OBS source when the user moves its fader (not when it follows the sender) */
+	volatile float fader_gain;   /* that fader (linear, 0..1); the service may pass it to the sender ("faderToSender") */
+	char reserved[172];
 } tapline_ring_header;
 #pragma pack(pop)
 

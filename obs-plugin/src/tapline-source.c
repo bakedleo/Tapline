@@ -49,6 +49,7 @@ struct tapline_source {
 	volatile LONG state;
 	volatile LONG follow_volume; /* the source's fader follows the sender's volume */
 	float applied_gain;          /* the fader value last set by following, -1: none yet */
+	float seen_fader;            /* the fader as last seen, -1: not yet (user moves go to the service: fader_seq) */
 	float buffer[TAPLINE_BLOCK_FRAMES * TAPLINE_MAX_CHANNELS];
 };
 
@@ -292,6 +293,22 @@ static DWORD WINAPI reader_thread(LPVOID param)
 				obs_source_set_volume(ctx->source, gain);
 			}
 		}
+		/* the user moved the fader (not this source following the sender): tell the service, which can pass it
+		   on to the sender ("OBS fader sets the AirPlay volume" in the app) */
+		{
+			const float fader = obs_source_get_volume(ctx->source);
+			if (ctx->seen_fader < 0.f) {
+				ctx->seen_fader = fader;
+			} else if (fabsf(fader - ctx->seen_fader) > 0.0005f) {
+				ctx->seen_fader = fader;
+				const bool following = ctx->applied_gain >= 0.f && fabsf(fader - ctx->applied_gain) <= 0.0005f;
+				if (!following && ctx->writable) {
+					h->fader_gain = fader;
+					MemoryBarrier();
+					InterlockedIncrement((volatile LONG *)&h->fader_seq);
+				}
+			}
+		}
 		int guard = 0;
 		while (!ctx->stop && guard++ < 64 && read_one(ctx, (int64_t)os_gettime_ns()))
 			;
@@ -343,6 +360,7 @@ static void *tapline_create(obs_data_t *settings, obs_source_t *source)
 	ctx->source = source;
 	ctx->state = STATE_CONNECTING;
 	ctx->applied_gain = -1.f;
+	ctx->seen_fader = -1.f;
 	InitializeCriticalSection(&ctx->lock);
 	tapline_update(ctx, settings);
 	ctx->thread = CreateThread(NULL, 0, reader_thread, ctx, 0, NULL);

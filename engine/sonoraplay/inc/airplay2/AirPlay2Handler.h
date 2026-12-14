@@ -173,6 +173,8 @@ namespace AirPlay2
         // sends a DACP style remote control command ("playpause", "nextitem", ...) to the
         // sender of the active AirPlay 2 session; returns false if that's not possible
         bool SendRemoteCommand(const std::string& dacpCommand);
+        // Tapline: tells the sender to set its volume slider (0..1 = -30..0 dB), as a HomePod does
+        bool SendVolume(double unitVolume);
 
         // true if an AirPlay 2 sender can be remote controlled
         bool HasRemoteControl() const;

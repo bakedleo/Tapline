@@ -83,6 +83,7 @@ namespace tapline::airplay
                     { "limiter", true },
                     { "timing", "speakers" },
                     { "paused", false },
+                    { "faderToSender", false },
                 } },
             };
         }
@@ -289,6 +290,17 @@ namespace tapline::airplay
             auto server = Server();
             const bool progress = server && server->GetProgress(duration, position, client) && duration > 0;
             m_nowPlaying->SetProgress(Receiving(1500ms), progress ? int64_t{ position } * 1000 : -1, progress ? int64_t{ duration } * 1000 : 0);
+
+            // "OBS fader sets the AirPlay volume": the user moved the fader of an OBS source of this receiver
+            float fader = 0.f;
+
+            if (m_ring->TakeFader(m_faderSeq, fader) && m_faderToSender && server && Receiving(5s))
+            {
+                const double db = fader <= 0.f ? -144.0 : 20.0 * std::log10(static_cast<double>(fader));
+                const double senderDb = db < -30.0 ? -144.0 : std::min(db, 0.0);
+                const bool sent = server->SendAirPlay2Volume(senderDb);
+                spdlog::info("receiver {}: OBS fader {:.1f} dB -> sender volume {:.1f} dB ({})", m_id, db, senderDb, sent ? "sent" : "not sent: AirPlay 2 senders only");
+            }
             return identityChanged;
         }
 
@@ -574,6 +586,7 @@ namespace tapline::airplay
             // following the sender's volume is the OBS source's own option (it moves the source's fader)
             options.followVolume = false;
             options.followMute = o.value("followMute", true);
+            m_faderToSender = o.value("faderToSender", false);
             options.limiter = o.value("limiter", true);
             options.lowLatency = o.value("timing", "speakers") == "low-latency";
             options.gainDb = std::clamp(o.value("gainDb", -6.0f), -30.f, 6.f);
@@ -664,6 +677,8 @@ namespace tapline::airplay
 
         std::atomic_bool m_speakersOff{ false };
         std::atomic_bool m_speakersFollowVolume{ true };
+        std::atomic_bool m_faderToSender{ false };
+        uint32_t m_faderSeq = 0;   // worker thread (Tick)
         std::atomic<float> m_speakerPeak{ 0.f };
         std::atomic<int64_t> m_lastAudio{ 0 };
 

@@ -44,6 +44,11 @@
                         </StackPanel>
                     </c:SettingRow.Action>
                 </c:SettingRow>
+                <c:SettingRow Header="OBS fader sets the AirPlay volume" Description="Moving the Tapline AirPlay source's fader in OBS moves the volume slider on the phone (AirPlay 2 senders)" Separator="True">
+                    <c:SettingRow.Action>
+                        <ToggleSwitch x:Name="ObsFaderToSender" OnContent="" OffContent="" MinWidth="0" Toggled="Obs_Toggled" />
+                    </c:SettingRow.Action>
+                </c:SettingRow>
                 <c:SettingRow Header="Follow sender mute and pause" Description="Silence the OBS feed when the sender mutes" Separator="True">
                     <c:SettingRow.Action>
                         <ToggleSwitch x:Name="ObsMute" OnContent="" OffContent="" MinWidth="0" Toggled="Obs_Toggled" />

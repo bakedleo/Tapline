@@ -467,6 +467,33 @@ namespace AirPlay2
         return status >= 200 && status < 300;
     }
 
+    // Tapline: a volume notification on the event channel (as shairport-sync does): the sender moves its slider
+    // and then sets our volume the usual way
+    bool Service::SendVolume(double unitVolume)
+    {
+        shared_ptr<EventChannel> channel;
+        {
+            const lock_guard<mutex> guard(m_remote->mtx);
+            channel = m_remote->channel.lock();
+        }
+        if (!channel)
+        {
+            return false;
+        }
+        unitVolume = std::clamp(unitVolume, 0.0, 1.0);
+        auto params = Plist::Dict();
+        params.Set("volume", Plist::Real(unitVolume));
+        auto plist = Plist::Dict();
+        plist.Set("type", Plist::String("sendMediaRemoteCommand"));
+        plist.Set("value", Plist::String("dvlc"));
+        plist.Set("volume", Plist::Real(unitVolume));
+        plist.Set("params", params);
+
+        const int status = channel->PostCommand(plist);
+        spdlog::debug("AirPlay2: sent volume {:.3f} to {}: status {}", unitVolume, channel->RemoteAddr(), status);
+        return status >= 200 && status < 300;
+    }
+
     bool Service::IsSupported() noexcept
     {
         return Ap2Decoder::IsAvailable();

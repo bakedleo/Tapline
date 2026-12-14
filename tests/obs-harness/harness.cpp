@@ -319,6 +319,20 @@ int main()
     std::this_thread::sleep_for(200ms);
     CHECK(std::fabs(fake->volume - 0.5f) < 0.001f, "the fader follows a volume change");
 
+    // following moved the fader: not reported as a user move; a user move is (for "OBS fader sets the AirPlay volume")
+    uint32_t faderSeq = 0;
+    float faderGain = 0.f;
+    two->TakeFader(faderSeq, faderGain);
+    const uint32_t seqBefore = faderSeq;
+    std::this_thread::sleep_for(200ms);
+    CHECK(!two->TakeFader(faderSeq, faderGain), "following the sender is not a fader move");
+    fake->volume = 0.3f;   // the user drags the fader
+    std::this_thread::sleep_for(300ms);
+    CHECK(two->TakeFader(faderSeq, faderGain) && std::fabs(faderGain - 0.3f) < 0.001f && faderSeq != seqBefore, "a user fader move reaches the service");
+    two->SetSenderGain(0.3f);   // the sender follows; the fader stays
+    std::this_thread::sleep_for(300ms);
+    CHECK(!two->TakeFader(faderSeq, faderGain), "the sender's echo is not a new fader move");
+
     info->get_properties(source);
     std::string texts = fake->texts;
     std::printf("--- properties\n%s---\n", texts.c_str());

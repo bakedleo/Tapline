@@ -15,6 +15,7 @@ EXPORTS
     bfree
     obs_source_update_properties
     obs_source_set_volume
+    obs_source_get_volume
     obs_properties_add_bool
     obs_data_get_bool
     obs_data_set_default_bool

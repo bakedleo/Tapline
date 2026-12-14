@@ -121,6 +121,7 @@ void obs_source_output_audio(obs_source_t *source, const struct obs_source_audio
 const char *obs_get_version_string(void) { return "33.0.3-fake"; }
 void obs_source_update_properties(obs_source_t *source) { (void)source; InterlockedIncrement(&state.property_refreshes); }
 void obs_source_set_volume(obs_source_t *source, float volume) { (void)source; state.volume = volume; }
+float obs_source_get_volume(const obs_source_t *source) { (void)source; return state.volume < 0.f ? 1.f : state.volume; }
 char *obs_find_module_file(obs_module_t *module, const char *file) { (void)module; (void)file; return NULL; }
 void *bmalloc(size_t size) { return malloc(size ? size : 1); }
 void bfree(void *ptr) { free(ptr); }

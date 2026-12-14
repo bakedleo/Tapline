@@ -20,6 +20,7 @@
 #include <future>
 #include <functional>
 #include <condition_variable>
+#include <algorithm>
 #include <thread>
 #include <list>
 #include "dnssd.h"
@@ -519,6 +520,41 @@ bool RaopServer::SendAirPlay2Command(const string& cmd) noexcept
 	catch (const exception& e)
 	{
 		spdlog::error("AirPlay2: failed to send \"{}\": {}", cmd, e.what());
+	}
+	return false;
+}
+
+// Tapline: the sender's volume from here (OBS fader). Big jumps go in steps of 0.09: Apple Music on macOS
+// mishandles a large single change (shairport-sync's finding)
+bool RaopServer::SendAirPlay2Volume(double db) noexcept
+{
+	try
+	{
+		if (!m_airPlay2)
+		{
+			return false;
+		}
+		const auto unit = [](double v) { return v < -30.0 ? 0.0 : std::clamp(v / 30.0 + 1.0, 0.0, 1.0); };
+		const int64_t now = VariantValue::Key("Volume").TryGet<int64_t>(m_config).value_or(0);
+		double present = unit(static_cast<double>(now) / 1000.0);
+		const double target = unit(db);
+		bool ok = true;
+
+		do
+		{
+			present = std::abs(target - present) < 0.1 ? target : present + (target > present ? 0.09 : -0.09);
+			ok = m_airPlay2->SendVolume(present) && ok;
+
+			if (present != target)
+			{
+				this_thread::sleep_for(10ms);
+			}
+		} while (present != target && ok);
+		return ok;
+	}
+	catch (const exception& e)
+	{
+		spdlog::error("AirPlay2: failed to send the volume: {}", e.what());
 	}
 	return false;
 }
