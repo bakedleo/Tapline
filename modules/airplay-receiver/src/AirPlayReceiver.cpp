@@ -299,6 +299,13 @@ namespace tapline::airplay
                 const double db = fader <= 0.f ? -144.0 : 20.0 * std::log10(static_cast<double>(fader));
                 const double senderDb = db < -30.0 ? -144.0 : std::min(db, 0.0);
                 const bool sent = server->SendAirPlay2Volume(senderDb);
+
+                // the sender moves its slider but doesn't send the volume back (as with a HomePod, the receiver
+                // applies it itself): set it here too, so the speakers (and the OBS follow) get it
+                if (sent)
+                {
+                    SetVolume(senderDb);
+                }
                 spdlog::info("receiver {}: OBS fader {:.1f} dB -> sender volume {:.1f} dB ({})", m_id, db, senderDb, sent ? "sent" : "not sent: AirPlay 2 senders only");
             }
             return identityChanged;
