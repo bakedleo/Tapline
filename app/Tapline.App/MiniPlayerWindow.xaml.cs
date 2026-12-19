@@ -108,6 +108,7 @@ public sealed partial class MiniPlayerWindow : Window
         // without a colour of its own, the theme's background colour)
         var opacity = Math.Clamp(AppSettings.MiniBackgroundOpacity, 0, 100);
         var bg = ParseColor(AppSettings.MiniBackground) ?? (opacity < 100 ? (dark ? Color.FromArgb(255, 32, 32, 32) : Color.FromArgb(255, 243, 243, 243)) : null);
+        _clear = bg.HasValue;
         if (bg is { } c)
         {
             if (SystemBackdrop is not ClearBackdrop)
@@ -126,10 +127,24 @@ public sealed partial class MiniPlayerWindow : Window
                 {
                     _noErase = (h, msg, w, l, id, data) =>
                     {
-                        if (msg != 0x0014 /* WM_ERASEBKGND */) return DefSubclassProc(h, msg, w, l);
-                        GetClientRect(h, out var rc);
-                        FillRect(w, ref rc, GetStockObject(4 /* BLACK_BRUSH */));
-                        return 1;
+                        if (msg == 0x0014 /* WM_ERASEBKGND */)
+                        {
+                            GetClientRect(h, out var rc);
+                            FillRect(w, ref rc, GetStockObject(4 /* BLACK_BRUSH */));
+                            return 1;
+                        }
+                        if (_clear && msg == 0x0083 /* WM_NCCALCSIZE */ && w != IntPtr.Zero)
+                        {
+                            return IntPtr.Zero;   // no frame: the whole window is client area
+                        }
+                        if (_clear && msg == 0x007C /* WM_STYLECHANGING */ && (int)w == -16 /* GWL_STYLE */)
+                        {
+                            // WinUI puts the caption style back now and then: keep it off
+                            var change = Marshal.PtrToStructure<StyleStruct>(l);
+                            change.New &= ~0x00C40000u;   // WS_CAPTION | WS_THICKFRAME
+                            Marshal.StructureToPtr(change, l, false);
+                        }
+                        return DefSubclassProc(h, msg, w, l);
                     };
                     SetWindowSubclass(hwnd, _noErase, 1, IntPtr.Zero);
                 }
@@ -156,6 +171,10 @@ public sealed partial class MiniPlayerWindow : Window
             SetWindowLongPtr(hwndLook, -16, wanted);
             SetWindowPos(hwndLook, IntPtr.Zero, 0, 0, 0, 0, 0x0027 /* NOSIZE|NOMOVE|NOZORDER|FRAMECHANGED */ | 0x0010 /* NOACTIVATE */);
         }
+        // and no drop shadow (Windows still draws one around a frameless window; with the frame styles gone,
+        // switching off its non-client rendering draws nothing instead)
+        var ncPolicy = bg.HasValue ? 1u /* DWMNCRP_DISABLED */ : 0u /* DWMNCRP_USEWINDOWSTYLE */;
+        DwmSetWindowAttribute(hwndLook, 2 /* DWMWA_NCRENDERING_POLICY */, ref ncPolicy, 4);
         // rounded corners: the background's own (see-through player), or the window's (blurred: none, small or normal)
         var radius = Math.Clamp(AppSettings.MiniCorners, 0, 30);
         Shell.CornerRadius = new CornerRadius(bg.HasValue ? radius : 0);
@@ -286,6 +305,8 @@ public sealed partial class MiniPlayerWindow : Window
     [DllImport("gdi32.dll")] static extern IntPtr GetStockObject(int index);
 
     long _frameStyles;
+    bool _clear;
+    [StructLayout(LayoutKind.Sequential)] struct StyleStruct { public uint Old; public uint New; }
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
 
     const int GWL_EXSTYLE = -20;
