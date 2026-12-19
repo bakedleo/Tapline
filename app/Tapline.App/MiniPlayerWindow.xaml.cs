@@ -109,6 +109,7 @@ public sealed partial class MiniPlayerWindow : Window
         var opacity = Math.Clamp(AppSettings.MiniBackgroundOpacity, 0, 100);
         var bg = ParseColor(AppSettings.MiniBackground) ?? (opacity < 100 ? (dark ? Color.FromArgb(255, 32, 32, 32) : Color.FromArgb(255, 243, 243, 243)) : null);
         _clear = bg.HasValue;
+        EnsureSubclass();
         if (bg is { } c)
         {
             if (SystemBackdrop is not ClearBackdrop)
@@ -121,19 +122,35 @@ public sealed partial class MiniPlayerWindow : Window
                 DwmEnableBlurBehindWindow(hwnd, ref blur);
                 var margins = new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
                 DwmExtendFrameIntoClientArea(hwnd, ref margins);
-                // the window class paints its background white: paint it black instead, which the extended frame
-                // shows as clear (the XAML content draws everything on top)
-                if (_noErase == null)
-                {
+                InvalidateRect(hwnd, IntPtr.Zero, true);
+            }
+            Shell.Background = new SolidColorBrush(Color.FromArgb((byte)Math.Round(opacity * 2.55), c.R, c.G, c.B));
+        }
+        else
+        {
+            if (SystemBackdrop is not DesktopAcrylicBackdrop) SystemBackdrop = new DesktopAcrylicBackdrop();
+            Shell.Background = null;
+        }
+        LookFrame(bg.HasValue);
+    }
+
+    // the window is all client area at every look (no frame eating into it), so the player keeps its size and
+    // spacing; the blurred look keeps the frame styles for Windows' shadow and rounded corners
+    void EnsureSubclass()
+    {
+        if (_noErase != null) return;
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
                     _noErase = (h, msg, w, l, id, data) =>
                     {
-                        if (msg == 0x0014 /* WM_ERASEBKGND */)
+                        // the window class paints its background white: paint it black instead, which the extended
+                        // frame shows as clear (the XAML content draws everything on top)
+                        if (_clear && msg == 0x0014 /* WM_ERASEBKGND */)
                         {
                             GetClientRect(h, out var rc);
                             FillRect(w, ref rc, GetStockObject(4 /* BLACK_BRUSH */));
                             return 1;
                         }
-                        if (_clear && msg == 0x0083 /* WM_NCCALCSIZE */ && w != IntPtr.Zero)
+                        if (msg == 0x0083 /* WM_NCCALCSIZE */ && w != IntPtr.Zero)
                         {
                             return IntPtr.Zero;   // no frame: the whole window is client area
                         }
@@ -147,16 +164,12 @@ public sealed partial class MiniPlayerWindow : Window
                         return DefSubclassProc(h, msg, w, l);
                     };
                     SetWindowSubclass(hwnd, _noErase, 1, IntPtr.Zero);
-                }
-                InvalidateRect(hwnd, IntPtr.Zero, true);
-            }
-            Shell.Background = new SolidColorBrush(Color.FromArgb((byte)Math.Round(opacity * 2.55), c.R, c.G, c.B));
-        }
-        else
-        {
-            if (SystemBackdrop is not DesktopAcrylicBackdrop) SystemBackdrop = new DesktopAcrylicBackdrop();
-            Shell.Background = null;
-        }
+        SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, 0x0037 /* NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED */);
+    }
+
+    void LookFrame(bool clear)
+    {
+        var bg = clear ? (Color?)Colors.Black : null;
         // a see-through player: no border line, shadow or rounded frame from Windows
         var hwndLook = WinRT.Interop.WindowNative.GetWindowHandle(this);
         var borderColor = bg.HasValue ? 0xFFFFFFFEu /* DWMWA_COLOR_NONE */ : 0xFFFFFFFFu /* default */;

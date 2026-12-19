@@ -2,7 +2,7 @@
 #   installer/build-installer.ps1 [-SkipNative]
 # Needs: tools/build.ps1 prerequisites, and the WiX 5 tool: dotnet tool install --global wix --version 5.0.2
 #        plus: wix extension add -g WixToolset.Firewall.wixext/5.0.2 WixToolset.Util.wixext/5.0.2 WixToolset.UI.wixext/5.0.2
-param([switch]$SkipNative, [string]$Version = "0.1.22")
+param([switch]$SkipNative, [string]$Version = "0.1.23")
 $ErrorActionPreference = "Stop"
 $repo = Resolve-Path (Join-Path $PSScriptRoot "..")
 $dist = Join-Path $repo "dist"

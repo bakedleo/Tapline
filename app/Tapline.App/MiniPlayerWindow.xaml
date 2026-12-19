@@ -10,7 +10,7 @@
     <!-- Shell: the background; OutlineLayer: the outlines (composition sprites), drawn under the controls in Root -->
     <Grid x:Name="Shell">
     <Grid x:Name="OutlineLayer" />
-    <Grid x:Name="Root" Padding="12,10,16,8" RowSpacing="2">
+    <Grid x:Name="Root" Padding="12,10,12,10" RowSpacing="2">
         <!-- the look settings (Settings > Player) recolour these brushes; the controls' templates use them -->
         <Grid.Resources>
             <SolidColorBrush x:Key="MiniText" Color="White" />
