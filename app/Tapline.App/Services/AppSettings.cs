@@ -23,9 +23,10 @@ public static class AppSettings
     // mini player look: theme "system" | "light" | "dark"; colours "#RRGGBB" or "" (default); opacities 0-100
     public static string MiniTheme { get => Str("miniTheme", "system"); set => Set("miniTheme", value); }
     public static string MiniBackground { get => Str("miniBackground", ""); set => Set("miniBackground", value); }
-    public static int MiniBackgroundOpacity { get => Int("miniBackgroundOpacity", 85); set => Set("miniBackgroundOpacity", value); }
+    public static int MiniBackgroundOpacity { get => Int("miniBackgroundOpacity", 100); set => Set("miniBackgroundOpacity", value); }
     public static string MiniText { get => Str("miniText", ""); set => Set("miniText", value); }
     public static string MiniAccent { get => Str("miniAccent", ""); set => Set("miniAccent", value); }
+    public static int MiniCorners { get => Int("miniCorners", 8); set => Set("miniCorners", value); }
     public static int MiniOpacity { get => Int("miniOpacity", 100); set => Set("miniOpacity", value); }
 
     // outlines (like subtitles): kind "text" | "icons" | "lines" | "art"; width in px (0 = none), colour "#RRGGBB" ("" = black)
@@ -37,7 +38,7 @@ public static class AppSettings
 
     public static void ResetMiniLook()
     {
-        foreach (var key in new[] { "miniTheme", "miniBackground", "miniBackgroundOpacity", "miniText", "miniAccent", "miniOpacity" }) _root.Remove(key);
+        foreach (var key in new[] { "miniTheme", "miniBackground", "miniBackgroundOpacity", "miniText", "miniAccent", "miniOpacity", "miniCorners" }) _root.Remove(key);
         foreach (var kind in OutlineKinds) { _root.Remove("outline_" + kind + "_width"); _root.Remove("outline_" + kind + "_color"); }
         Set("miniTheme", "system");
     }

@@ -86,6 +86,12 @@ public sealed partial class MiniPlayerWindow : Window
     /// <summary>Theme, colours and opacity from Settings > Player.</summary>
     void ApplyLook()
     {
+        try { ApplyLookCore(); }
+        catch (Exception e) { App.LogError("mini player look", e); }
+    }
+
+    void ApplyLookCore()
+    {
         Shell.RequestedTheme = AppSettings.MiniTheme switch { "light" => ElementTheme.Light, "dark" => ElementTheme.Dark, _ => ElementTheme.Default };
         var dark = Root.ActualTheme == ElementTheme.Dark;
         var text = ParseColor(AppSettings.MiniText) ?? (dark ? Colors.White : Color.FromArgb(255, 26, 26, 26));
@@ -98,8 +104,10 @@ public sealed partial class MiniPlayerWindow : Window
             brush.Color = k == "MiniAccent" || k.StartsWith("SliderTrackValueFill") || k.StartsWith("SliderThumb") || k.StartsWith("ToggleButtonForegroundChecked")
                 ? accent : text;
         }
-        // blurred Windows background, or a colour over a clear window (opacity 0 = see-through)
-        var bg = ParseColor(AppSettings.MiniBackground);
+        // blurred Windows background (no colour, 100%), or a colour over a clear window (opacity 0 = see-through;
+        // without a colour of its own, the theme's background colour)
+        var opacity = Math.Clamp(AppSettings.MiniBackgroundOpacity, 0, 100);
+        var bg = ParseColor(AppSettings.MiniBackground) ?? (opacity < 100 ? (dark ? Color.FromArgb(255, 32, 32, 32) : Color.FromArgb(255, 243, 243, 243)) : null);
         if (bg is { } c)
         {
             if (SystemBackdrop is not ClearBackdrop)
@@ -127,16 +135,32 @@ public sealed partial class MiniPlayerWindow : Window
                 }
                 InvalidateRect(hwnd, IntPtr.Zero, true);
             }
-            Shell.Background = new SolidColorBrush(Color.FromArgb((byte)Math.Round(Math.Clamp(AppSettings.MiniBackgroundOpacity, 0, 100) * 2.55), c.R, c.G, c.B));
+            Shell.Background = new SolidColorBrush(Color.FromArgb((byte)Math.Round(opacity * 2.55), c.R, c.G, c.B));
         }
         else
         {
             if (SystemBackdrop is not DesktopAcrylicBackdrop) SystemBackdrop = new DesktopAcrylicBackdrop();
             Shell.Background = null;
         }
-        // no window border line around a see-through player
+        // a see-through player: no border line, shadow or rounded frame from Windows
+        var hwndLook = WinRT.Interop.WindowNative.GetWindowHandle(this);
         var borderColor = bg.HasValue ? 0xFFFFFFFEu /* DWMWA_COLOR_NONE */ : 0xFFFFFFFFu /* default */;
-        DwmSetWindowAttribute(WinRT.Interop.WindowNative.GetWindowHandle(this), 34 /* DWMWA_BORDER_COLOR */, ref borderColor, 4);
+        DwmSetWindowAttribute(hwndLook, 34 /* DWMWA_BORDER_COLOR */, ref borderColor, 4);
+        // no frame styles at all (a frameless window has no shadow); the drag area still moves it
+        const long frameStyles = 0x00C00000 /* WS_CAPTION */ | 0x00040000 /* WS_THICKFRAME */;
+        var style = GetWindowLongPtr(hwndLook, -16 /* GWL_STYLE */);
+        if (bg.HasValue && (style & frameStyles) != 0) _frameStyles = style & frameStyles;
+        var wanted = bg.HasValue ? style & ~frameStyles : style | _frameStyles;
+        if (wanted != style)
+        {
+            SetWindowLongPtr(hwndLook, -16, wanted);
+            SetWindowPos(hwndLook, IntPtr.Zero, 0, 0, 0, 0, 0x0027 /* NOSIZE|NOMOVE|NOZORDER|FRAMECHANGED */ | 0x0010 /* NOACTIVATE */);
+        }
+        // rounded corners: the background's own (see-through player), or the window's (blurred: none, small or normal)
+        var radius = Math.Clamp(AppSettings.MiniCorners, 0, 30);
+        Shell.CornerRadius = new CornerRadius(bg.HasValue ? radius : 0);
+        var corners = bg.HasValue || radius == 0 ? 1u /* DWMWCP_DONOTROUND */ : radius <= 4 ? 3u /* DWMWCP_ROUNDSMALL */ : 2u /* DWMWCP_ROUND */;
+        DwmSetWindowAttribute(hwndLook, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, ref corners, 4);
         SetWindowOpacity(AppSettings.MiniOpacity);
         QueueOutlines();
     }
@@ -165,6 +189,12 @@ public sealed partial class MiniPlayerWindow : Window
     }
 
     void BuildOutlines()
+    {
+        try { BuildOutlinesCore(); }
+        catch (Exception e) { App.LogError("mini player outlines", e); }
+    }
+
+    void BuildOutlinesCore()
     {
         var compositor = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(OutlineLayer).Compositor;
         if (_outlineRoot == null)
@@ -254,6 +284,9 @@ public sealed partial class MiniPlayerWindow : Window
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out Rect rc);
     [DllImport("user32.dll")] static extern int FillRect(IntPtr dc, ref Rect rc, IntPtr brush);
     [DllImport("gdi32.dll")] static extern IntPtr GetStockObject(int index);
+
+    long _frameStyles;
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
 
     const int GWL_EXSTYLE = -20;
     const long WS_EX_LAYERED = 0x80000;

@@ -10,7 +10,7 @@
     <!-- Shell: the background; OutlineLayer: the outlines (composition sprites), drawn under the controls in Root -->
     <Grid x:Name="Shell">
     <Grid x:Name="OutlineLayer" />
-    <Grid x:Name="Root" Padding="12,10,12,8" RowSpacing="2">
+    <Grid x:Name="Root" Padding="12,10,16,8" RowSpacing="2">
         <!-- the look settings (Settings > Player) recolour these brushes; the controls' templates use them -->
         <Grid.Resources>
             <SolidColorBrush x:Key="MiniText" Color="White" />
@@ -126,7 +126,7 @@
                 <FontIcon x:Name="NextGlyph" Glyph="&#xE893;" FontSize="14" />
             </Button>
             <FontIcon x:Name="VolumeGlyph" Grid.Column="4" Glyph="&#xE767;" FontSize="14" Foreground="{StaticResource MiniTextDim}" />
-            <Slider x:Name="VolumeBar" Grid.Column="5" Minimum="0" Maximum="100" StepFrequency="1" AutomationProperties.Name="AirPlay volume"
+            <Slider x:Name="VolumeBar" Grid.Column="5" Margin="0,0,2,0" Minimum="0" Maximum="100" StepFrequency="1" AutomationProperties.Name="AirPlay volume"
                     ValueChanged="Volume_ValueChanged" />
         </Grid>
         <TextBlock x:Name="Hint" Grid.Row="3" FontSize="12" Foreground="{StaticResource MiniTextDim}" TextWrapping="Wrap" Visibility="Collapsed"

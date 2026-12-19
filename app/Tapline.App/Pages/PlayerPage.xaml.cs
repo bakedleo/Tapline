@@ -30,7 +30,7 @@ public sealed partial class PlayerPage : UserControl, IPage
         Select(MiniTheme, AppSettings.MiniTheme);
         BgOpacity.Value = AppSettings.MiniBackgroundOpacity;
         BgOpacityText.Text = $"{AppSettings.MiniBackgroundOpacity}%";
-        BgOpacity.IsEnabled = AppSettings.MiniBackground.Length > 0;
+        BgOpacity.IsEnabled = true;
         OutlineTextWidth.Value = AppSettings.OutlineWidth("text");
         OutlineTextText.Text = OutlineLabel(AppSettings.OutlineWidth("text"));
         OutlineIconsWidth.Value = AppSettings.OutlineWidth("icons");
@@ -39,6 +39,8 @@ public sealed partial class PlayerPage : UserControl, IPage
         OutlineLinesText.Text = OutlineLabel(AppSettings.OutlineWidth("lines"));
         OutlineArtWidth.Value = AppSettings.OutlineWidth("art");
         OutlineArtText.Text = OutlineLabel(AppSettings.OutlineWidth("art"));
+        Corners.Value = AppSettings.MiniCorners;
+        CornersText.Text = $"{AppSettings.MiniCorners} px";
         WinOpacity.Value = AppSettings.MiniOpacity;
         WinOpacityText.Text = $"{AppSettings.MiniOpacity}%";
         foreach (var b in new[] { BgColor, TextColor, AccentColor, OutlineTextColor, OutlineIconsColor, OutlineLinesColor, OutlineArtColor }) (b.Tag as Action)?.Invoke();
@@ -107,7 +109,7 @@ public sealed partial class PlayerPage : UserControl, IPage
             pending = "";
             _loading = false;
             Show();
-            BgOpacity.IsEnabled = AppSettings.MiniBackground.Length > 0;
+            BgOpacity.IsEnabled = true;
         }
         flyout.Closed += (_, _) => Save();
         useDefault.Click += (_, _) =>
@@ -117,7 +119,7 @@ public sealed partial class PlayerPage : UserControl, IPage
             set("");
             _loading = false;
             Show();
-            BgOpacity.IsEnabled = AppSettings.MiniBackground.Length > 0;
+            BgOpacity.IsEnabled = true;
             flyout.Hide();
         };
     }
@@ -139,6 +141,7 @@ public sealed partial class PlayerPage : UserControl, IPage
         else if (sender == OutlineIconsWidth) { AppSettings.SetOutlineWidth("icons", OutlineIconsWidth.Value); OutlineIconsText.Text = OutlineLabel(OutlineIconsWidth.Value); }
         else if (sender == OutlineLinesWidth) { AppSettings.SetOutlineWidth("lines", OutlineLinesWidth.Value); OutlineLinesText.Text = OutlineLabel(OutlineLinesWidth.Value); }
         else if (sender == OutlineArtWidth) { AppSettings.SetOutlineWidth("art", OutlineArtWidth.Value); OutlineArtText.Text = OutlineLabel(OutlineArtWidth.Value); }
+        else if (sender == Corners) { AppSettings.MiniCorners = (int)Corners.Value; CornersText.Text = $"{(int)Corners.Value} px"; }
         else if (sender == WinOpacity) { AppSettings.MiniOpacity = (int)WinOpacity.Value; WinOpacityText.Text = $"{(int)WinOpacity.Value}%"; }
         else if (sender == PopupMode) AppSettings.Popup = Tag(PopupMode);
         else if (sender == PopupPosition) AppSettings.PopupPosition = Tag(PopupPosition);

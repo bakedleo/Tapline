@@ -26,16 +26,25 @@ public partial class App : Application
     {
         InitializeComponent();
         // a crash leaves its reason in %LOCALAPPDATA%\Tapline\app-crash.log
+        // the tray app keeps running after a failed event handler (it is logged)
         UnhandledException += (_, e) =>
         {
-            try
-            {
-                var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Tapline");
-                Directory.CreateDirectory(dir);
-                File.AppendAllText(Path.Combine(dir, "app-crash.log"), $"{DateTime.Now:u} {e.Message}\n{e.Exception}\n\n");
-            }
-            catch { }
+            LogError("unhandled", e.Exception);
+            if (_launched) e.Handled = true;
         };
+    }
+
+    static bool _launched;
+
+    public static void LogError(string where, Exception e)
+    {
+        try
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Tapline");
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(Path.Combine(dir, "app-crash.log"), $"{DateTime.Now:u} {where}: {e}\n\n");
+        }
+        catch { }
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
@@ -62,6 +71,7 @@ public partial class App : Application
         _miniPlayer.Apply();
         AppSettings.Changed += () => MainWindow.DispatcherQueue.TryEnqueue(() => { if (_miniPlayerItem != null) _miniPlayerItem.IsChecked = AppSettings.MiniPlayer; });
         if (argv.Contains("--mini-player")) AppSettings.MiniPlayer = true;
+        _launched = true;
 
         // --page NAME opens on that page (overview, routing, obs, receiver, advanced); --flyout opens the tray flyout
         var pageIndex = Array.IndexOf(argv, "--page");

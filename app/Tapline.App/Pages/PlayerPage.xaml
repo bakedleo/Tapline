@@ -40,7 +40,7 @@
                         <Button x:Name="BgColor" MinWidth="150" HorizontalContentAlignment="Left" />
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Background opacity" Description="With a background color: 0% is fully see-through (use the outlines below to keep it readable)" Separator="True">
+                <c:SettingRow Header="Background opacity" Description="0% is fully see-through (the outlines below keep it readable). Below 100% without a background color, the theme's color is used" Separator="True">
                     <c:SettingRow.Action>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <Slider x:Name="BgOpacity" Width="150" Minimum="0" Maximum="100" StepFrequency="5" VerticalAlignment="Center" ValueChanged="Changed" />
@@ -91,6 +91,14 @@
                             <Slider x:Name="OutlineArtWidth" Width="110" Minimum="0" Maximum="6" StepFrequency="0.5" VerticalAlignment="Center" ValueChanged="Changed" />
                             <TextBlock x:Name="OutlineArtText" Width="40" VerticalAlignment="Center" />
                             <Button x:Name="OutlineArtColor" MinWidth="120" HorizontalContentAlignment="Left" />
+                        </StackPanel>
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+<c:SettingRow Header="Corner rounding" Description="How rounded the background's corners are (with the blurred background: none, small or normal)" Separator="True">
+                    <c:SettingRow.Action>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Slider x:Name="Corners" Width="150" Minimum="0" Maximum="30" StepFrequency="1" VerticalAlignment="Center" ValueChanged="Changed" />
+                            <TextBlock x:Name="CornersText" Width="40" VerticalAlignment="Center" />
                         </StackPanel>
                     </c:SettingRow.Action>
                 </c:SettingRow>
