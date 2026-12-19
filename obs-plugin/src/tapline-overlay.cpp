@@ -349,7 +349,8 @@ namespace
         switch (o->s.show)
         {
         case Show::Always:
-            return true;
+            // always while there is a song (nothing once the sender disconnects)
+            return o->meta && !o->title.empty();
         case Show::TrackChange:
         case Show::Request:
             return o->meta && !o->title.empty() && o->now < o->holdUntil;

@@ -7,6 +7,9 @@
     <Window.SystemBackdrop>
         <DesktopAcrylicBackdrop />
     </Window.SystemBackdrop>
+    <!-- Shell: the background; OutlineLayer: the outlines (composition sprites), drawn under the controls in Root -->
+    <Grid x:Name="Shell">
+    <Grid x:Name="OutlineLayer" />
     <Grid x:Name="Root" Padding="12,10,12,8" RowSpacing="2">
         <!-- the look settings (Settings > Player) recolour these brushes; the controls' templates use them -->
         <Grid.Resources>
@@ -22,6 +25,9 @@
             <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="White" Opacity="0" />
             <SolidColorBrush x:Key="ToggleButtonBackgroundDisabled" Color="White" Opacity="0" />
             <SolidColorBrush x:Key="ToggleButtonBorderBrushDisabled" Color="White" Opacity="0" />
+            <!-- the seek bar is disabled while the sender can't be controlled: keep the accent there too -->
+            <SolidColorBrush x:Key="SliderTrackValueFillDisabled" Color="White" Opacity="0.6" />
+            <SolidColorBrush x:Key="SliderThumbBackgroundDisabled" Color="White" Opacity="0.6" />
             <SolidColorBrush x:Key="ButtonForeground" Color="White" />
             <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="White" />
             <SolidColorBrush x:Key="ButtonForegroundPressed" Color="White" Opacity="0.72" />
@@ -61,7 +67,7 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <Border Width="60" Height="60" CornerRadius="6" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+            <Border x:Name="ArtBox" Width="60" Height="60" CornerRadius="6" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
                 <Grid>
                     <Image x:Name="ArtLogo" Source="Assets/Tapline.png" Width="30" Height="30" Opacity="0.6" />
                     <Image x:Name="Art" Stretch="UniformToFill" />
@@ -75,15 +81,15 @@
             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top" Spacing="0">
                 <ToggleButton x:Name="PinButton" Width="32" Height="32" Padding="0" Background="Transparent" BorderThickness="0"
                               Click="Pin_Click" ToolTipService.ToolTip="Always on top" AutomationProperties.Name="Always on top">
-                    <FontIcon Glyph="&#xE718;" FontSize="14" />
+                    <FontIcon x:Name="PinGlyph" Glyph="&#xE718;" FontSize="14" />
                 </ToggleButton>
                 <Button Width="32" Height="32" Padding="0" Background="Transparent" BorderThickness="0" Click="Settings_Click"
                         ToolTipService.ToolTip="Settings" AutomationProperties.Name="Settings">
-                    <FontIcon Glyph="&#xE712;" FontSize="14" />
+                    <FontIcon x:Name="SettingsGlyph" Glyph="&#xE712;" FontSize="14" />
                 </Button>
                 <Button Width="32" Height="32" Padding="0" Background="Transparent" BorderThickness="0" Click="Close_Click"
                         ToolTipService.ToolTip="Hide the mini player (Ctrl+Alt+M)" AutomationProperties.Name="Hide the mini player">
-                    <FontIcon Glyph="&#xE711;" FontSize="12" />
+                    <FontIcon x:Name="CloseGlyph" Glyph="&#xE711;" FontSize="12" />
                 </Button>
             </StackPanel>
         </Grid>
@@ -109,7 +115,7 @@
             </Grid.ColumnDefinitions>
             <Button x:Name="PrevButton" Width="32" Height="32" Padding="0" Background="Transparent" BorderThickness="0" Click="Prev_Click"
                     ToolTipService.ToolTip="Previous track" AutomationProperties.Name="Previous track">
-                <FontIcon Glyph="&#xE892;" FontSize="14" />
+                <FontIcon x:Name="PrevGlyph" Glyph="&#xE892;" FontSize="14" />
             </Button>
             <Button x:Name="PlayButton" Grid.Column="1" Width="32" Height="32" Padding="0" Background="Transparent" BorderThickness="0"
                     Click="Play_Click" ToolTipService.ToolTip="Play or pause" AutomationProperties.Name="Play or pause">
@@ -117,7 +123,7 @@
             </Button>
             <Button x:Name="NextButton" Grid.Column="2" Width="32" Height="32" Padding="0" Background="Transparent" BorderThickness="0" Click="Next_Click"
                     ToolTipService.ToolTip="Next track" AutomationProperties.Name="Next track">
-                <FontIcon Glyph="&#xE893;" FontSize="14" />
+                <FontIcon x:Name="NextGlyph" Glyph="&#xE893;" FontSize="14" />
             </Button>
             <FontIcon x:Name="VolumeGlyph" Grid.Column="4" Glyph="&#xE767;" FontSize="14" Foreground="{StaticResource MiniTextDim}" />
             <Slider x:Name="VolumeBar" Grid.Column="5" Minimum="0" Maximum="100" StepFrequency="1" AutomationProperties.Name="AirPlay volume"
@@ -125,5 +131,6 @@
         </Grid>
         <TextBlock x:Name="Hint" Grid.Row="3" FontSize="12" Foreground="{StaticResource MiniTextDim}" TextWrapping="Wrap" Visibility="Collapsed"
                    Text="This sender doesn't take seeking: the bar moves in 15 second steps." />
+    </Grid>
     </Grid>
 </Window>

@@ -289,6 +289,24 @@ namespace tapline::airplay
             std::string client;
             auto server = Server();
             const bool progress = server && server->GetProgress(duration, position, client) && duration > 0;
+
+            // the sender has gone (no audio session for 2 s after one): forget its song, cover and controls, so the
+            // apps, the mini player and the OBS overlay all clear
+            {
+                const auto now = std::chrono::steady_clock::now();
+                const bool connected = server && !server->GetConnectionInfo().empty();
+
+                if (connected)
+                {
+                    m_hadSession = true;
+                    m_lastSession = now;
+                }
+                else if (m_hadSession && now - m_lastSession > 2s)
+                {
+                    m_hadSession = false;
+                    ClearSender();
+                }
+            }
             m_nowPlaying->SetProgress(Receiving(1500ms), progress ? int64_t{ position } * 1000 : -1, progress ? int64_t{ duration } * 1000 : 0);
 
             // was "seek to position" taken? (AirPlay 2) If not after 3 s, this sender gets 15 s skips instead
@@ -666,6 +684,22 @@ namespace tapline::airplay
         }
 
     private:
+        void ClearSender()
+        {
+            spdlog::info("airplay[{}]: sender disconnected, clearing the song", m_id);
+            const std::lock_guard<std::mutex> guard(m_stateMtx);
+            m_track = {};
+            m_artwork.clear();
+            m_artworkType.clear();
+            ++m_artworkVersion;
+            m_dacp = {};
+            m_ring->SetSender("");
+            m_nowPlaying->SetTrack("", "", "");
+            m_nowPlaying->SetArt(nullptr, 0, "");
+            m_lastAudio = 0;
+            m_statusDirty = true;
+        }
+
         bool Receiving(std::chrono::steady_clock::duration within) const noexcept
         {
             const int64_t last = m_lastAudio;
@@ -874,6 +908,8 @@ namespace tapline::airplay
         std::chrono::steady_clock::time_point m_faderHoldUntil{};
         std::atomic<float> m_speakerPeak{ 0.f };
         std::atomic<int64_t> m_lastAudio{ 0 };
+        bool m_hadSession = false;   // Tick thread
+        std::chrono::steady_clock::time_point m_lastSession;
 
         std::mutex m_stateMtx;
         DacpID m_dacp;

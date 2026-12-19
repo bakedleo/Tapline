@@ -28,14 +28,22 @@ public static class AppSettings
     public static string MiniAccent { get => Str("miniAccent", ""); set => Set("miniAccent", value); }
     public static int MiniOpacity { get => Int("miniOpacity", 100); set => Set("miniOpacity", value); }
 
+    // outlines (like subtitles): kind "text" | "icons" | "lines" | "art"; width in px (0 = none), colour "#RRGGBB" ("" = black)
+    public static readonly string[] OutlineKinds = { "text", "icons", "lines", "art" };
+    public static double OutlineWidth(string kind) => Dbl("outline_" + kind + "_width", 0);
+    public static void SetOutlineWidth(string kind, double value) => Set("outline_" + kind + "_width", value);
+    public static string OutlineColor(string kind) => Str("outline_" + kind + "_color", "");
+    public static void SetOutlineColor(string kind, string value) => Set("outline_" + kind + "_color", value);
+
     public static void ResetMiniLook()
     {
         foreach (var key in new[] { "miniTheme", "miniBackground", "miniBackgroundOpacity", "miniText", "miniAccent", "miniOpacity" }) _root.Remove(key);
+        foreach (var kind in OutlineKinds) { _root.Remove("outline_" + kind + "_width"); _root.Remove("outline_" + kind + "_color"); }
         Set("miniTheme", "system");
     }
 
     // song popup: "tapline" | "windows" | "off"; position: "tray" | "topright" | "player"
-    public static string Popup { get => Str("popup", "tapline"); set => Set("popup", value); }
+    public static string Popup { get => Str("popup", "off"); set => Set("popup", value); }
     public static string PopupPosition { get => Str("popupPosition", "tray"); set => Set("popupPosition", value); }
     public static int PopupSeconds { get => Int("popupSeconds", 5); set => Set("popupSeconds", value); }
     public static bool PopupHideFullScreen { get => Bool("popupHideFullScreen", true); set => Set("popupHideFullScreen", value); }
@@ -53,6 +61,7 @@ public static class AppSettings
     }
 
     static bool Bool(string key, bool def) => _root[key] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : def;
+    static double Dbl(string key, double def) => _root[key] is JsonValue v && v.TryGetValue<double>(out var d) ? d : def;
     static int Int(string key, int def) => _root[key] is JsonValue v && v.TryGetValue<int>(out var i) ? i : def;
     static string Str(string key, string def) => _root[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : def;
 

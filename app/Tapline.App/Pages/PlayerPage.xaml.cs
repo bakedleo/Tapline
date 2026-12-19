@@ -14,6 +14,10 @@ public sealed partial class PlayerPage : UserControl, IPage
         InitializeComponent();
         WireColor(BgColor, () => AppSettings.MiniBackground, v => AppSettings.MiniBackground = v, "Blurred (default)");
         WireColor(TextColor, () => AppSettings.MiniText, v => AppSettings.MiniText = v, "Theme (default)");
+        WireColor(OutlineTextColor, () => AppSettings.OutlineColor("text"), v => AppSettings.SetOutlineColor("text", v), "Black (default)");
+        WireColor(OutlineIconsColor, () => AppSettings.OutlineColor("icons"), v => AppSettings.SetOutlineColor("icons", v), "Black (default)");
+        WireColor(OutlineLinesColor, () => AppSettings.OutlineColor("lines"), v => AppSettings.SetOutlineColor("lines", v), "Black (default)");
+        WireColor(OutlineArtColor, () => AppSettings.OutlineColor("art"), v => AppSettings.SetOutlineColor("art", v), "Black (default)");
         WireColor(AccentColor, () => AppSettings.MiniAccent, v => AppSettings.MiniAccent = v, "Windows accent (default)");
         AppSettings.Changed += () => DispatcherQueue.TryEnqueue(() => { if (Visibility == Microsoft.UI.Xaml.Visibility.Visible) Reload(); });
     }
@@ -27,9 +31,17 @@ public sealed partial class PlayerPage : UserControl, IPage
         BgOpacity.Value = AppSettings.MiniBackgroundOpacity;
         BgOpacityText.Text = $"{AppSettings.MiniBackgroundOpacity}%";
         BgOpacity.IsEnabled = AppSettings.MiniBackground.Length > 0;
+        OutlineTextWidth.Value = AppSettings.OutlineWidth("text");
+        OutlineTextText.Text = OutlineLabel(AppSettings.OutlineWidth("text"));
+        OutlineIconsWidth.Value = AppSettings.OutlineWidth("icons");
+        OutlineIconsText.Text = OutlineLabel(AppSettings.OutlineWidth("icons"));
+        OutlineLinesWidth.Value = AppSettings.OutlineWidth("lines");
+        OutlineLinesText.Text = OutlineLabel(AppSettings.OutlineWidth("lines"));
+        OutlineArtWidth.Value = AppSettings.OutlineWidth("art");
+        OutlineArtText.Text = OutlineLabel(AppSettings.OutlineWidth("art"));
         WinOpacity.Value = AppSettings.MiniOpacity;
         WinOpacityText.Text = $"{AppSettings.MiniOpacity}%";
-        foreach (var b in new[] { BgColor, TextColor, AccentColor }) (b.Tag as Action)?.Invoke();
+        foreach (var b in new[] { BgColor, TextColor, AccentColor, OutlineTextColor, OutlineIconsColor, OutlineLinesColor, OutlineArtColor }) (b.Tag as Action)?.Invoke();
         Select(PopupMode, AppSettings.Popup);
         Select(PopupPosition, AppSettings.PopupPosition);
         Select(PopupSeconds, AppSettings.PopupSeconds.ToString());
@@ -40,6 +52,8 @@ public sealed partial class PlayerPage : UserControl, IPage
         VolumeKeys.IsOn = AppSettings.VolumeKeys;
         _loading = false;
     }
+
+    static string OutlineLabel(double width) => width <= 0 ? "Off" : $"{width:0.#} px";
 
     void ResetLook_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
     {
@@ -58,8 +72,10 @@ public sealed partial class PlayerPage : UserControl, IPage
         var useDefault = new Button { Content = "Use default", HorizontalAlignment = Microsoft.UI.Xaml.HorizontalAlignment.Right };
         var flyout = new Flyout { Content = new StackPanel { Spacing = 8, Children = { picker, useDefault } } };
         button.Flyout = flyout;
-        DateTime lastSave = default;
         string pending = "";
+        var saveTimer = DispatcherQueue.CreateTimer();
+        saveTimer.Interval = TimeSpan.FromMilliseconds(60);
+        saveTimer.IsRepeating = false;
         void Show()
         {
             var color = MiniPlayerWindow.ParseColor(get());
@@ -78,11 +94,11 @@ public sealed partial class PlayerPage : UserControl, IPage
         {
             if (_loading) return;
             pending = $"#{e.NewColor.R:X2}{e.NewColor.G:X2}{e.NewColor.B:X2}";
-            // live preview, at most ~12 saves a second while dragging
-            if ((DateTime.UtcNow - lastSave).TotalMilliseconds < 80) return;
-            lastSave = DateTime.UtcNow;
-            Save();
+            // live preview: saved 60 ms after the last change (dragging doesn't write the file on every move)
+            saveTimer.Stop();
+            saveTimer.Start();
         };
+        saveTimer.Tick += (_, _) => Save();
         void Save()
         {
             if (pending.Length == 0) return;
@@ -119,6 +135,10 @@ public sealed partial class PlayerPage : UserControl, IPage
         else if (sender == OnTop) AppSettings.MiniPlayerOnTop = OnTop.IsOn;
         else if (sender == MiniTheme) AppSettings.MiniTheme = Tag(MiniTheme);
         else if (sender == BgOpacity) { AppSettings.MiniBackgroundOpacity = (int)BgOpacity.Value; BgOpacityText.Text = $"{(int)BgOpacity.Value}%"; }
+        else if (sender == OutlineTextWidth) { AppSettings.SetOutlineWidth("text", OutlineTextWidth.Value); OutlineTextText.Text = OutlineLabel(OutlineTextWidth.Value); }
+        else if (sender == OutlineIconsWidth) { AppSettings.SetOutlineWidth("icons", OutlineIconsWidth.Value); OutlineIconsText.Text = OutlineLabel(OutlineIconsWidth.Value); }
+        else if (sender == OutlineLinesWidth) { AppSettings.SetOutlineWidth("lines", OutlineLinesWidth.Value); OutlineLinesText.Text = OutlineLabel(OutlineLinesWidth.Value); }
+        else if (sender == OutlineArtWidth) { AppSettings.SetOutlineWidth("art", OutlineArtWidth.Value); OutlineArtText.Text = OutlineLabel(OutlineArtWidth.Value); }
         else if (sender == WinOpacity) { AppSettings.MiniOpacity = (int)WinOpacity.Value; WinOpacityText.Text = $"{(int)WinOpacity.Value}%"; }
         else if (sender == PopupMode) AppSettings.Popup = Tag(PopupMode);
         else if (sender == PopupPosition) AppSettings.PopupPosition = Tag(PopupPosition);

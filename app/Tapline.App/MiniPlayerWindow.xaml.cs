@@ -4,6 +4,7 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.UI;
@@ -55,6 +56,7 @@ public sealed partial class MiniPlayerWindow : Window
         _tick.Tick += (_, _) => { RenderPosition(); KeepOnTop(); };
         AppSettings.Changed += () => DispatcherQueue.TryEnqueue(Apply);
         Root.ActualThemeChanged += (_, _) => ApplyLook();
+        Root.SizeChanged += (_, _) => QueueOutlines();
     }
 
     /// <summary>Follows the "Show mini player" setting.</summary>
@@ -84,7 +86,7 @@ public sealed partial class MiniPlayerWindow : Window
     /// <summary>Theme, colours and opacity from Settings > Player.</summary>
     void ApplyLook()
     {
-        Root.RequestedTheme = AppSettings.MiniTheme switch { "light" => ElementTheme.Light, "dark" => ElementTheme.Dark, _ => ElementTheme.Default };
+        Shell.RequestedTheme = AppSettings.MiniTheme switch { "light" => ElementTheme.Light, "dark" => ElementTheme.Dark, _ => ElementTheme.Default };
         var dark = Root.ActualTheme == ElementTheme.Dark;
         var text = ParseColor(AppSettings.MiniText) ?? (dark ? Colors.White : Color.FromArgb(255, 26, 26, 26));
         var accent = ParseColor(AppSettings.MiniAccent) ?? SystemAccent(dark);
@@ -96,13 +98,118 @@ public sealed partial class MiniPlayerWindow : Window
             brush.Color = k == "MiniAccent" || k.StartsWith("SliderTrackValueFill") || k.StartsWith("SliderThumb") || k.StartsWith("ToggleButtonForegroundChecked")
                 ? accent : text;
         }
+        // blurred Windows background, or a colour over a clear window (opacity 0 = see-through)
         var bg = ParseColor(AppSettings.MiniBackground);
-        Root.Background = bg is { } c
-            ? new SolidColorBrush(Color.FromArgb((byte)Math.Round(Math.Clamp(AppSettings.MiniBackgroundOpacity, 0, 100) * 2.55), c.R, c.G, c.B))
-            : null;
+        if (bg is { } c)
+        {
+            if (SystemBackdrop is not ClearBackdrop)
+            {
+                SystemBackdrop = new ClearBackdrop();
+                // let the window's own pixels be see-through (DWM composes the whole client area with alpha)
+                // (blur behind with an empty region: DWM then takes the alpha of every pixel, without blurring)
+                var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+                var blur = new BlurBehind { Flags = 3, Enable = true, BlurRegion = CreateRectRgn(-2, -2, -1, -1) };
+                DwmEnableBlurBehindWindow(hwnd, ref blur);
+                var margins = new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+                DwmExtendFrameIntoClientArea(hwnd, ref margins);
+                // the window class paints its background white: paint it black instead, which the extended frame
+                // shows as clear (the XAML content draws everything on top)
+                if (_noErase == null)
+                {
+                    _noErase = (h, msg, w, l, id, data) =>
+                    {
+                        if (msg != 0x0014 /* WM_ERASEBKGND */) return DefSubclassProc(h, msg, w, l);
+                        GetClientRect(h, out var rc);
+                        FillRect(w, ref rc, GetStockObject(4 /* BLACK_BRUSH */));
+                        return 1;
+                    };
+                    SetWindowSubclass(hwnd, _noErase, 1, IntPtr.Zero);
+                }
+                InvalidateRect(hwnd, IntPtr.Zero, true);
+            }
+            Shell.Background = new SolidColorBrush(Color.FromArgb((byte)Math.Round(Math.Clamp(AppSettings.MiniBackgroundOpacity, 0, 100) * 2.55), c.R, c.G, c.B));
+        }
+        else
+        {
+            if (SystemBackdrop is not DesktopAcrylicBackdrop) SystemBackdrop = new DesktopAcrylicBackdrop();
+            Shell.Background = null;
+        }
+        // no window border line around a see-through player
+        var borderColor = bg.HasValue ? 0xFFFFFFFEu /* DWMWA_COLOR_NONE */ : 0xFFFFFFFFu /* default */;
+        DwmSetWindowAttribute(WinRT.Interop.WindowNative.GetWindowHandle(this), 34 /* DWMWA_BORDER_COLOR */, ref borderColor, 4);
         SetWindowOpacity(AppSettings.MiniOpacity);
+        QueueOutlines();
     }
 
+
+    // ---- outlines: for each outlined element, copies of its shape in the outline colour, shifted around a circle,
+    // under the controls (a VisualSurface of the element as the mask of a colour brush) ----
+
+    Microsoft.UI.Composition.ContainerVisual? _outlineRoot;
+    bool _outlinesQueued;
+
+    IEnumerable<(FrameworkElement Element, string Kind)> Outlined() => new (FrameworkElement, string)[]
+    {
+        (TitleText, "text"), (ArtistText, "text"), (CurText, "text"), (DurText, "text"), (Hint, "text"),
+        (PinGlyph, "icons"), (SettingsGlyph, "icons"), (CloseGlyph, "icons"), (PrevGlyph, "icons"), (PlayGlyph, "icons"),
+        (NextGlyph, "icons"), (VolumeGlyph, "icons"),
+        (SeekBar, "lines"), (VolumeBar, "lines"),
+        (ArtBox, "art"),
+    };
+
+    void QueueOutlines()
+    {
+        if (_outlinesQueued) return;
+        _outlinesQueued = true;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => { _outlinesQueued = false; BuildOutlines(); });
+    }
+
+    void BuildOutlines()
+    {
+        var compositor = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(OutlineLayer).Compositor;
+        if (_outlineRoot == null)
+        {
+            _outlineRoot = compositor.CreateContainerVisual();
+            Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.SetElementChildVisual(OutlineLayer, _outlineRoot);
+            foreach (var (element, _) in Outlined()) element.SizeChanged += (_, _) => QueueOutlines();
+        }
+        _outlineRoot.Children.RemoveAll();
+        foreach (var (element, kind) in Outlined())
+        {
+            var width = Math.Clamp(AppSettings.OutlineWidth(kind), 0, 8);
+            var size = element.ActualSize;
+            if (width <= 0 || element.Visibility != Visibility.Visible || size.X <= 0 || size.Y <= 0) continue;
+            // text: its own alpha mask (a visual surface of a TextBlock comes out as a solid box)
+            Microsoft.UI.Composition.CompositionBrush shape;
+            if (element is TextBlock text) shape = text.GetAlphaMask();
+            else
+            {
+                var surface = compositor.CreateVisualSurface();
+                surface.SourceVisual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(element);
+                surface.SourceSize = size;
+                var surfaceBrush = compositor.CreateSurfaceBrush(surface);
+                surfaceBrush.Stretch = Microsoft.UI.Composition.CompositionStretch.None;
+                shape = surfaceBrush;
+            }
+            var brush = compositor.CreateMaskBrush();
+            brush.Source = compositor.CreateColorBrush(ParseColor(AppSettings.OutlineColor(kind)) ?? Colors.Black);
+            brush.Mask = shape;
+            var at = element.TransformToVisual(OutlineLayer).TransformPoint(new Windows.Foundation.Point(0, 0));
+            // rings every ~0.75 px out to the width, 16 directions each: a solid edge without gaps
+            for (var r = width; r > 0.01; r -= 0.75)
+            {
+                for (var i = 0; i < 16; i++)
+                {
+                    var angle = i * Math.PI / 8;
+                    var sprite = compositor.CreateSpriteVisual();
+                    sprite.Brush = brush;
+                    sprite.Size = size;
+                    sprite.Offset = new System.Numerics.Vector3((float)(at.X + Math.Cos(angle) * r), (float)(at.Y + Math.Sin(angle) * r), 0);
+                    _outlineRoot.Children.InsertAtTop(sprite);
+                }
+            }
+        }
+    }
 
     public static Color? ParseColor(string hex)
     {
@@ -131,6 +238,22 @@ public sealed partial class MiniPlayerWindow : Window
         if ((style & WS_EX_LAYERED) == 0) SetWindowLongPtr(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED);
         SetLayeredWindowAttributes(hwnd, 0, (byte)Math.Round(percent * 2.55), LWA_ALPHA);
     }
+
+    [StructLayout(LayoutKind.Sequential)] struct Margins { public int Left, Right, Top, Bottom; }
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref uint value, int size);
+    [DllImport("dwmapi.dll")] static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref Margins margins);
+    [StructLayout(LayoutKind.Sequential)] struct BlurBehind { public uint Flags; [MarshalAs(UnmanagedType.Bool)] public bool Enable; public IntPtr BlurRegion; [MarshalAs(UnmanagedType.Bool)] public bool TransitionOnMaximized; }
+    [DllImport("dwmapi.dll")] static extern int DwmEnableBlurBehindWindow(IntPtr hwnd, ref BlurBehind blur);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateRectRgn(int l, int t, int r, int b);
+    delegate IntPtr SubclassProc(IntPtr h, uint msg, IntPtr w, IntPtr l, UIntPtr id, IntPtr data);
+    SubclassProc? _noErase;   // kept alive while the window lives
+    [DllImport("comctl32.dll")] static extern bool SetWindowSubclass(IntPtr h, SubclassProc proc, uint id, IntPtr data);
+    [DllImport("comctl32.dll")] static extern IntPtr DefSubclassProc(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool InvalidateRect(IntPtr h, IntPtr rect, bool erase);
+    [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out Rect rc);
+    [DllImport("user32.dll")] static extern int FillRect(IntPtr dc, ref Rect rc, IntPtr brush);
+    [DllImport("gdi32.dll")] static extern IntPtr GetStockObject(int index);
 
     const int GWL_EXSTYLE = -20;
     const long WS_EX_LAYERED = 0x80000;
@@ -171,6 +294,7 @@ public sealed partial class MiniPlayerWindow : Window
     {
         var np = NowPlaying.Instance;
         _updating = true;
+        if (TitleText.Text != np.Title || ArtistText.Text != string.Join(" · ", new[] { np.Artist, np.Album }.Where(s => s.Length > 0))) QueueOutlines();
         TitleText.Text = np.Title.Length > 0 ? np.Title : np.Receiving ? "Playing" : "Nothing playing";
         ArtistText.Text = string.Join(" · ", new[] { np.Artist, np.Album }.Where(s => s.Length > 0));
         var control = np.Receiving && np.CanControl;
