@@ -8,7 +8,7 @@ namespace Tapline.App;
 /// <summary>The flyout above the tray icon: now playing and the live controls.</summary>
 public sealed partial class TrayFlyoutWindow : Window
 {
-    const int WidthDip = 320, HeightDip = 292;
+    const int WidthDip = 320;
     bool _loading;
     CancellationTokenSource? _debounce;
     // the receiver the flyout controls: the one playing when it opened, else the one the settings window shows
@@ -28,6 +28,7 @@ public sealed partial class TrayFlyoutWindow : Window
         presenter.IsAlwaysOnTop = true;
         AppWindow.SetPresenter(presenter);
         AppWindow.IsShownInSwitchers = false;
+        Panel.SizeChanged += (_, _) => Fit();
         Activated += (_, e) => { if (e.WindowActivationState == WindowActivationState.Deactivated) HideFlyout(); };
 
         ServiceClient.Instance.Notification += (method, p) =>
@@ -42,11 +43,24 @@ public sealed partial class TrayFlyoutWindow : Window
         if (AppWindow.IsVisible) { HideFlyout(); return; }
         var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
         var scale = Content.XamlRoot?.RasterizationScale ?? 1.0;
-        int w = (int)(WidthDip * scale), h = (int)(HeightDip * scale), margin = (int)(12 * scale);
+        // as tall as its content (the last height it had; Fit corrects it once laid out)
+        var heightDip = Panel.ActualHeight > 0 ? Panel.ActualHeight : 330;
+        int w = (int)(WidthDip * scale), h = (int)(Math.Ceiling(heightDip) * scale), margin = (int)(12 * scale);
         AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(area.X + area.Width - w - margin, area.Y + area.Height - h - margin, w, h));
         AppWindow.Show();
         Activate();
         _ = Load();
+    }
+
+    // keep the bottom edge, take the content's height
+    void Fit()
+    {
+        if (!AppWindow.IsVisible || Panel.ActualHeight <= 0) return;
+        var scale = Content.XamlRoot?.RasterizationScale ?? 1.0;
+        int h = (int)(Math.Ceiling(Panel.ActualHeight) * scale);
+        if (Math.Abs(h - AppWindow.Size.Height) < 2) return;
+        var bottom = AppWindow.Position.Y + AppWindow.Size.Height;
+        AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(AppWindow.Position.X, bottom - h, AppWindow.Size.Width, h));
     }
 
     public void HideFlyout()
@@ -64,6 +78,7 @@ public sealed partial class TrayFlyoutWindow : Window
             var settings = await ServiceClient.Instance.CallAsync("receivers.get", Param());
             StreamSlider.Value = settings?["obs"]?["gainDb"]?.GetValue<double>() ?? -6;
             PauseFeed.IsOn = settings?["obs"]?["paused"]?.GetValue<bool>() ?? false;
+            MiniPlayer.IsOn = AppSettings.MiniPlayer;
             if (await ServiceClient.Instance.CallAsync("airplay.status", Param()) is JsonNode a) ShowStatus(a);
         }
         catch (ServiceException)
@@ -76,10 +91,11 @@ public sealed partial class TrayFlyoutWindow : Window
     void ShowStatus(JsonNode a)
     {
         var receiving = a["receiving"]?.GetValue<bool>() ?? false;
-        StatePill.Text = receiving ? "Receiving" : "Waiting";
         var track = a["track"]?.GetValue<string>() ?? "";
-        Track.Text = track.Length > 0 ? track : receiving ? "Playing" : "Nothing playing";
         var sender = a["senderAddress"]?.GetValue<string>() ?? "";
+        // no audio for 1.5 s with a song still shown: paused (or between songs)
+        StatePill.Text = receiving ? "Playing" : track.Length > 0 && sender.Length > 0 ? "Paused" : "Waiting";
+        Track.Text = track.Length > 0 ? track : receiving ? "Playing" : "Nothing playing";
         var name = a["name"]?.GetValue<string>() ?? "";
         var multiple = Receivers.List.Count > 1;
         Sub.Text = string.Join(" · ", new[] { multiple ? name : "", sender.Length > 0 ? "from " + sender : "" }.Where(s => s.Length > 0));
@@ -118,6 +134,12 @@ public sealed partial class TrayFlyoutWindow : Window
 
     async void Disconnect_Click(object sender, RoutedEventArgs e) =>
         await Ui.Try(() => ServiceClient.Instance.CallAsync("airplay.disconnect", Param()));
+
+    void MiniPlayer_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        AppSettings.MiniPlayer = MiniPlayer.IsOn;
+    }
 
     void Settings_Click(object sender, RoutedEventArgs e) => App.ShowSettings();
 }

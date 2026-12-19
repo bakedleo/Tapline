@@ -20,6 +20,20 @@ public static class AppSettings
     public static int MiniPlayerX { get => Int("miniPlayerX", int.MinValue); set => Set("miniPlayerX", value, notify: false); }
     public static int MiniPlayerY { get => Int("miniPlayerY", int.MinValue); set => Set("miniPlayerY", value, notify: false); }
 
+    // mini player look: theme "system" | "light" | "dark"; colours "#RRGGBB" or "" (default); opacities 0-100
+    public static string MiniTheme { get => Str("miniTheme", "system"); set => Set("miniTheme", value); }
+    public static string MiniBackground { get => Str("miniBackground", ""); set => Set("miniBackground", value); }
+    public static int MiniBackgroundOpacity { get => Int("miniBackgroundOpacity", 85); set => Set("miniBackgroundOpacity", value); }
+    public static string MiniText { get => Str("miniText", ""); set => Set("miniText", value); }
+    public static string MiniAccent { get => Str("miniAccent", ""); set => Set("miniAccent", value); }
+    public static int MiniOpacity { get => Int("miniOpacity", 100); set => Set("miniOpacity", value); }
+
+    public static void ResetMiniLook()
+    {
+        foreach (var key in new[] { "miniTheme", "miniBackground", "miniBackgroundOpacity", "miniText", "miniAccent", "miniOpacity" }) _root.Remove(key);
+        Set("miniTheme", "system");
+    }
+
     // song popup: "tapline" | "windows" | "off"; position: "tray" | "topright" | "player"
     public static string Popup { get => Str("popup", "tapline"); set => Set("popup", value); }
     public static string PopupPosition { get => Str("popupPosition", "tray"); set => Set("popupPosition", value); }

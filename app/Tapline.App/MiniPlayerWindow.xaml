@@ -7,7 +7,48 @@
     <Window.SystemBackdrop>
         <DesktopAcrylicBackdrop />
     </Window.SystemBackdrop>
-    <Grid Padding="12,10,12,10" RowSpacing="2">
+    <Grid x:Name="Root" Padding="12,10,12,8" RowSpacing="2">
+        <!-- the look settings (Settings > Player) recolour these brushes; the controls' templates use them -->
+        <Grid.Resources>
+            <SolidColorBrush x:Key="MiniText" Color="White" />
+            <SolidColorBrush x:Key="MiniTextDim" Color="White" Opacity="0.72" />
+            <SolidColorBrush x:Key="MiniTextDisabled" Color="White" Opacity="0.36" />
+            <SolidColorBrush x:Key="MiniAccent" Color="#0F7B5F" />
+            <SolidColorBrush x:Key="MiniOnAccent" Color="White" />
+            <SolidColorBrush x:Key="MiniHover" Color="White" Opacity="0.08" />
+            <SolidColorBrush x:Key="MiniTrack" Color="White" Opacity="0.3" />
+            <!-- Opacity 0: stays clear whatever the text colour -->
+            <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="White" Opacity="0" />
+            <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="White" Opacity="0" />
+            <SolidColorBrush x:Key="ToggleButtonBackgroundDisabled" Color="White" Opacity="0" />
+            <SolidColorBrush x:Key="ToggleButtonBorderBrushDisabled" Color="White" Opacity="0" />
+            <SolidColorBrush x:Key="ButtonForeground" Color="White" />
+            <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="White" />
+            <SolidColorBrush x:Key="ButtonForegroundPressed" Color="White" Opacity="0.72" />
+            <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="White" Opacity="0.36" />
+            <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="White" Opacity="0.08" />
+            <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="White" Opacity="0.08" />
+            <SolidColorBrush x:Key="ToggleButtonForeground" Color="White" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundPointerOver" Color="White" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundPressed" Color="White" Opacity="0.72" />
+            <SolidColorBrush x:Key="ToggleButtonBackgroundPointerOver" Color="White" Opacity="0.08" />
+            <SolidColorBrush x:Key="ToggleButtonBackgroundPressed" Color="White" Opacity="0.08" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="White" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="White" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="White" />
+            <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="White" Opacity="0" />
+            <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="White" Opacity="0.08" />
+            <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="White" Opacity="0.08" />
+            <SolidColorBrush x:Key="SliderTrackValueFill" Color="White" />
+            <SolidColorBrush x:Key="SliderTrackValueFillPointerOver" Color="White" />
+            <SolidColorBrush x:Key="SliderTrackValueFillPressed" Color="White" />
+            <SolidColorBrush x:Key="SliderThumbBackground" Color="White" />
+            <SolidColorBrush x:Key="SliderThumbBackgroundPointerOver" Color="White" />
+            <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="White" />
+            <SolidColorBrush x:Key="SliderTrackFill" Color="White" Opacity="0.3" />
+            <SolidColorBrush x:Key="SliderTrackFillPointerOver" Color="White" Opacity="0.3" />
+            <SolidColorBrush x:Key="SliderTrackFillPressed" Color="White" Opacity="0.3" />
+        </Grid.Resources>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -20,17 +61,16 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <Border Width="68" Height="68" CornerRadius="7" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+            <Border Width="60" Height="60" CornerRadius="6" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
                 <Grid>
-                    <Image x:Name="ArtLogo" Source="Assets/Tapline.png" Width="34" Height="34" Opacity="0.6" />
+                    <Image x:Name="ArtLogo" Source="Assets/Tapline.png" Width="30" Height="30" Opacity="0.6" />
                     <Image x:Name="Art" Stretch="UniformToFill" />
                 </Grid>
             </Border>
             <!-- the drag area: the text block (the window has no title bar) -->
             <StackPanel x:Name="DragArea" Grid.Column="1" VerticalAlignment="Center" Background="Transparent">
-                <TextBlock x:Name="TitleText" Text="Nothing playing" FontWeight="SemiBold" FontSize="15" TextTrimming="CharacterEllipsis" />
-                <TextBlock x:Name="ArtistText" FontSize="12.5" Opacity="0.75" TextTrimming="CharacterEllipsis" />
-                <TextBlock x:Name="FromText" FontSize="12.5" Opacity="0.75" TextTrimming="CharacterEllipsis" />
+                <TextBlock x:Name="TitleText" Text="Nothing playing" FontWeight="SemiBold" FontSize="15" TextTrimming="CharacterEllipsis" Foreground="{StaticResource MiniText}" />
+                <TextBlock x:Name="ArtistText" FontSize="12.5" TextTrimming="CharacterEllipsis" Foreground="{StaticResource MiniTextDim}" />
             </StackPanel>
             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top" Spacing="0">
                 <ToggleButton x:Name="PinButton" Width="32" Height="32" Padding="0" Background="Transparent" BorderThickness="0"
@@ -47,18 +87,18 @@
                 </Button>
             </StackPanel>
         </Grid>
-        <Grid Grid.Row="1" ColumnSpacing="8" Margin="0,6,0,0">
+        <Grid Grid.Row="1" ColumnSpacing="8" Margin="0,4,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="40" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="40" />
             </Grid.ColumnDefinitions>
-            <TextBlock x:Name="CurText" Text="0:00" FontSize="12" Opacity="0.75" VerticalAlignment="Center" />
+            <TextBlock x:Name="CurText" Text="0:00" FontSize="12" Foreground="{StaticResource MiniTextDim}" VerticalAlignment="Center" />
             <Slider x:Name="SeekBar" Grid.Column="1" Minimum="0" Maximum="1" IsThumbToolTipEnabled="False" AutomationProperties.Name="Seek"
                     ValueChanged="Seek_ValueChanged" />
-            <TextBlock x:Name="DurText" Grid.Column="2" Text="0:00" FontSize="12" Opacity="0.75" VerticalAlignment="Center" HorizontalAlignment="Right" />
+            <TextBlock x:Name="DurText" Grid.Column="2" Text="0:00" FontSize="12" Foreground="{StaticResource MiniTextDim}" VerticalAlignment="Center" HorizontalAlignment="Right" />
         </Grid>
-        <Grid Grid.Row="2" ColumnSpacing="4">
+        <Grid Grid.Row="2" ColumnSpacing="2" Margin="-6,0,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
@@ -67,23 +107,23 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="140" />
             </Grid.ColumnDefinitions>
-            <Button x:Name="PrevButton" Width="36" Height="36" Padding="0" Background="Transparent" BorderThickness="0" Click="Prev_Click"
+            <Button x:Name="PrevButton" Width="32" Height="32" Padding="0" Background="Transparent" BorderThickness="0" Click="Prev_Click"
                     ToolTipService.ToolTip="Previous track" AutomationProperties.Name="Previous track">
-                <FontIcon Glyph="&#xE892;" FontSize="16" />
+                <FontIcon Glyph="&#xE892;" FontSize="14" />
             </Button>
-            <Button x:Name="PlayButton" Grid.Column="1" Width="44" Height="44" Padding="0" CornerRadius="22" Style="{StaticResource AccentButtonStyle}"
+            <Button x:Name="PlayButton" Grid.Column="1" Width="32" Height="32" Padding="0" Background="Transparent" BorderThickness="0"
                     Click="Play_Click" ToolTipService.ToolTip="Play or pause" AutomationProperties.Name="Play or pause">
-                <FontIcon x:Name="PlayGlyph" Glyph="&#xE768;" FontSize="18" />
+                <FontIcon x:Name="PlayGlyph" Glyph="&#xE768;" FontSize="14" />
             </Button>
-            <Button x:Name="NextButton" Grid.Column="2" Width="36" Height="36" Padding="0" Background="Transparent" BorderThickness="0" Click="Next_Click"
+            <Button x:Name="NextButton" Grid.Column="2" Width="32" Height="32" Padding="0" Background="Transparent" BorderThickness="0" Click="Next_Click"
                     ToolTipService.ToolTip="Next track" AutomationProperties.Name="Next track">
-                <FontIcon Glyph="&#xE893;" FontSize="16" />
+                <FontIcon Glyph="&#xE893;" FontSize="14" />
             </Button>
-            <FontIcon x:Name="VolumeGlyph" Grid.Column="4" Glyph="&#xE767;" FontSize="16" Opacity="0.8" />
+            <FontIcon x:Name="VolumeGlyph" Grid.Column="4" Glyph="&#xE767;" FontSize="14" Foreground="{StaticResource MiniTextDim}" />
             <Slider x:Name="VolumeBar" Grid.Column="5" Minimum="0" Maximum="100" StepFrequency="1" AutomationProperties.Name="AirPlay volume"
                     ValueChanged="Volume_ValueChanged" />
         </Grid>
-        <TextBlock x:Name="Hint" Grid.Row="3" FontSize="12" Opacity="0.75" TextWrapping="Wrap" Visibility="Collapsed"
+        <TextBlock x:Name="Hint" Grid.Row="3" FontSize="12" Foreground="{StaticResource MiniTextDim}" TextWrapping="Wrap" Visibility="Collapsed"
                    Text="This sender doesn't take seeking: the bar moves in 15 second steps." />
     </Grid>
 </Window>

@@ -3,7 +3,10 @@ using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.UI;
 using Tapline.App.Services;
 
 namespace Tapline.App;
@@ -14,7 +17,7 @@ namespace Tapline.App;
 /// </summary>
 public sealed partial class MiniPlayerWindow : Window
 {
-    const int WidthDip = 380, HeightDip = 178;
+    const int WidthDip = 380, HeightDip = 150;
     readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromMilliseconds(500) };
     bool _updating, _seeking, _shown;
     DateTime _volumeHeldUntil;
@@ -51,6 +54,7 @@ public sealed partial class MiniPlayerWindow : Window
         NowPlaying.Instance.Changed += () => DispatcherQueue.TryEnqueue(Render);
         _tick.Tick += (_, _) => { RenderPosition(); KeepOnTop(); };
         AppSettings.Changed += () => DispatcherQueue.TryEnqueue(Apply);
+        Root.ActualThemeChanged += (_, _) => ApplyLook();
     }
 
     /// <summary>Follows the "Show mini player" setting.</summary>
@@ -74,7 +78,66 @@ public sealed partial class MiniPlayerWindow : Window
         }
         PinButton.IsChecked = AppSettings.MiniPlayerOnTop;
         KeepOnTop();
+        ApplyLook();
     }
+
+    /// <summary>Theme, colours and opacity from Settings > Player.</summary>
+    void ApplyLook()
+    {
+        Root.RequestedTheme = AppSettings.MiniTheme switch { "light" => ElementTheme.Light, "dark" => ElementTheme.Dark, _ => ElementTheme.Default };
+        var dark = Root.ActualTheme == ElementTheme.Dark;
+        var text = ParseColor(AppSettings.MiniText) ?? (dark ? Colors.White : Color.FromArgb(255, 26, 26, 26));
+        var accent = ParseColor(AppSettings.MiniAccent) ?? SystemAccent(dark);
+        // every brush in Root.Resources is the accent (slider fills, thumbs, the checked pin) or the text colour
+        foreach (var (key, value) in Root.Resources)
+        {
+            if (value is not SolidColorBrush brush) continue;
+            var k = (string)key;
+            brush.Color = k == "MiniAccent" || k.StartsWith("SliderTrackValueFill") || k.StartsWith("SliderThumb") || k.StartsWith("ToggleButtonForegroundChecked")
+                ? accent : text;
+        }
+        var bg = ParseColor(AppSettings.MiniBackground);
+        Root.Background = bg is { } c
+            ? new SolidColorBrush(Color.FromArgb((byte)Math.Round(Math.Clamp(AppSettings.MiniBackgroundOpacity, 0, 100) * 2.55), c.R, c.G, c.B))
+            : null;
+        SetWindowOpacity(AppSettings.MiniOpacity);
+    }
+
+
+    public static Color? ParseColor(string hex)
+    {
+        hex = hex.Trim().TrimStart('#');
+        if (hex.Length != 6 || !uint.TryParse(hex, System.Globalization.NumberStyles.HexNumber, null, out var v)) return null;
+        return Color.FromArgb(255, (byte)(v >> 16), (byte)(v >> 8), (byte)v);
+    }
+
+    static Color SystemAccent(bool dark)
+    {
+        var ui = new Windows.UI.ViewManagement.UISettings();
+        return ui.GetColorValue(dark ? Windows.UI.ViewManagement.UIColorType.AccentLight2 : Windows.UI.ViewManagement.UIColorType.AccentDark1);
+    }
+
+    // the whole window, see-through (a layered window); 100 = opaque
+    void SetWindowOpacity(int percent)
+    {
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        var style = GetWindowLongPtr(hwnd, GWL_EXSTYLE);
+        percent = Math.Clamp(percent, 20, 100);
+        if (percent >= 100)
+        {
+            if ((style & WS_EX_LAYERED) != 0) SetWindowLongPtr(hwnd, GWL_EXSTYLE, style & ~WS_EX_LAYERED);
+            return;
+        }
+        if ((style & WS_EX_LAYERED) == 0) SetWindowLongPtr(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED);
+        SetLayeredWindowAttributes(hwnd, 0, (byte)Math.Round(percent * 2.55), LWA_ALPHA);
+    }
+
+    const int GWL_EXSTYLE = -20;
+    const long WS_EX_LAYERED = 0x80000;
+    const uint LWA_ALPHA = 2;
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern long GetWindowLongPtr(IntPtr h, int i);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] static extern long SetWindowLongPtr(IntPtr h, int i, long v);
+    [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr h, uint key, byte alpha, uint flags);
 
     public bool IsShown => _shown;
 
@@ -110,9 +173,6 @@ public sealed partial class MiniPlayerWindow : Window
         _updating = true;
         TitleText.Text = np.Title.Length > 0 ? np.Title : np.Receiving ? "Playing" : "Nothing playing";
         ArtistText.Text = string.Join(" · ", new[] { np.Artist, np.Album }.Where(s => s.Length > 0));
-        FromText.Text = np.Sender.Length > 0 || np.Receiving
-            ? $"{(np.Sender.Length > 0 ? "from " + np.Sender : "")}{(Receivers.List.Count > 1 ? " · " + np.ReceiverName : "")} · AirPlay {(np.AirPlay2 ? 2 : 1)}".TrimStart(' ', '·')
-            : "";
         var control = np.Receiving && np.CanControl;
         PrevButton.IsEnabled = NextButton.IsEnabled = PlayButton.IsEnabled = np.CanControl;
         PlayGlyph.Glyph = np.Receiving ? "\uE769" : "\uE768";

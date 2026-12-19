@@ -22,7 +22,21 @@ public partial class App : Application
     TaskbarIcon? _tray;
     Mutex? _single;
 
-    public App() => InitializeComponent();
+    public App()
+    {
+        InitializeComponent();
+        // a crash leaves its reason in %LOCALAPPDATA%\Tapline\app-crash.log
+        UnhandledException += (_, e) =>
+        {
+            try
+            {
+                var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Tapline");
+                Directory.CreateDirectory(dir);
+                File.AppendAllText(Path.Combine(dir, "app-crash.log"), $"{DateTime.Now:u} {e.Message}\n{e.Exception}\n\n");
+            }
+            catch { }
+        };
+    }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
@@ -62,7 +76,8 @@ public partial class App : Application
         var open = new MenuFlyoutItem { Text = "Open Tapline" };
         open.Click += (_, _) => ShowSettings();
         _miniPlayerItem = new ToggleMenuFlyoutItem { Text = "Show mini player", IsChecked = AppSettings.MiniPlayer };
-        _miniPlayerItem.Click += (_, _) => AppSettings.MiniPlayer = _miniPlayerItem.IsChecked;
+        // the tray menu is a Win32 popup menu (ContextMenuMode.PopupMenu): the item doesn't flip IsChecked by itself
+        _miniPlayerItem.Click += (_, _) => AppSettings.MiniPlayer = !AppSettings.MiniPlayer;
         var exit = new MenuFlyoutItem { Text = "Exit (reception continues)" };
         exit.Click += (_, _) => { _tray?.Dispose(); Environment.Exit(0); };
         menu.Items.Add(open);

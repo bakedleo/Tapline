@@ -23,6 +23,57 @@
             </StackPanel>
         </Border>
 
+        <TextBlock Text="Mini player look" Style="{StaticResource SectionHeader}" />
+        <Border Style="{StaticResource CardBorder}">
+            <StackPanel>
+                <c:SettingRow Header="Theme" Description="Light or dark text and controls">
+                    <c:SettingRow.Action>
+                        <ComboBox x:Name="MiniTheme" MinWidth="150" SelectionChanged="Changed">
+                            <ComboBoxItem Content="Windows default" Tag="system" />
+                            <ComboBoxItem Content="Light" Tag="light" />
+                            <ComboBoxItem Content="Dark" Tag="dark" />
+                        </ComboBox>
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow Header="Background color" Description="Default is the blurred Windows background" Separator="True">
+                    <c:SettingRow.Action>
+                        <Button x:Name="BgColor" MinWidth="150" HorizontalContentAlignment="Left" />
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow Header="Background opacity" Description="How much of the color covers the blurred background (with a background color)" Separator="True">
+                    <c:SettingRow.Action>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Slider x:Name="BgOpacity" Width="150" Minimum="0" Maximum="100" StepFrequency="5" VerticalAlignment="Center" ValueChanged="Changed" />
+                            <TextBlock x:Name="BgOpacityText" Width="40" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow Header="Text and icon color" Description="Default follows the theme" Separator="True">
+                    <c:SettingRow.Action>
+                        <Button x:Name="TextColor" MinWidth="150" HorizontalContentAlignment="Left" />
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow Header="Accent color" Description="The seek and volume bars and the pin. Default is your Windows accent color" Separator="True">
+                    <c:SettingRow.Action>
+                        <Button x:Name="AccentColor" MinWidth="150" HorizontalContentAlignment="Left" />
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow Header="Window opacity" Description="Makes the whole mini player see-through" Separator="True">
+                    <c:SettingRow.Action>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Slider x:Name="WinOpacity" Width="150" Minimum="20" Maximum="100" StepFrequency="5" VerticalAlignment="Center" ValueChanged="Changed" />
+                            <TextBlock x:Name="WinOpacityText" Width="40" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow Header="Reset the look" Separator="True">
+                    <c:SettingRow.Action>
+                        <Button Content="Reset to default" Click="ResetLook_Click" />
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+            </StackPanel>
+        </Border>
+
         <TextBlock Text="Song change popup" Style="{StaticResource SectionHeader}" />
         <Border Style="{StaticResource CardBorder}">
             <StackPanel>

@@ -7,16 +7,18 @@
     <Window.SystemBackdrop>
         <DesktopAcrylicBackdrop />
     </Window.SystemBackdrop>
-    <StackPanel Padding="14" Spacing="4">
+    <StackPanel x:Name="Panel" Padding="14,12,14,14" Spacing="4" VerticalAlignment="Top">
         <Grid>
             <TextBlock Text="Tapline" FontWeight="SemiBold" VerticalAlignment="Center" />
             <Border Style="{StaticResource Pill}" HorizontalAlignment="Right">
                 <TextBlock x:Name="StatePill" Text="Waiting" FontSize="12" FontWeight="SemiBold" />
             </Border>
         </Grid>
-        <TextBlock x:Name="Track" Text="Nothing playing" Margin="0,8,0,0" TextTrimming="CharacterEllipsis" />
-        <TextBlock x:Name="Sub" FontSize="12.5" Opacity="0.75" TextTrimming="CharacterEllipsis" />
-        <Grid ColumnSpacing="10" Margin="0,8,0,0">
+        <StackPanel Margin="0,6,0,4">
+            <TextBlock x:Name="Track" Text="Nothing playing" TextTrimming="CharacterEllipsis" />
+            <TextBlock x:Name="Sub" FontSize="12.5" Opacity="0.75" TextTrimming="CharacterEllipsis" />
+        </StackPanel>
+        <Grid ColumnSpacing="10">
             <Grid.ColumnDefinitions><ColumnDefinition Width="70" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
             <TextBlock Text="Speakers" VerticalAlignment="Center" />
             <Slider x:Name="SpeakerSlider" Grid.Column="1" Minimum="-31" Maximum="0" StepFrequency="1" ValueChanged="Speaker_Changed"
@@ -32,7 +34,11 @@
             <TextBlock Text="Pause OBS feed" VerticalAlignment="Center" />
             <ToggleSwitch x:Name="PauseFeed" HorizontalAlignment="Right" OnContent="" OffContent="" MinWidth="0" Toggled="Pause_Toggled" />
         </Grid>
-        <Grid ColumnSpacing="8" Margin="0,6,0,0">
+        <Grid>
+            <TextBlock Text="Mini player" VerticalAlignment="Center" />
+            <ToggleSwitch x:Name="MiniPlayer" HorizontalAlignment="Right" OnContent="" OffContent="" MinWidth="0" Toggled="MiniPlayer_Toggled" />
+        </Grid>
+        <Grid ColumnSpacing="8" Margin="0,8,0,0">
             <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
             <Button Content="Disconnect" HorizontalAlignment="Stretch" Click="Disconnect_Click" />
             <Button Grid.Column="1" Content="Settings" HorizontalAlignment="Stretch" Click="Settings_Click" />
