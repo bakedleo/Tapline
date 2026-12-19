@@ -5,12 +5,15 @@
 //   TaplineService.exe --install    register the service (development; setup.exe does this normally)
 //   TaplineService.exe --uninstall  remove it
 //   TaplineService.exe --call METHOD [JSON]   call the running service over its pipe (diagnostics)
+//   TaplineService.exe --update-service       the TaplineUpdate service (LocalSystem; installs verified updates)
+//   TaplineService.exe --apply-update ...     started by the TaplineUpdate service (runs Windows Installer)
 
 #include "ServiceHost.h"
 
 #include "tapline/core/Log.h"
 #include "tapline/core/Rpc.h"
 #include "tapline/core/Paths.h"
+#include "tapline/updater/Updater.h"
 
 #include <spdlog/spdlog.h>
 #include <windows.h>
@@ -220,6 +223,14 @@ int wmain(int argc, wchar_t** argv)
         if (arg == L"--uninstall")
         {
             return Uninstall();
+        }
+        if (arg == L"--update-service")
+        {
+            return tapline::updater::RunUpdateService();
+        }
+        if (arg == L"--apply-update")
+        {
+            return tapline::updater::ApplyUpdate(argc, argv);
         }
         if (arg == L"--call" && argc > 2)
         {

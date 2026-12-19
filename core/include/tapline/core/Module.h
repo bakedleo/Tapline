@@ -3,6 +3,7 @@
 #include "tapline/core/Rpc.h"
 #include "tapline/core/Settings.h"
 
+#include <functional>
 #include <memory>
 
 #include <winsock2.h>
@@ -26,6 +27,7 @@ namespace tapline::core
         std::shared_ptr<FeedDirectoryWriter> feedDirectory; // the OBS feeds' directory (receivers by name)
         bool globalObjects = true;             // shared memory in Global\ (the service), else Local\ (console runs)
         bool console = false;                  // the service runs in a console (development)
+        std::function<bool()> busy;            // something plays, or OBS is live: updates wait (any module's Busy())
     };
 
     // A feature: AirPlay receive today; later AirDrop, AirPlay send, ...
@@ -46,6 +48,8 @@ namespace tapline::core
         virtual json Health() { return json::array(); }
         // live state for the Overview page
         virtual json Status() { return json::object(); }
+        // the module is in use (receiving, streaming): an update would interrupt it
+        virtual bool Busy() { return false; }
     };
 
     using ModuleFactory = std::unique_ptr<IFeatureModule> (*)();

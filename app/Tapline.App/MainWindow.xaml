@@ -28,6 +28,8 @@
                 <NavigationViewItem Content="OBS Studio" Tag="obs" Icon="Video" />
                 <NavigationViewItem Content="Receiver" Tag="receiver" Icon="Remote" />
                 <NavigationViewItem Content="Song sharing" Tag="share" Icon="Share" />
+                <NavigationViewItem Content="Player" Tag="player" Icon="Play" />
+                <NavigationViewItem Content="Updates" Tag="updates" Icon="Sync" />
                 <NavigationViewItem Content="Advanced" Tag="advanced" Icon="Setting" />
             </NavigationView.MenuItems>
             <Grid>
@@ -55,6 +57,8 @@
                         <pages:ObsPage x:Name="ObsPage" Grid.Row="1" Visibility="Collapsed" />
                         <pages:ReceiverPage x:Name="ReceiverPage" Grid.Row="1" Visibility="Collapsed" />
                         <pages:SharePage x:Name="SharePage" Grid.Row="1" Visibility="Collapsed" />
+                        <pages:PlayerPage x:Name="PlayerPage" Grid.Row="1" Visibility="Collapsed" />
+                        <pages:UpdatesPage x:Name="UpdatesPage" Grid.Row="1" Visibility="Collapsed" />
                         <pages:AdvancedPage x:Name="AdvancedPage" Grid.Row="1" Visibility="Collapsed" />
                     </Grid>
                 </ScrollViewer>

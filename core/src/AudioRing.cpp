@@ -258,6 +258,16 @@ namespace tapline::core
         }
     }
 
+    bool AudioRingWriter::ObsLive() const noexcept
+    {
+        if (!m_header || m_header->obs_live_s == 0)
+        {
+            return false;
+        }
+        const uint32_t now = static_cast<uint32_t>(::GetTickCount64() / 1000);
+        return now - m_header->obs_live_s <= 5;
+    }
+
     bool AudioRingWriter::TakeFader(uint32_t& lastSeq, float& gain) const noexcept
     {
         if (!m_header)

@@ -49,6 +49,7 @@ struct tapline_source {
 	volatile LONG state;
 	volatile LONG follow_volume; /* the source's fader follows the sender's volume */
 	float applied_gain;          /* the fader value last set by following, -1: none yet */
+	int64_t live_check_ns;       /* when OBS was last asked whether it streams or records */
 	int64_t user_move_ns;        /* when the user last moved the fader: following waits a moment after it */
 	float seen_fader;            /* the fader as last seen, -1: not yet (user moves go to the service: fader_seq) */
 	float buffer[TAPLINE_BLOCK_FRAMES * TAPLINE_MAX_CHANNELS];
@@ -294,6 +295,17 @@ static DWORD WINAPI reader_thread(LPVOID param)
 				ctx->applied_gain = gain;
 				obs_source_set_volume(ctx->source, gain);
 			}
+		}
+		/* streaming or recording: the service holds back updates (obs-frontend-api is looked up, not linked:
+		   it is missing in the test harness) */
+		if (ctx->writable && now - ctx->live_check_ns > 1000000000LL) {
+			ctx->live_check_ns = now;
+			typedef bool (*active_fn)(void);
+			HMODULE fe = GetModuleHandleW(L"obs-frontend-api.dll");
+			active_fn streaming = fe ? (active_fn)GetProcAddress(fe, "obs_frontend_streaming_active") : NULL;
+			active_fn recording = fe ? (active_fn)GetProcAddress(fe, "obs_frontend_recording_active") : NULL;
+			if ((streaming && streaming()) || (recording && recording()))
+				h->obs_live_s = (uint32_t)(GetTickCount64() / 1000);
 		}
 		/* the user moved the fader (not this source following the sender): tell the service, which can pass it
 		   on to the sender ("OBS fader sets the AirPlay volume" in the app) */

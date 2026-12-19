@@ -181,6 +181,7 @@ namespace AirPlay2
 
         // MediaRemote command id of a DACP command, -1 if there's none
         static int MediaRemoteCommand(const std::string& dacpCommand) noexcept;
+        static Plist RemoteOptions(const std::string& groupId);
 
         static constexpr const char* SourceVersion = "366.0";
 

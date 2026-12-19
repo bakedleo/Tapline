@@ -430,7 +430,63 @@ namespace AirPlay2
         {
             return 5;
         }
+        // Tapline: 15 s skips and seeking (MRMediaRemoteCommand 12, 13, 24)
+        if (dacpCommand == "skipbackward")
+        {
+            return 12;
+        }
+        if (dacpCommand == "skipforward")
+        {
+            return 13;
+        }
+        if (dacpCommand.rfind("seek:", 0) == 0)
+        {
+            return 24;
+        }
         return -1;
+    }
+
+    // Tapline: the options of a MediaRemote command, as shairport-sync 5.6 (remote/remote.c paramsPlist): a new
+    // command id, "redirecting", and the destination: an NSKeyedArchiver array holding the group's UUID
+    Plist Service::RemoteOptions(const string& groupId)
+    {
+        const Bytes r = Crypto::RandomBytes(16);
+        char uuid[40];
+        snprintf(uuid, sizeof(uuid), "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X", r[0], r[1], r[2], r[3], r[4], r[5],
+            (r[6] & 0x0F) | 0x40, r[7], (r[8] & 0x3F) | 0x80, r[9], r[10], r[11], r[12], r[13], r[14], r[15]);
+
+        auto uid = [](uint64_t n) { auto d = Plist::Dict(); d.Set("CF$UID", Plist::UInteger(n)); return d; };
+        auto top = Plist::Dict();
+        top.Set("root", uid(1));
+        auto members = Plist::Array();
+        members.Append(uid(2));
+        auto array = Plist::Dict();
+        array.Set("NS.objects", members);
+        array.Set("$class", uid(3));
+        auto classes = Plist::Array();
+        classes.Append(Plist::String("NSMutableArray"));
+        classes.Append(Plist::String("NSArray"));
+        classes.Append(Plist::String("NSObject"));
+        auto classDef = Plist::Dict();
+        classDef.Set("$classname", Plist::String("NSMutableArray"));
+        classDef.Set("$classes", classes);
+        auto objects = Plist::Array();
+        objects.Append(Plist::String("$null"));
+        objects.Append(array);
+        objects.Append(Plist::String(groupId));
+        objects.Append(classDef);
+        auto archive = Plist::Dict();
+        archive.Set("$version", Plist::UInteger(100000));
+        archive.Set("$archiver", Plist::String("NSKeyedArchiver"));
+        archive.Set("$top", top);
+        archive.Set("$objects", objects);
+
+        auto params = Plist::Dict();
+        params.Set("kMRMediaRemoteOptionSendOptionsNumber", Plist::UInteger(0));
+        params.Set("kMRMediaRemoteOptionCommandID", Plist::String(uuid));
+        params.Set("kMRMediaRemoteOptionIsRedirectingCommand", Plist::Bool(true));
+        params.Set("kMRMediaRemoteOptionDestinationDeviceUIDs", Plist::Data(archive.ToBinary()));
+        return params;
     }
 
     bool Service::HasRemoteControl() const
@@ -457,9 +513,19 @@ namespace AirPlay2
             spdlog::info("AirPlay2: no event channel to send \"{}\"", dacpCommand);
             return false;
         }
+        // Tapline: as shairport-sync 5.6 sends it (the number as a string, options naming this group as the
+        // destination); "seek:<ms>" adds the position
+        auto params = RemoteOptions(GroupId().empty() ? m_pi : GroupId());
+
+        if (command == 24)
+        {
+            const double ms = atof(dacpCommand.c_str() + 5);
+            params.Set("kMRMediaRemoteOptionPlaybackPosition", Plist::Real(std::max(0.0, ms / 1000.0)));
+        }
         auto plist = Plist::Dict();
         plist.Set("type", Plist::String("sendMediaRemoteCommand"));
-        plist.Set("modernMediaRemoteCommand", Plist::UInteger(static_cast<uint64_t>(command)));
+        plist.Set("modernMediaRemoteCommand", Plist::String(to_string(command)));
+        plist.Set("params", params);
 
         const int status = channel->PostCommand(plist);
         spdlog::debug("AirPlay2: sent MediaRemote command {} (\"{}\") to {}: status {}", command, dacpCommand, channel->RemoteAddr(), status);

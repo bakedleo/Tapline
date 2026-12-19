@@ -76,6 +76,48 @@ rules and writes preview images (previews\overlay-*.png; copies in docs/images).
 
 modules/airplay-receiver/src/SongShare.cpp: LinkResolver (one worker thread, a cache of 500 tracks) finds a track's Apple Music link with the iTunes Search API (artist + title, then title alone, then the artist's catalogue) and shares https://music.apple.com/song/<trackId>. We dropped song.link and other services (13 Dec). SongServer serves the song on HTTP (127.0.0.1:8765) and UDP (127.0.0.1:8766), or on all adapters with "lan", and can push each new track to Streamer.bot's UDP server as a DoAction. Settings section "share"; RPC share.song, share.lookup, share.testAnnounce; airplay.status carries "share". A song request bumps tapline_meta.show_count, which the Now Playing overlay can show the card on. Protocol and Streamer.bot setup: docs/SONG-API.md.
 
+## Player controls (0.1.18)
+
+The service sends commands back to the sender. AirPlay 1: DACP (`/ctrl-int/1/...`, `setproperty?dacp.playingtime=<ms>`
+for seeking, `setproperty?dmcp.device-volume=<dB>` for the volume). AirPlay 2: MediaRemote commands on the session's
+encrypted event channel, sent as shairport-sync 5.6 sends them (`{type: sendMediaRemoteCommand, modernMediaRemoteCommand:
+"<n>", params: {command id, redirecting, destination = NSKeyedArchiver array of the group UUID}}`): 0 play, 1 pause,
+2 toggle, 3 stop, 4 next, 5 previous, 12/13 back/forward 15 s, 24 seek (`kMRMediaRemoteOptionPlaybackPosition`, seconds).
+Volume: a `dvlc` notification (0..1 = -30..0 dB) in 0.09 steps. Seeking to a position isn't known to work with every
+sender: the receiver checks whether the position arrives within 3 s; if not, that sender gets 15 s skips from then on
+(`airplay.status` `seek`: unknown | yes | no). `airplay.remote {command: seek, positionMs}`, `skipforward`,
+`skipbackward`; `airplay.setVolume {db, sync: true}` moves the sender's slider too.
+
+The app: `MiniPlayerWindow` (a toggle, never opens by itself; steps behind full-screen apps), `SongPopupWindow` (no
+focus; also the on-screen volume), `Services/NowPlaying.cs` (the receiver that plays, progress interpolated between
+`airplay.status` updates), `Services/MediaKeys.cs` (Windows media session through
+`SystemMediaTransportControlsInterop.GetForWindow`, RegisterHotKey for Ctrl+Alt+M/Up/Down, an opt-in WH_KEYBOARD_LL hook
+for the volume keys while receiving). Per-user settings in `%LOCALAPPDATA%\Tapline\app.json` (`Services/AppSettings.cs`).
+
+## Updates (0.1.18)
+
+modules/updater. The "update" module in the Tapline service (NT SERVICE\Tapline) checks
+`https://git.szehner.com/api/v1/repos/claude/tapline/releases` daily (random delay up to an hour), takes the newest
+release that carries `Tapline-<v>-x64.msi`, `SHA256SUMS` and `SHA256SUMS.minisig`, downloads them to
+`%ProgramData%\Tapline\updates\pending` and verifies them: an Ed25519 minisign signature (prehashed, "ED") over
+SHA256SUMS by the release key built into Minisign.cpp, a trusted comment naming the same version, and the MSI's
+SHA-256. When nothing plays (no receiver received in the last 30 s, no OBS with a Tapline source streams or records:
+the plugin writes `obs_live_s` in the ring header) it writes `updates\request.json` and starts the **TaplineUpdate**
+service (LocalSystem, demand start; the installer lets NT SERVICE\Tapline start it and nothing more). That service
+copies the files into `%ProgramData%\TaplineUpdate` (SYSTEM and administrators only), verifies them again there, copies
+itself as `apply.exe` and starts it: apply.exe renames a plugin DLL that OBS has loaded (OBS keeps the old one until
+it restarts), runs `msiexec /i ... /qn /norestart` (log: `logs\update-msi.log`), keeps the installer as
+`current` and the one before as `previous` (for "Reinstall previous version"; the MSI allows downgrades), writes
+`updates\result.json` and starts the tray app again for the console user. Log: `logs\update.log`.
+Settings section "updates": check daily | weekly | never, mode install | ask | notify, channel prerelease | stable.
+RPC `update.status`, `update.check`, `update.install`, `update.rollback`; notification `update.status`.
+
+Releasing: `tools/sign-release.ps1 -Version X` writes `dist\SHA256SUMS` and signs it with the key in
+`%USERPROFILE%\.tapline\release-key.dpapi` (DPAPI, this Windows user on this PC; public half in `release.pub`
+and Minisign.cpp; `-ExportKey FILE` writes a password-protected backup). Upload SHA256SUMS and SHA256SUMS.minisig
+with the MSI and the plugin zip. A release without them is never offered. Standard `minisign -Vm SHA256SUMS -P <key>`
+verifies them too.
+
 ## The app
 
 WinUI 3, unpackaged, self-contained (no runtime to install). `Services/ServiceClient.cs` talks to the pipe and
@@ -93,7 +135,7 @@ for OBS 30-32; OBS 33 loads the new copy first and skips that one. Portable OBS 
 `service.info`, `service.status`, `service.health`, `settings.get {section?}`, `settings.set {section, values}`,
 `receivers.list`, `receivers.get {receiver}`, `receivers.set {receiver, values}`, `receivers.add {name}`,
 `receivers.remove {receiver}`, `airplay.status`, `airplay.artwork`, `airplay.remote {command}`, `airplay.setVolume {db}`, `airplay.disconnect`,
-`airplay.restart`, `audio.devices`, `network.adapters`, `obs.testChime` (the airplay.* and obs.* calls take
+`airplay.restart`, `update.status`, `update.check`, `update.install`, `update.rollback`, `audio.devices`, `network.adapters`, `obs.testChime` (the airplay.* and obs.* calls take
 `receiver`, an id; without it, the first one), `events.subscribe`, `rpc.ping`.
 Try them with `TaplineService.exe --call METHOD [JSON]`.
 

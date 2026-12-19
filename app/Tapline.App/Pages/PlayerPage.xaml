@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="Tapline.App.Pages.PlayerPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:c="using:Tapline.App.Controls">
+    <StackPanel>
+        <TextBlock Text="Player" Style="{StaticResource PageTitle}" />
+
+        <TextBlock Text="Mini player" Style="{StaticResource SectionHeader}" />
+        <Border Style="{StaticResource CardBorder}">
+            <StackPanel>
+                <c:SettingRow Header="Show mini player" Description="Same toggle as the tray icon menu and Ctrl+Alt+M. It stays on screen until you turn it off">
+                    <c:SettingRow.Action>
+                        <ToggleSwitch x:Name="ShowPlayer" OnContent="" OffContent="" MinWidth="0" Toggled="Changed" />
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow Header="Always on top" Description="It steps behind full-screen apps and games" Separator="True">
+                    <c:SettingRow.Action>
+                        <ToggleSwitch x:Name="OnTop" OnContent="" OffContent="" MinWidth="0" Toggled="Changed" />
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+            </StackPanel>
+        </Border>
+
+        <TextBlock Text="Song change popup" Style="{StaticResource SectionHeader}" />
+        <Border Style="{StaticResource CardBorder}">
+            <StackPanel>
+                <c:SettingRow Header="Show" Description="When the song changes">
+                    <c:SettingRow.Action>
+                        <ComboBox x:Name="PopupMode" MinWidth="220" SelectionChanged="Changed">
+                            <ComboBoxItem Content="Tapline popup" Tag="tapline" />
+                            <ComboBoxItem Content="Windows notification" Tag="windows" />
+                            <ComboBoxItem Content="Off" Tag="off" />
+                        </ComboBox>
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow Header="Position" Separator="True">
+                    <c:SettingRow.Action>
+                        <ComboBox x:Name="PopupPosition" MinWidth="220" SelectionChanged="Changed">
+                            <ComboBoxItem Content="Above the tray" Tag="tray" />
+                            <ComboBoxItem Content="Top right" Tag="topright" />
+                            <ComboBoxItem Content="Next to the mini player" Tag="player" />
+                        </ComboBox>
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow Header="Show for" Separator="True">
+                    <c:SettingRow.Action>
+                        <ComboBox x:Name="PopupSeconds" MinWidth="220" SelectionChanged="Changed">
+                            <ComboBoxItem Content="3 seconds" Tag="3" />
+                            <ComboBoxItem Content="5 seconds" Tag="5" />
+                            <ComboBoxItem Content="10 seconds" Tag="10" />
+                        </ComboBox>
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow Header="Hide during full-screen apps and games" Separator="True">
+                    <c:SettingRow.Action>
+                        <ToggleSwitch x:Name="HideFullScreen" OnContent="" OffContent="" MinWidth="0" Toggled="Changed" />
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow Header="Hide while the mini player is open" Separator="True">
+                    <c:SettingRow.Action>
+                        <ToggleSwitch x:Name="HideWithPlayer" OnContent="" OffContent="" MinWidth="0" Toggled="Changed" />
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+            </StackPanel>
+        </Border>
+
+        <TextBlock Text="Keys" Style="{StaticResource SectionHeader}" />
+        <Border Style="{StaticResource CardBorder}">
+            <StackPanel>
+                <c:SettingRow Header="Media keys control AirPlay" Description="Play/Pause, Next, Previous and Stop, the Windows media flyout and headset buttons, while AirPlay plays">
+                    <c:SettingRow.Action>
+                        <ToggleSwitch x:Name="MediaKeys" OnContent="" OffContent="" MinWidth="0" Toggled="Changed" />
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow Header="Hotkeys" Description="Ctrl+Alt+M shows or hides the mini player; Ctrl+Alt+Up and Ctrl+Alt+Down change the AirPlay volume" Separator="True">
+                    <c:SettingRow.Action>
+                        <ToggleSwitch x:Name="Hotkeys" OnContent="" OffContent="" MinWidth="0" Toggled="Changed" />
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+                <c:SettingRow Header="Volume keys change the AirPlay volume" Description="Only while AirPlay audio is received; otherwise they stay with Windows. Uses a keyboard hook, which some anti-cheat software flags" Separator="True">
+                    <c:SettingRow.Action>
+                        <ToggleSwitch x:Name="VolumeKeys" OnContent="" OffContent="" MinWidth="0" Toggled="Changed" />
+                    </c:SettingRow.Action>
+                </c:SettingRow>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>

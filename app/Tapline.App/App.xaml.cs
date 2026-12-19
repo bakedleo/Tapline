@@ -16,6 +16,9 @@ public partial class App : Application
 {
     public static MainWindow? MainWindow { get; private set; }
     static TrayFlyoutWindow? _flyout;
+    static MiniPlayerWindow? _miniPlayer;
+    static SongPopupWindow? _popup;
+    ToggleMenuFlyoutItem? _miniPlayerItem;
     TaskbarIcon? _tray;
     Mutex? _single;
 
@@ -38,7 +41,13 @@ public partial class App : Application
 
         MainWindow = new MainWindow();
         _flyout = new TrayFlyoutWindow();
+        _miniPlayer = new MiniPlayerWindow();
+        _popup = new SongPopupWindow();
         CreateTray();
+        MediaKeys.Instance.Start(WinRT.Interop.WindowNative.GetWindowHandle(MainWindow));
+        _miniPlayer.Apply();
+        AppSettings.Changed += () => MainWindow.DispatcherQueue.TryEnqueue(() => { if (_miniPlayerItem != null) _miniPlayerItem.IsChecked = AppSettings.MiniPlayer; });
+        if (argv.Contains("--mini-player")) AppSettings.MiniPlayer = true;
 
         // --page NAME opens on that page (overview, routing, obs, receiver, advanced); --flyout opens the tray flyout
         var pageIndex = Array.IndexOf(argv, "--page");
@@ -52,9 +61,13 @@ public partial class App : Application
         var menu = new MenuFlyout();
         var open = new MenuFlyoutItem { Text = "Open Tapline" };
         open.Click += (_, _) => ShowSettings();
+        _miniPlayerItem = new ToggleMenuFlyoutItem { Text = "Show mini player", IsChecked = AppSettings.MiniPlayer };
+        _miniPlayerItem.Click += (_, _) => AppSettings.MiniPlayer = _miniPlayerItem.IsChecked;
         var exit = new MenuFlyoutItem { Text = "Exit (reception continues)" };
         exit.Click += (_, _) => { _tray?.Dispose(); Environment.Exit(0); };
         menu.Items.Add(open);
+        menu.Items.Add(_miniPlayerItem);
+        menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(exit);
 
         _tray = new TaskbarIcon
@@ -78,6 +91,13 @@ public partial class App : Application
         var light = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme", 0) is int v && v == 1;
         return Path.Combine(AppContext.BaseDirectory, "Assets", light ? "TrayLight.ico" : "TrayDark.ico");
     }
+
+    public static bool MiniPlayerShown => _miniPlayer?.IsShown ?? false;
+
+    public static Windows.Graphics.RectInt32? MiniPlayerBounds =>
+        _miniPlayer is { IsShown: true } p ? new Windows.Graphics.RectInt32(p.AppWindow.Position.X, p.AppWindow.Position.Y, p.AppWindow.Size.Width, p.AppWindow.Size.Height) : null;
+
+    public static void ShowVolume(double db) => _popup?.ShowVolume(db);
 
     public static void ShowSettings(string? page = null)
     {

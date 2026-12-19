@@ -291,6 +291,56 @@ namespace tapline::airplay
             const bool progress = server && server->GetProgress(duration, position, client) && duration > 0;
             m_nowPlaying->SetProgress(Receiving(1500ms), progress ? int64_t{ position } * 1000 : -1, progress ? int64_t{ duration } * 1000 : 0);
 
+            // was "seek to position" taken? (AirPlay 2) If not after 3 s, this sender gets 15 s skips instead
+            {
+                std::string senderKey;
+                {
+                    const std::lock_guard<std::mutex> guard(m_stateMtx);
+                    senderKey = m_dacp.remoteIP + "/" + std::to_string(m_dacp.id);
+                }
+                const std::lock_guard<std::mutex> guard(m_seekMtx);
+
+                if (senderKey != m_seekSender)
+                {
+                    m_seekSender = senderKey;
+                    m_seekWorks = -1;
+                    m_seekCheck.pending = false;
+                }
+            }
+            SeekCheck check;
+            {
+                const std::lock_guard<std::mutex> guard(m_seekMtx);
+                check = m_seekCheck;
+            }
+            if (check.pending && progress)
+            {
+                const int64_t at = int64_t{ position } * 1000;
+                const bool distant = std::abs(check.targetMs - check.fromMs) >= 4000;   // a small move can't be told apart
+                const bool arrived = distant && std::abs(at - check.targetMs) < 4000;
+                const bool late = std::chrono::steady_clock::now() - check.sent > 3s;
+
+                if (arrived || late || !distant)
+                {
+                    {
+                        const std::lock_guard<std::mutex> guard(m_seekMtx);
+                        m_seekCheck.pending = false;
+                    }
+                    if (arrived)
+                    {
+                        m_seekWorks = 1;
+                        spdlog::info("receiver {}: the sender takes seeking", m_id);
+                        MarkStatusDirty();
+                    }
+                    else if (distant)
+                    {
+                        m_seekWorks = 0;
+                        spdlog::info("receiver {}: the sender ignored a seek: 15 s skips from now on", m_id);
+                        SkipBy(check.targetMs - at);
+                        MarkStatusDirty();
+                    }
+                }
+            }
+
             // "OBS fader sets the AirPlay volume": the user moved the fader of an OBS source of this receiver
             float fader = 0.f;
 
@@ -357,11 +407,15 @@ namespace tapline::airplay
         {
             std::string info;
             std::string sender;
+            int duration = 0, position = 0;
+            bool progressOk = false;
 
             if (auto server = Server())
             {
                 info = server->GetConnectionInfo();
                 sender = server->GetSenderDetails();
+                std::string client;
+                progressOk = server->GetProgress(duration, position, client) && duration > 0 && Receiving(1500ms);
             }
             const std::lock_guard<std::mutex> guard(m_stateMtx);
             return {
@@ -376,11 +430,20 @@ namespace tapline::airplay
                 { "artist", m_track.artist },
                 { "album", m_track.album },
                 { "hasArtwork", !m_artwork.empty() },
+                { "artworkVersion", m_artworkVersion },
+                { "airplay2", m_dacp.airPlay2 },
+                { "canControl", m_dacp.airPlay2 || m_dacp.id != 0 },
+                { "seek", m_seekWorks < 0 ? "unknown" : m_seekWorks ? "yes" : "no" },
+                { "positionMs", progressOk ? int64_t{ position } * 1000 : -1 },
+                { "durationMs", progressOk ? int64_t{ duration } * 1000 : 0 },
                 { "senderVolumeDb", static_cast<double>(SenderVolume()) / 1000.0 },
                 { "port", VariantValue::Key("RaopPort").TryGet<int>(m_engineConfig).value_or(0) },
                 { "error", m_serverUp ? std::string() : LastError() },
             };
         }
+
+        // receiving now or in the last 30 s (a pause between songs), or an OBS with its source is live
+        bool InUse() { return Receiving(30s) || m_ring->ObsLive(); }
 
         json Health()
         {
@@ -409,6 +472,108 @@ namespace tapline::airplay
                 dacp = m_dacp;
             }
             return dacp.airPlay2 ? server->SendAirPlay2Command(cmd) : (dacp.id != 0 && RaopServer::SendDacpCommand(dacp, cmd) == 0);
+        }
+
+        // the mini player's seek bar. AirPlay 1: DACP playingtime. AirPlay 2: MediaRemote "seek to position" (24),
+        // which not every sender takes: if the position doesn't get there, 15 s skips (12, 13) instead from then on
+        bool Seek(int64_t ms)
+        {
+            auto server = Server();
+            int duration = 0, position = 0;
+            std::string client;
+
+            if (!server || !server->GetProgress(duration, position, client))
+            {
+                return false;
+            }
+            ms = std::clamp<int64_t>(ms, 0, std::max(0, duration) * 1000LL);
+            DacpID dacp;
+            {
+                const std::lock_guard<std::mutex> guard(m_stateMtx);
+                dacp = m_dacp;
+            }
+            if (!dacp.airPlay2)
+            {
+                return dacp.id != 0 && RaopServer::SendDacpCommand(dacp, "setproperty?dacp.playingtime=" + std::to_string(ms)) == 0;
+            }
+            if (m_seekWorks == 0)
+            {
+                return SkipBy(ms - int64_t{ position } * 1000);
+            }
+            const bool sent = server->SendAirPlay2Command("seek:" + std::to_string(ms));
+
+            if (sent && m_seekWorks < 0)
+            {
+                const std::lock_guard<std::mutex> guard(m_seekMtx);
+                m_seekCheck = { true, ms, int64_t{ position } * 1000, std::chrono::steady_clock::now() };
+            }
+            return sent;
+        }
+
+        // 15 s steps (AirPlay 2: MediaRemote skips; AirPlay 1: a playingtime)
+        bool Skip(int direction)
+        {
+            DacpID dacp;
+            {
+                const std::lock_guard<std::mutex> guard(m_stateMtx);
+                dacp = m_dacp;
+            }
+            auto server = Server();
+
+            if (!server)
+            {
+                return false;
+            }
+            if (dacp.airPlay2)
+            {
+                return server->SendAirPlay2Command(direction < 0 ? "skipbackward" : "skipforward");
+            }
+            int duration = 0, position = 0;
+            std::string client;
+            return server->GetProgress(duration, position, client) && Seek((int64_t{ position } + 15 * direction) * 1000);
+        }
+
+        bool SkipBy(int64_t deltaMs)
+        {
+            const int steps = static_cast<int>(std::min<int64_t>(20, (std::abs(deltaMs) + 7500) / 15000));
+            bool ok = true;
+
+            for (int i = 0; i < steps && ok; i++)
+            {
+                ok = Skip(deltaMs < 0 ? -1 : 1);
+
+                if (i + 1 < steps)
+                {
+                    std::this_thread::sleep_for(60ms);
+                }
+            }
+            return ok;
+        }
+
+        // the mini player's volume: the sender's slider moves too (AirPlay 2: event channel; AirPlay 1: DACP)
+        int64_t SetSenderVolume(double db)
+        {
+            const int64_t milliDb = SetVolume(db);
+            const double airplayDb = milliDb / 1000.0;
+            DacpID dacp;
+            {
+                const std::lock_guard<std::mutex> guard(m_stateMtx);
+                dacp = m_dacp;
+            }
+            if (auto server = Server())
+            {
+                if (dacp.airPlay2)
+                {
+                    server->SendAirPlay2Volume(airplayDb);
+                }
+                else if (dacp.id != 0)
+                {
+                    char cmd[96];
+                    snprintf(cmd, sizeof(cmd), "setproperty?dmcp.device-volume=%.6f", airplayDb);
+                    RaopServer::SendDacpCommand(dacp, cmd);
+                }
+            }
+            return milliDb;
         }
 
         // the speakers' level from the tray (dB, -30..0; below -30 = mute), as if the sender had set it
@@ -697,6 +862,12 @@ namespace tapline::airplay
         std::atomic_bool m_speakersOff{ false };
         std::atomic_bool m_speakersFollowVolume{ true };
         std::atomic_bool m_faderToSender{ false };
+        // seeking (AirPlay 2): -1 not known yet, 0 the sender ignores it (skips instead), 1 it works
+        std::atomic_int m_seekWorks{ -1 };
+        struct SeekCheck { bool pending = false; int64_t targetMs = 0, fromMs = 0; std::chrono::steady_clock::time_point sent{}; };
+        std::mutex m_seekMtx;   // the next two
+        SeekCheck m_seekCheck;
+        std::string m_seekSender;
         uint32_t m_faderSeq = 0;   // worker thread (Tick), as the next three
         double m_faderDb = 0.0;
         int64_t m_faderMilliDb = 0;
@@ -796,6 +967,18 @@ namespace tapline::airplay
             {
                 r->Stop();
             }
+        }
+
+        bool Busy() override
+        {
+            for (auto& r : Receivers())
+            {
+                if (r->InUse())
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         json Status() override
@@ -1272,16 +1455,28 @@ namespace tapline::airplay
 
             rpc.Register("airplay.remote", [this](const json& params) {
                 const std::string cmd = params.value("command", "");
-                static const std::set<std::string> allowed{ "playpause", "play", "pause", "nextitem", "previtem", "volumeup", "volumedown" };
+                static const std::set<std::string> allowed{ "playpause", "play", "pause", "stop", "nextitem", "previtem", "volumeup", "volumedown" };
+                auto r = Find(params);
 
+                if (cmd == "seek")
+                {
+                    return json{ { "ok", r->Seek(params.value("positionMs", int64_t{ 0 })) } };
+                }
+                if (cmd == "skipforward" || cmd == "skipbackward")
+                {
+                    return json{ { "ok", r->Skip(cmd == "skipforward" ? 1 : -1) } };
+                }
                 if (!allowed.count(cmd))
                 {
                     throw core::RpcError(-32602, "unknown command");
                 }
-                return json{ { "ok", Find(params)->Remote(cmd) } };
+                return json{ { "ok", r->Remote(cmd) } };
             });
             rpc.Register("airplay.setVolume", [this](const json& params) {
-                return json{ { "volumeDb", Find(params)->SetVolume(params.value("db", 0.0)) / 1000.0 } };
+                // "sync": the sender's own slider follows (the mini player); else only Tapline's level (tray flyout)
+                auto r = Find(params);
+                const double db = params.value("db", 0.0);
+                return json{ { "volumeDb", (params.value("sync", false) ? r->SetSenderVolume(db) : r->SetVolume(db)) / 1000.0 } };
             });
             rpc.Register("airplay.disconnect", [this](const json& params) {
                 Find(params)->RequestRestart();

@@ -75,7 +75,9 @@ typedef struct tapline_ring_header {
 	                               the blocks never have it applied: a source may follow it with its fader */
 	volatile uint32_t fader_seq; /* +1 by an OBS source when the user moves its fader (not when it follows the sender) */
 	volatile float fader_gain;   /* that fader (linear, 0..1); the service may pass it to the sender ("faderToSender") */
-	char reserved[172];
+	volatile uint32_t obs_live_s; /* GetTickCount64() / 1000 when an OBS with a source of this ring last streamed or
+	                                 recorded (the plugin writes it every second while live): updates wait for it */
+	char reserved[168];
 } tapline_ring_header;
 #pragma pack(pop)
 

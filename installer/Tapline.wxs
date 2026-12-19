@@ -13,7 +13,8 @@
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package Name="Tapline" Manufacturer="Tapline" Version="$(Version)" UpgradeCode="5E2B8E1C-6D0A-4C55-9A57-0B1F6F3B9C21"
            Scope="perMachine" Compressed="yes">
-    <MajorUpgrade DowngradeErrorMessage="A newer version of Tapline is already installed." />
+    <!-- downgrades are allowed: the updater's "Reinstall previous version" installs the earlier MSI -->
+    <MajorUpgrade AllowDowngrades="yes" />
     <MediaTemplate EmbedCab="yes" />
     <Icon Id="Tapline.ico" SourceFile="$(StageDir)\Assets\Tapline.ico" />
     <Property Id="ARPPRODUCTICON" Value="Tapline.ico" />
@@ -76,6 +77,12 @@
                             RestartServiceDelayInSeconds="5" ResetPeriodInDays="1" />
       </ServiceInstall>
       <ServiceControl Id="TaplineServiceControl" Name="Tapline" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+      <!-- the updater: started on demand by the Tapline service (which may start it, nothing more: GrantUpdate below);
+           installs only updates signed with Tapline's release key -->
+      <ServiceInstall Id="TaplineUpdateService" Name="TaplineUpdate" DisplayName="Tapline Updater"
+                      Description="Installs verified Tapline updates when the Tapline service asks for it."
+                      Type="ownProcess" Start="demand" ErrorControl="normal" Account="LocalSystem" Arguments="--update-service" Vital="yes" />
+      <ServiceControl Id="TaplineUpdateControl" Name="TaplineUpdate" Stop="both" Remove="uninstall" Wait="no" />
     </Component>
 
     <!-- %ProgramData%\Tapline: settings and logs; the service account gets modify rights (custom action below) -->
@@ -117,6 +124,11 @@
                  Value="&quot;[System64Folder]icacls.exe&quot; &quot;[TaplineData].&quot; /grant &quot;NT SERVICE\Tapline:(OI)(CI)M&quot;" />
     <CustomAction Id="GrantData" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64" Execute="deferred" Impersonate="no" Return="ignore" />
 
+    <!-- NT SERVICE\Tapline (S-1-5-80-750156588-...) may query and start TaplineUpdate -->
+    <SetProperty Id="GrantUpdate" Sequence="execute" Before="GrantUpdate"
+                 Value="&quot;[System64Folder]sc.exe&quot; sdset TaplineUpdate D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)(A;;CCLCSWRPLORC;;;S-1-5-80-750156588-2173544015-1776802976-2475103129-2285794173)" />
+    <CustomAction Id="GrantUpdate" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64" Execute="deferred" Impersonate="no" Return="ignore" />
+
     <!-- uninstall: remove the plugin from the portable OBS folders the app recorded -->
     <SetProperty Id="RemovePortable" Sequence="execute" Before="RemovePortable"
                  Value="&quot;[INSTALLFOLDER]Tapline.exe&quot; --obs-plugin remove-portable-all" />
@@ -139,6 +151,7 @@
     <InstallExecuteSequence>
       <Custom Action="KillTray" Before="InstallValidate" />
       <Custom Action="GrantData" After="InstallServices" Condition="NOT REMOVE" />
+      <Custom Action="GrantUpdate" After="GrantData" Condition="NOT REMOVE" />
       <Custom Action="RemovePortable" Before="RemoveFiles" Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
 

@@ -1,6 +1,7 @@
 #include "ServiceHost.h"
 
 #include "tapline/airplay/AirPlayReceiver.h"
+#include "tapline/updater/Updater.h"
 #include "tapline/core/Paths.h"
 
 #include "dnssd.h"
@@ -42,6 +43,17 @@ namespace tapline::service
 
         // feature modules: AirPlay receive today; AirDrop, AirPlay send, ... plug in here
         m_modules.push_back(airplay::CreateReceiverModule());
+        m_modules.push_back(updater::CreateUpdaterModule());
+        m_context->busy = [this] {
+            for (auto& m : m_modules)
+            {
+                if (m->Busy())
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
 
         for (auto& module : m_modules)
         {

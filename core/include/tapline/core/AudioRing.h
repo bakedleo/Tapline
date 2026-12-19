@@ -32,6 +32,8 @@ namespace tapline::core
         int Readers() const noexcept;
         // the fader of an OBS source of this receiver, when it moved (seq changes): false if none since lastSeq
         bool TakeFader(uint32_t& lastSeq, float& gain) const noexcept;
+        // an OBS reading this ring streams or records (within the last 5 s)
+        bool ObsLive() const noexcept;
 
     private:
         void* m_mapping = nullptr;
