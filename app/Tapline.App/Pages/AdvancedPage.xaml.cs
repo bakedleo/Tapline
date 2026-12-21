@@ -9,7 +9,8 @@ namespace Tapline.App.Pages;
 
 public sealed partial class AdvancedPage : UserControl, IPage
 {
-    bool _loading;
+    int _loading;        // reloads under way (they can overlap)
+    int _healthRequest;
 
     public AdvancedPage() => InitializeComponent();
 
@@ -20,7 +21,7 @@ public sealed partial class AdvancedPage : UserControl, IPage
 
     public async void Reload()
     {
-        _loading = true;
+        _loading++;
         try
         {
             var all = await Receivers.GetAsync();
@@ -30,12 +31,12 @@ public sealed partial class AdvancedPage : UserControl, IPage
             await LoadHealth();
         }
         catch (ServiceException) { }
-        finally { _loading = false; }
+        finally { _loading--; }
     }
 
     async Task LoadHealth()
     {
-        HealthList.Children.Clear();
+        var request = ++_healthRequest;
         var list = new List<(string label, bool ok, string detail, string? action)>();
 
         if (await ServiceClient.Instance.CallAsync("service.health") is JsonArray health)
@@ -54,6 +55,8 @@ public sealed partial class AdvancedPage : UserControl, IPage
         list.Add(("OBS plugin", plugin != null, plugin == null ? "Not installed (see OBS Studio)" :
             $"{plugin} installed" + (obs?.Version is string v ? $" for OBS {v}" : ""), null));
 
+        if (request != _healthRequest) return;   // a newer reload shows its own
+        HealthList.Children.Clear();
         var first = true;
         foreach (var (label, ok, detail, action) in list)
         {
@@ -68,31 +71,30 @@ public sealed partial class AdvancedPage : UserControl, IPage
             {
                 right = new Border
                 {
-                    Style = (Style)Application.Current.Resources["Pill"],
+                    Style = (Style)Application.Current.Resources[ok ? "Pill" : "PillCaution"],
                     Child = new TextBlock { Text = ok ? "OK" : "Check", FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
                 };
-                if (!ok) ((Border)right).Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SystemFillColorCautionBackgroundBrush"];
             }
-            HealthList.Children.Add(new SettingRow { Header = label, Description = detail, Action = right, Separator = !first });
+            HealthList.Children.Add(new SettingRow { Glyph = ok ? "\uE73E" : "\uE7BA", Header = label, Description = detail, Action = right, Separator = !first });
             first = false;
         }
     }
 
     async void Latency_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (_loading) return;
+        if (_loading > 0) return;
         await Ui.Try(() => Receivers.SetAsync(new JsonObject { ["speakers"] = new JsonObject { ["latency"] = Tag(Latency) } }));
     }
 
     async void Timing_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (_loading) return;
+        if (_loading > 0) return;
         await Ui.Try(() => Receivers.SetAsync(new JsonObject { ["obs"] = new JsonObject { ["timing"] = Tag(Timing) } }));
     }
 
     async void Exclusive_Toggled(object sender, RoutedEventArgs e)
     {
-        if (_loading) return;
+        if (_loading > 0) return;
         await Ui.Try(() => Receivers.SetAsync(new JsonObject { ["speakers"] = new JsonObject { ["exclusive"] = Exclusive.IsOn } }));
     }
 

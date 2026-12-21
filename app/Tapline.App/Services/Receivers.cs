@@ -40,10 +40,13 @@ public static class Receivers
 
     static void Update(JsonArray list)
     {
+        var before = List;
+        var selected = SelectedId;
         List = list.Select(r => new Item(r!["id"]!.GetValue<string>(), r["name"]!.GetValue<string>(),
             r["receiving"]?.GetValue<bool>() ?? false)).ToList();
         if (_selectedId != null && List.All(r => r.Id != _selectedId)) _selectedId = null;
-        Changed?.Invoke();
+        // called every 2 s while a player is open: only a real change is one
+        if (selected != SelectedId || !before.Select(r => (r.Id, r.Name)).SequenceEqual(List.Select(r => (r.Id, r.Name)))) Changed?.Invoke();
     }
 
     public static async Task<IReadOnlyList<Item>> RefreshAsync()

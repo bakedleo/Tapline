@@ -69,12 +69,30 @@ public static class AppSettings
     static void Set(string key, JsonNode? value, bool notify = true)
     {
         _root[key] = value;
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            File.WriteAllText(FilePath, _root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-        }
-        catch { }
+        // dragging a slider or the mini player sets a value for every pixel: written once it rests
+        lock (SaveGate) _unsaved = _root.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+        SaveTimer.Change(300, System.Threading.Timeout.Infinite);
         if (notify) Changed?.Invoke();
+    }
+
+    static readonly object SaveGate = new();
+    static readonly System.Threading.Timer SaveTimer = new(_ => Flush());
+    static string? _unsaved;
+
+    /// <summary>Writes what is still to be written (also before the app exits).</summary>
+    public static void Flush()
+    {
+        lock (SaveGate)
+        {
+            if (_unsaved == null) return;
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+                File.WriteAllText(FilePath + ".new", _unsaved);
+                File.Move(FilePath + ".new", FilePath, true);   // never half a file
+                _unsaved = null;
+            }
+            catch { }
+        }
     }
 }

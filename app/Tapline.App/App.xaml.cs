@@ -54,7 +54,7 @@ public partial class App : Application
         if (!first)
         {
             // another copy runs: ask it to show its window, and leave
-            SignalShow();
+            if (!argv.Contains("--tray")) SignalShow();
             Exit();
             return;
         }
@@ -89,7 +89,7 @@ public partial class App : Application
         // the tray menu is a Win32 popup menu (ContextMenuMode.PopupMenu): the item doesn't flip IsChecked by itself
         _miniPlayerItem.Click += (_, _) => AppSettings.MiniPlayer = !AppSettings.MiniPlayer;
         var exit = new MenuFlyoutItem { Text = "Exit (reception continues)" };
-        exit.Click += (_, _) => { _tray?.Dispose(); Environment.Exit(0); };
+        exit.Click += (_, _) => Quit();
         menu.Items.Add(open);
         menu.Items.Add(_miniPlayerItem);
         menu.Items.Add(new MenuFlyoutSeparator());
@@ -109,6 +109,14 @@ public partial class App : Application
         // follow light/dark taskbar
         SystemEvents.UserPreferenceChanged += (_, _) =>
             MainWindow?.DispatcherQueue.TryEnqueue(() => { if (_tray != null) _tray.Icon = new System.Drawing.Icon(TrayIconPath()); });
+    }
+
+    /// <summary>Ends the tray app; the service keeps receiving.</summary>
+    public static void Quit()
+    {
+        AppSettings.Flush();
+        (Current as App)?._tray?.Dispose();
+        Environment.Exit(0);
     }
 
     static string TrayIconPath()

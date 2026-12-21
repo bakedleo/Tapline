@@ -6,7 +6,6 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.UI;
 using Tapline.App.Services;
 
@@ -95,7 +94,7 @@ public sealed partial class MiniPlayerWindow : Window
         Shell.RequestedTheme = AppSettings.MiniTheme switch { "light" => ElementTheme.Light, "dark" => ElementTheme.Dark, _ => ElementTheme.Default };
         var dark = Root.ActualTheme == ElementTheme.Dark;
         var text = ParseColor(AppSettings.MiniText) ?? (dark ? Colors.White : Color.FromArgb(255, 26, 26, 26));
-        var accent = ParseColor(AppSettings.MiniAccent) ?? SystemAccent(dark);
+        var accent = ParseColor(AppSettings.MiniAccent) ?? (dark ? Color.FromArgb(255, 0x3E, 0xCF, 0x97) : Color.FromArgb(255, 0x00, 0x87, 0x5A));   // Tapline green
         // every brush in Root.Resources is the accent (slider fills, thumbs, the checked pin) or the text colour
         foreach (var (key, value) in Root.Resources)
         {
@@ -280,12 +279,6 @@ public sealed partial class MiniPlayerWindow : Window
         return Color.FromArgb(255, (byte)(v >> 16), (byte)(v >> 8), (byte)v);
     }
 
-    static Color SystemAccent(bool dark)
-    {
-        var ui = new Windows.UI.ViewManagement.UISettings();
-        return ui.GetColorValue(dark ? Windows.UI.ViewManagement.UIColorType.AccentLight2 : Windows.UI.ViewManagement.UIColorType.AccentDark1);
-    }
-
     // the whole window, see-through (a layered window); 100 = opaque
     void SetWindowOpacity(int percent)
     {
@@ -375,24 +368,10 @@ public sealed partial class MiniPlayerWindow : Window
         if (np.ArtworkVersion != _shownArtwork)
         {
             _shownArtwork = np.ArtworkVersion;
-            _ = ShowArtwork(np.Artwork);
+            ArtBox.Show(np.Artwork);
         }
         _updating = false;
         RenderPosition();
-    }
-
-    async Task ShowArtwork(byte[]? data)
-    {
-        if (data == null) { Art.Source = null; ArtLogo.Visibility = Visibility.Visible; return; }
-        try
-        {
-            var image = new BitmapImage();
-            using var stream = new MemoryStream(data);
-            await image.SetSourceAsync(stream.AsRandomAccessStream());
-            Art.Source = image;
-            ArtLogo.Visibility = Visibility.Collapsed;
-        }
-        catch { Art.Source = null; ArtLogo.Visibility = Visibility.Visible; }
     }
 
     void RenderPosition()

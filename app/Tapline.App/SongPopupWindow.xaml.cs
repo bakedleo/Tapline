@@ -2,7 +2,6 @@ using System.Runtime.InteropServices;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Input;
-using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.Windows.AppNotifications;
 using Microsoft.Windows.AppNotifications.Builder;
 using Tapline.App.Services;
@@ -18,6 +17,8 @@ public sealed partial class SongPopupWindow : Window
     const int WidthDip = 330, HeightDip = 80;
     readonly DispatcherTimer _hide = new();
     bool _hover;
+    bool _showsSong;      // the card shows the song (not the volume)
+    int _shownArtwork = -1;
     static bool _notificationsReady;
 
     public SongPopupWindow()
@@ -32,6 +33,8 @@ public sealed partial class SongPopupWindow : Window
         SetWindowLongPtr(hwnd, -20, GetWindowLongPtr(hwnd, -20) | 0x08000000 | 0x80);   // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
         _hide.Tick += (_, _) => { if (!_hover) { _hide.Stop(); AppWindow.Hide(); } };
         NowPlaying.Instance.TrackChanged += () => DispatcherQueue.TryEnqueue(OnTrackChanged);
+        // the artist or the cover that arrives while the card is up
+        NowPlaying.Instance.Changed += () => DispatcherQueue.TryEnqueue(() => { if (_showsSong && AppWindow.IsVisible && NowPlaying.Instance.Title.Length > 0) ShowSong(); });
     }
 
     void OnTrackChanged()
@@ -41,17 +44,27 @@ public sealed partial class SongPopupWindow : Window
         if (AppSettings.PopupHideFullScreen && FullScreen.AppInFront()) return;
         if (AppSettings.PopupHideWithPlayer && App.MiniPlayerShown) return;
         if (AppSettings.Popup == "windows") { Notify(np); return; }
+        ShowSong();
+        ShowFor(AppSettings.PopupSeconds);
+    }
+
+    void ShowSong()
+    {
+        var np = NowPlaying.Instance;
+        _showsSong = true;
         Caption.Text = "Now playing via AirPlay";
         TitleText.Text = np.Title;
         ArtistText.Text = np.Artist;
         ArtBox.Visibility = Visibility.Visible;
-        _ = ShowArtwork(np.Artwork);
-        ShowFor(AppSettings.PopupSeconds);
+        if (np.ArtworkVersion == _shownArtwork) return;
+        _shownArtwork = np.ArtworkVersion;
+        ArtBox.Show(np.Artwork);
     }
 
     /// <summary>The AirPlay volume after a key press (on-screen level).</summary>
     public void ShowVolume(double db)
     {
+        _showsSong = false;
         Caption.Text = "AirPlay volume";
         TitleText.Text = db <= -144 ? "Muted" : NowPlaying.Percent(db) + "%";
         ArtistText.Text = NowPlaying.Instance.ReceiverName;
@@ -83,20 +96,6 @@ public sealed partial class SongPopupWindow : Window
             y = p.Y - h - m < work.Y ? p.Y + p.Height + m : p.Y - h - m;
         }
         AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(x, y, w, h));
-    }
-
-    async Task ShowArtwork(byte[]? data)
-    {
-        if (data == null) { Art.Source = null; ArtLogo.Visibility = Visibility.Visible; return; }
-        try
-        {
-            var image = new BitmapImage();
-            using var stream = new MemoryStream(data);
-            await image.SetSourceAsync(stream.AsRandomAccessStream());
-            Art.Source = image;
-            ArtLogo.Visibility = Visibility.Collapsed;
-        }
-        catch { Art.Source = null; ArtLogo.Visibility = Visibility.Visible; }
     }
 
     static void Notify(NowPlaying np)

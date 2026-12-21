@@ -39,6 +39,9 @@ namespace tapline::core
         void* m_mapping = nullptr;
         tapline_ring_header* m_header = nullptr;
         std::mutex m_mtx;
+        // the writer's own position: OBS may write to the header, so these are never read back from it
+        int64_t m_writeSeq = 0;
+        uint32_t m_flushEpoch = 0;
     };
 
     // The directory of receivers (Global\TaplineReceivers): ids and names, for the OBS source's list.

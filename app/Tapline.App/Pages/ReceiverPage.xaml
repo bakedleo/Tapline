@@ -8,12 +8,12 @@
         <TextBlock Text="Receiver" Style="{StaticResource PageTitle}" />
         <Border Style="{StaticResource CardBorder}">
             <StackPanel>
-                <c:SettingRow Header="Speaker name" Description="What iPhones and Macs show in the AirPlay list">
+                <c:SettingRow Glyph="&#xE8AC;" Header="Speaker name" Description="What iPhones and Macs show in the AirPlay list">
                     <c:SettingRow.Action>
                         <TextBox x:Name="SpeakerName" Width="220" LostFocus="Name_LostFocus" KeyDown="Name_KeyDown" />
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Appear as" Description="The icon iPhones and Macs show next to the name" Separator="True">
+                <c:SettingRow Glyph="&#xE7F5;" Header="Appear as" Description="The icon iPhones and Macs show next to the name" Separator="True">
                     <c:SettingRow.Action>
                         <ComboBox x:Name="AppearAs" Width="220" SelectionChanged="AppearAs_Changed">
                             <ComboBoxItem Content="Speaker" Tag="speaker" />
@@ -22,10 +22,10 @@
                         </ComboBox>
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="AirPlay 2" Description="Buffered audio, multi-room with other AirPlay 2 speakers" Separator="True">
+                <c:SettingRow Glyph="&#xEC15;" Header="AirPlay 2" Description="Buffered audio, multi-room with other AirPlay 2 speakers" Separator="True">
                     <c:SettingRow.Action><ToggleSwitch x:Name="Ap2" OnContent="" OffContent="" MinWidth="0" Toggled="Toggle_Changed" /></c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="AirPlay 1 (classic)" Description="For older devices and apps" Separator="True">
+                <c:SettingRow Glyph="&#xE704;" Header="AirPlay 1 (classic)" Description="For older devices and apps" Separator="True">
                     <c:SettingRow.Action><ToggleSwitch x:Name="Ap1" OnContent="" OffContent="" MinWidth="0" Toggled="Toggle_Changed" /></c:SettingRow.Action>
                 </c:SettingRow>
             </StackPanel>
@@ -33,22 +33,19 @@
         <TextBlock Text="Access" Style="{StaticResource SectionHeader}" />
         <Border Style="{StaticResource CardBorder}">
             <StackPanel>
-                <c:SettingRow Header="Who can play" Description="A password turns off AirPlay 2 on most receivers">
+                <c:SettingRow Glyph="&#xE716;" Header="Who can play" Description="A password turns off AirPlay 2 on most receivers">
                     <c:SettingRow.Action>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <ComboBox x:Name="Who" Width="250" SelectionChanged="Who_Changed">
                                 <ComboBoxItem Content="Anyone on this network" />
                                 <ComboBoxItem Content="Require password (AirPlay 1 only)" />
                             </ComboBox>
-                            <PasswordBox x:Name="Password" Width="160" PlaceholderText="Password" Visibility="Collapsed" LostFocus="Password_LostFocus" />
+                            <PasswordBox x:Name="Password" Width="160" PlaceholderText="Password" Visibility="Collapsed" LostFocus="Password_LostFocus" KeyDown="Password_KeyDown" />
                         </StackPanel>
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Network adapter" Description="Advertise only on this adapter (coming in a later version)" Separator="True">
-                    <c:SettingRow.Action>
-                        <ComboBox x:Name="Adapter" Width="250" IsEnabled="False" />
-                    </c:SettingRow.Action>
-                </c:SettingRow>
+                <TextBlock x:Name="AccessWarning" Margin="50,0,16,12" FontSize="12.5" TextWrapping="Wrap" Visibility="Collapsed"
+                           Foreground="{ThemeResource SystemFillColorCautionBrush}" />
             </StackPanel>
         </Border>
     </StackPanel>

@@ -7,6 +7,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <limits>
 
 using namespace tapline::core;
 
@@ -74,6 +75,63 @@ TEST(Rpc, CallsAndErrors)
     }
     EXPECT_THROW(client.Call("missing"), RpcError);
     server.Stop();
+}
+
+TEST(Rpc, ClientThatStopsReadingBlocksNobody)
+{
+    const std::wstring name = L"TaplineTest-slow-" + std::to_wstring(::GetCurrentProcessId());
+    RpcServer server(name);
+    server.Start();
+
+    // a hung app: connected and subscribed, but it never reads
+    const std::wstring path = L"\\\\.\\pipe\\" + name;
+    HANDLE hung = INVALID_HANDLE_VALUE;
+
+    for (int i = 0; i < 50 && hung == INVALID_HANDLE_VALUE; ++i)
+    {
+        hung = ::CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (hung == INVALID_HANDLE_VALUE) ::Sleep(20);
+    }
+    ASSERT_NE(hung, INVALID_HANDLE_VALUE);
+    const std::string subscribe = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"events.subscribe\"}\n";
+    DWORD written = 0;
+    ASSERT_TRUE(::WriteFile(hung, subscribe.data(), static_cast<DWORD>(subscribe.size()), &written, nullptr));
+    ::Sleep(200);
+
+    const auto started = ::GetTickCount64();
+    const json big = { { "text", std::string(20000, 'x') } };
+
+    for (int i = 0; i < 6000; ++i)
+    {
+        server.Broadcast("meters", big);
+    }
+    EXPECT_LT(::GetTickCount64() - started, 5000u);
+
+    RpcClient client(name);   // others are still served
+    EXPECT_EQ(client.Call("rpc.ping")["pong"], true);
+    server.Stop();
+    ::CloseHandle(hung);
+}
+
+TEST(AudioRing, SurvivesADamagedHeader)
+{
+    AudioRingWriter writer(false, "test2");
+    HANDLE mapping = ::OpenFileMappingW(FILE_MAP_WRITE, FALSE, TAPLINE_RING_NAME_LOCAL L".test2");
+    ASSERT_NE(mapping, nullptr);
+    auto* header = static_cast<tapline_ring_header*>(::MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, TAPLINE_RING_SIZE));
+    ASSERT_NE(header, nullptr);
+    header->block_count = 0;
+    header->write_seq = 1'000'000'000'000LL;
+    header->fader_gain = std::numeric_limits<float>::quiet_NaN();
+
+    std::vector<float> pcm(480 * 2, 0.5f);
+    writer.Write(pcm.data(), 480, 48000, 2, 0);
+    EXPECT_EQ(header->write_seq, 1);
+    header->flush_epoch = 77;
+    writer.Flush();
+    EXPECT_EQ(header->flush_epoch, 1u);
+    ::UnmapViewOfFile(header);
+    ::CloseHandle(mapping);
 }
 
 TEST(AudioRing, BlocksAndFlush)

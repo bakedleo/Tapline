@@ -8,15 +8,7 @@
         <TextBlock Text="Advanced" Style="{StaticResource PageTitle}" />
         <Border Style="{StaticResource CardBorder}">
             <StackPanel>
-                <c:SettingRow Header="Speaker delay offset" Description="Line up with other AirPlay speakers in the room (comes with multi-room sync)">
-                    <c:SettingRow.Action>
-                        <StackPanel Orientation="Horizontal" Spacing="12">
-                            <Slider Width="180" Minimum="-250" Maximum="250" StepFrequency="5" IsEnabled="False" />
-                            <TextBlock Text="0 ms" MinWidth="56" TextAlignment="Right" VerticalAlignment="Center" Opacity="0.6" />
-                        </StackPanel>
-                    </c:SettingRow.Action>
-                </c:SettingRow>
-                <c:SettingRow Header="Buffering" Description="More buffer is steadier on weak Wi-Fi, less reacts faster (AirPlay 1)" Separator="True">
+                <c:SettingRow Glyph="&#xE823;" Header="Buffering" Description="More buffer is steadier on weak Wi-Fi, less reacts faster (AirPlay 1). A change applies fully from the next connection">
                     <c:SettingRow.Action>
                         <ComboBox x:Name="Latency" Width="200" SelectionChanged="Latency_Changed">
                             <ComboBoxItem Content="Minimal" Tag="minimal" />
@@ -25,7 +17,7 @@
                         </ComboBox>
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="OBS feed timing" Description="&quot;Low latency&quot; plays as soon as audio arrives" Separator="True">
+                <c:SettingRow Glyph="&#xE916;" Header="OBS feed timing" Description="&quot;Low latency&quot; plays as soon as audio arrives" Separator="True">
                     <c:SettingRow.Action>
                         <ComboBox x:Name="Timing" Width="200" SelectionChanged="Timing_Changed">
                             <ComboBoxItem Content="Same as speakers" Tag="speakers" />
@@ -33,7 +25,7 @@
                         </ComboBox>
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Exclusive speaker mode" Description="Bit-perfect, blocks other apps' sound" Separator="True">
+                <c:SettingRow Glyph="&#xE72E;" Header="Exclusive speaker mode" Description="Bit-perfect, blocks other apps' sound" Separator="True">
                     <c:SettingRow.Action><ToggleSwitch x:Name="Exclusive" OnContent="" OffContent="" MinWidth="0" Toggled="Exclusive_Toggled" /></c:SettingRow.Action>
                 </c:SettingRow>
             </StackPanel>
@@ -43,7 +35,7 @@
             <StackPanel x:Name="HealthList" />
         </Border>
         <Border Style="{StaticResource CardBorder}">
-            <c:SettingRow x:Name="LogsRow" Header="Logs" Description="%ProgramData%\Tapline\logs">
+            <c:SettingRow x:Name="LogsRow" Glyph="&#xE8B7;" Header="Logs" Description="%ProgramData%\Tapline\logs">
                 <c:SettingRow.Action><Button Content="Open folder" Click="Logs_Click" /></c:SettingRow.Action>
             </c:SettingRow>
         </Border>

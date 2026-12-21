@@ -18,7 +18,7 @@ public sealed partial class PlayerPage : UserControl, IPage
         WireColor(OutlineIconsColor, () => AppSettings.OutlineColor("icons"), v => AppSettings.SetOutlineColor("icons", v), "Black (default)");
         WireColor(OutlineLinesColor, () => AppSettings.OutlineColor("lines"), v => AppSettings.SetOutlineColor("lines", v), "Black (default)");
         WireColor(OutlineArtColor, () => AppSettings.OutlineColor("art"), v => AppSettings.SetOutlineColor("art", v), "Black (default)");
-        WireColor(AccentColor, () => AppSettings.MiniAccent, v => AppSettings.MiniAccent = v, "Windows accent (default)");
+        WireColor(AccentColor, () => AppSettings.MiniAccent, v => AppSettings.MiniAccent = v, "Tapline green (default)");
         AppSettings.Changed += () => DispatcherQueue.TryEnqueue(() => { if (Visibility == Microsoft.UI.Xaml.Visibility.Visible) Reload(); });
     }
 

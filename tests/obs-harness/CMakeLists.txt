@@ -10,6 +10,8 @@ target_include_directories(TaplineObsHarness PRIVATE ${CMAKE_SOURCE_DIR}/obs-plu
 target_compile_options(TaplineObsHarness PRIVATE /wd4201 /wd4244 /wd4267)
 target_link_libraries(TaplineObsHarness PRIVATE TaplineCore fakeobs gdiplus shlwapi)
 add_dependencies(TaplineObsHarness tapline-airplay)
+# a changed plugin links the harness again, so that the copy below is never an old one
+set_target_properties(TaplineObsHarness PROPERTIES LINK_DEPENDS $<TARGET_FILE:tapline-airplay>)
 # the plugin next to the harness and the fake obs.dll
 add_custom_command(TARGET TaplineObsHarness POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:tapline-airplay> $<TARGET_FILE_DIR:TaplineObsHarness>

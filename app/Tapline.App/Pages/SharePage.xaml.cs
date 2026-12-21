@@ -68,8 +68,14 @@ public sealed partial class SharePage : UserControl, IPage
         JsonUrlRow.Description = JsonUrl + "  (Fetch URL with \"Parse result as JSON\": %song.title%, %song.artist%, %song.link%)";
     }
 
+    string? _shownSong;
+
     void ShowSong(JsonNode? share, string track)
     {
+        // every status (once a second) comes here: rebuild only for something new, so the buttons stay clickable
+        var song = track + "\n" + share?.ToJsonString();
+        if (song == _shownSong) return;
+        _shownSong = song;
         _chat = share?["text"]?.GetValue<string>() ?? "";
         ChatRow.Description = _chat.Length > 0 ? _chat : "What !song answers";
         LinkList.Children.Clear();
@@ -106,7 +112,7 @@ public sealed partial class SharePage : UserControl, IPage
             open.Click += async (_, _) => await Windows.System.Launcher.LaunchUriAsync(new Uri(url));
             action = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { copy, open } };
         }
-        LinkList.Children.Add(new SettingRow { Header = header, Description = description, Action = action, Separator = true });
+        LinkList.Children.Add(new SettingRow { Glyph = "\uE8D6", Header = header, Description = description, Action = action, Separator = true });
     }
 
     static void Copy(string text)

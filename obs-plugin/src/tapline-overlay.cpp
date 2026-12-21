@@ -33,6 +33,10 @@ namespace
     gs_effect_t* g_effect = nullptr;   // draws premultiplied texels with an opacity
 
     enum class Show { Playing, Always, TrackChange, Request };
+    // the sender's new song starts (audio, position) a moment before its title comes: what isn't a new title for
+    // sure waits this long for one before the card shows the song it knows
+    constexpr double TitleWaitSeconds = 3.0;
+    constexpr int64_t OtherSongMs = 1500;   // another length by more than this: another song
     constexpr int64_t JumpMs = 3000;   // the position moved this far from where it should be: a restart or a seek
     enum class Anim { None, Fade, SlideUp, SlideDown, SlideLeft, SlideRight, Scale, Pop };
 
@@ -112,6 +116,9 @@ namespace
         double now = 0;
         double lastPlaying = -1e9;
         double holdUntil = -1e9;
+        double showAt = 0;       // > 0: show then, unless a new title comes first (that shows at once)
+        double titleAt = -1e9;   // when the title last changed
+        bool titleOutdated = false;   // another song plays already, its title is still to come
         double anim = 0;         // 0 hidden .. 1 shown
         bool entering = false;
 
@@ -157,6 +164,8 @@ namespace
         o->artBytes.clear();
         o->playing = false;
         o->hasProgress = false;
+        o->showAt = 0;
+        o->titleOutdated = false;
     }
 
     tapline_meta* OpenMeta(const std::string& id, HANDLE* mappingOut)
@@ -283,7 +292,9 @@ namespace
             return;   // written meanwhile: next tick
         o->seenChange = change;
 
-        if (trackVersion != o->trackVersion || o->firstRead)
+        const bool newTrack = trackVersion != o->trackVersion;
+
+        if (newTrack || o->firstRead)
         {
             o->title = FromUtf8(title);
             o->artist = FromUtf8(artist);
@@ -293,6 +304,9 @@ namespace
             if (!o->firstRead && !o->title.empty())
                 o->holdUntil = o->now + o->s.holdSeconds;
             o->trackVersion = trackVersion;
+            o->titleAt = o->now;
+            o->titleOutdated = false;
+            o->showAt = 0;
             o->contentDirty = true;
         }
         if (newArt)
@@ -305,20 +319,26 @@ namespace
         }
         const bool playing = (flags & TAPLINE_META_PLAYING) != 0;
         const bool hasProgress = (flags & TAPLINE_META_PROGRESS) != 0 && duration > 0;
-        const bool sameTrack = trackVersion == o->trackVersion;
-
-        if (playing && !o->playing && !o->firstRead && !o->title.empty())
-            o->holdUntil = o->now + o->s.holdSeconds;   // playing again after a pause
+        // the title that has just come belongs to what starts now; else a change below may be the next song
+        const bool freshTitle = newTrack || o->now - o->titleAt < TitleWaitSeconds;
+        bool cue = playing && !o->playing;   // playing again after a pause
 
         // the same track from the start again (or a seek): shown as for a new track
-        if (!o->firstRead && sameTrack && hasProgress && o->hasProgress && playing && !o->title.empty())
+        if (hasProgress && o->hasProgress)
         {
+            if (!freshTitle && std::llabs(duration - o->durationMs) > OtherSongMs)
+            {
+                o->titleOutdated = true;
+                o->holdUntil = -1e9;   // a card still up for the last song goes
+            }
+
             const double expected = static_cast<double>(o->positionMs) +
                 (o->playing ? static_cast<double>(at - o->positionAtNs) / 1e6 : 0.0);
 
-            if (std::abs(static_cast<double>(position) - expected) > JumpMs)
-                o->holdUntil = o->now + o->s.holdSeconds;
+            cue |= playing && std::abs(static_cast<double>(position) - expected) > JumpMs;
         }
+        if (cue && !o->firstRead && !freshTitle && !o->title.empty())
+            o->showAt = o->now + TitleWaitSeconds;
         // a chat bot asked for the song (!song)
         if (!o->firstRead && showCount != o->showCount && !o->title.empty() &&
             (o->s.show == Show::Request || (o->s.show == Show::TrackChange && o->s.showOnRequest)))
@@ -556,6 +576,14 @@ namespace
         Connect(o);
         ReadMeta(o);
 
+        if (o->showAt > 0 && o->now >= o->showAt)
+        {
+            o->showAt = 0;
+
+            // no other title came: it is the same song (an outdated title waits for the new one)
+            if (!o->titleOutdated && !o->title.empty())
+                o->holdUntil = o->now + o->s.holdSeconds;
+        }
         if (o->playing)
             o->lastPlaying = o->now;
 

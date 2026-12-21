@@ -5,12 +5,18 @@
 #include <windows.h>
 #include <sddl.h>
 
+#include <condition_variable>
+#include <deque>
+
 namespace tapline::core
 {
     namespace
     {
         constexpr DWORD BufferSize = 64 * 1024;
         constexpr size_t MaxLine = 1024 * 1024;
+        // what may wait for a client that doesn't read (a hung app); past it the client is disconnected
+        constexpr size_t MaxQueuedMessages = 4096;
+        constexpr size_t MaxQueuedBytes = 32 * 1024 * 1024;
 
         // SYSTEM, Administrators, interactive users: read/write; nobody else, no network
         constexpr wchar_t PipeSddl[] = L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)(D;;GA;;;NU)";
@@ -40,15 +46,86 @@ namespace tapline::core
     {
         HANDLE pipe = INVALID_HANDLE_VALUE;
         HANDLE writeEvent = nullptr;
-        std::mutex writeMtx;
         std::atomic_bool subscribed{ false };
         std::atomic_bool closed{ false };
+        std::atomic_bool done{ false };   // its thread has finished
+
+        // the messages to write: Send only queues them (the caller never waits for the client), WriteLoop writes
+        std::mutex queueMtx;
+        std::condition_variable queueCv;
+        std::deque<std::string> queue;
+        size_t queuedBytes = 0;
 
         bool Send(const json& message)
         {
-            const std::string line = message.dump(-1, ' ', false, json::error_handler_t::replace) + "\n";
-            const std::lock_guard<std::mutex> guard(writeMtx);
-            return !closed && WriteAll(pipe, writeEvent, line);
+            std::string line = message.dump(-1, ' ', false, json::error_handler_t::replace) + "\n";
+            bool tooSlow = false;
+            {
+                const std::lock_guard<std::mutex> guard(queueMtx);
+
+                if (closed)
+                {
+                    return false;
+                }
+                tooSlow = queue.size() >= MaxQueuedMessages || (!queue.empty() && queuedBytes + line.size() > MaxQueuedBytes);
+
+                if (!tooSlow)
+                {
+                    queuedBytes += line.size();
+                    queue.push_back(std::move(line));
+                }
+            }
+            if (tooSlow)
+            {
+                spdlog::warn("rpc: a client stopped reading, disconnecting it");
+                Close();
+                return false;
+            }
+            queueCv.notify_one();
+            return true;
+        }
+
+        void WriteLoop()
+        {
+            for (;;)
+            {
+                std::string line;
+                {
+                    std::unique_lock<std::mutex> lock(queueMtx);
+                    queueCv.wait(lock, [this] { return closed || !queue.empty(); });
+
+                    if (closed)
+                    {
+                        return;
+                    }
+                    line = std::move(queue.front());
+                    queue.pop_front();
+                    queuedBytes -= line.size();
+                }
+                if (!WriteAll(pipe, writeEvent, line))
+                {
+                    Close();
+                    return;
+                }
+            }
+        }
+
+        // ends the connection: pending and later reads and writes fail
+        void Close()
+        {
+            {
+                const std::lock_guard<std::mutex> guard(queueMtx);
+
+                if (closed.exchange(true))
+                {
+                    return;
+                }
+                queue.clear();
+                queuedBytes = 0;
+            }
+            queueCv.notify_all();
+            ::CancelIoEx(pipe, nullptr);
+            ::DisconnectNamedPipe(pipe);
         }
 
         ~Client()
@@ -134,19 +211,17 @@ namespace tapline::core
         ::SetEvent(m_stopEvent);
         m_acceptThread.join();
 
-        std::vector<std::thread> threads;
+        std::vector<std::pair<std::shared_ptr<Client>, std::thread>> threads;
         {
             const std::lock_guard<std::mutex> guard(m_mtx);
 
             for (auto& client : m_clients)
             {
-                client->closed = true;
-                ::CancelIoEx(client->pipe, nullptr);
-                ::DisconnectNamedPipe(client->pipe);
+                client->Close();
             }
             threads.swap(m_clientThreads);
         }
-        for (auto& thread : threads)
+        for (auto& [client, thread] : threads)
         {
             if (thread.joinable())
             {
@@ -221,8 +296,18 @@ namespace tapline::core
             client->writeEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
 
             const std::lock_guard<std::mutex> guard(m_mtx);
+
+            // the threads of clients that have left
+            std::erase_if(m_clientThreads, [](auto& entry) {
+                if (!entry.first->done)
+                {
+                    return false;
+                }
+                entry.second.join();
+                return true;
+            });
             m_clients.push_back(client);
-            m_clientThreads.emplace_back([this, client] { ClientLoop(client); });
+            m_clientThreads.emplace_back(client, std::thread([this, client] { ClientLoop(client); }));
         }
         ::CloseHandle(connectEvent);
         ::LocalFree(sd);
@@ -233,6 +318,7 @@ namespace tapline::core
         HANDLE readEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
         std::string buffer;
         std::vector<char> chunk(BufferSize);
+        std::thread writer([&client] { client->WriteLoop(); });
 
         while (!m_stop && !client->closed)
         {
@@ -289,17 +375,19 @@ namespace tapline::core
                 }
                 if (!response.is_null() && !client->Send(response))
                 {
-                    client->closed = true;
                     break;
                 }
             }
         }
-        client->closed = true;
+        client->Close();
+        writer.join();
         ::CloseHandle(readEvent);
-        ::DisconnectNamedPipe(client->pipe);
 
-        const std::lock_guard<std::mutex> guard(m_mtx);
-        std::erase(m_clients, client);
+        {
+            const std::lock_guard<std::mutex> guard(m_mtx);
+            std::erase(m_clients, client);
+        }
+        client->done = true;
     }
 
     json RpcServer::Dispatch(const json& request, Client& client)

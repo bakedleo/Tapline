@@ -70,7 +70,7 @@ namespace tapline::core
         mutable std::mutex m_mtx;
         std::map<std::string, Handler> m_handlers;
         std::vector<std::shared_ptr<Client>> m_clients;
-        std::vector<std::thread> m_clientThreads;
+        std::vector<std::pair<std::shared_ptr<Client>, std::thread>> m_clientThreads;
     };
 
     // a client for tools and tests (the tray app has its own in C#)

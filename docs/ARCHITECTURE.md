@@ -55,7 +55,9 @@ options come from the engine config (`OutputExclusive`, `OutputBufferMs`).
 Each receiver has its own ring `Global\TaplineAudio.<id>`; `Global\TaplineReceivers` lists the receivers (id,
 name, seqlock `change` counter, heartbeat). The OBS source reads the list for its "AirPlay receiver" choice
 (empty = the first one) and opens that receiver's ring. A console run without the privilege for global objects
-falls back to `Local\` names; the plugin tries both. Signed-in users can map the rings read/write (the reader count).
+falls back to `Local\` names; the plugin tries both. Interactively signed-in users can map the audio
+rings read/write (reader count, fader, "OBS is live"); the directory and the now-playing block are read-only for them. The
+writer keeps its own position and never relies on what it reads back from a ring.
 `tests/obs-harness` runs the plugin against a stand-in obs.dll (picking, switching, removing, following the volume).
 
 Senders pick the audio format (AAC or ALAC); Apple Music on iOS sends AAC in buffered mode even for lossless tracks.
@@ -66,7 +68,9 @@ The plugin has a second source, "Tapline Now Playing" (`tapline_now_playing`, ob
 with cover, title, artist (and album), and a progress line when the sender reports its position. The service writes
 each receiver's track, cover and progress to `Global\TaplineMeta.<id>` (audio_ring.h, `tapline_meta`; seqlock,
 cover after a 4 KB header). The card is drawn with GDI+ (overlay-card.cpp) into a texture and redrawn when the content
-or the progress line changes; show rules (while playing, for N seconds on a track change, always), appear/disappear
+or the progress line changes. A sender's next song can start (position, audio) before its title arrives: the card shows
+at once only for a new title; a restart, seek or resume waits 3 s for one, and with another length the known title counts
+as outdated until the next one comes. The show rules (while playing, for N seconds on a track change, always), appear/disappear
 animations and opacity are applied when it is drawn (data/overlay.effect). `tests/obs-harness` also checks the show
 rules and writes preview images (previews\overlay-*.png; copies in docs/images).
 
@@ -137,6 +141,10 @@ for OBS 30-32; OBS 33 loads the new copy first and skips that one. Portable OBS 
 `receivers.remove {receiver}`, `airplay.status`, `airplay.artwork`, `airplay.remote {command}`, `airplay.setVolume {db}`, `airplay.disconnect`,
 `airplay.restart`, `update.status`, `update.check`, `update.install`, `update.rollback`, `audio.devices`, `network.adapters`, `obs.testChime` (the airplay.* and obs.* calls take
 `receiver`, an id; without it, the first one), `events.subscribe`, `rpc.ping`.
+Each client has its own outgoing queue and writer thread; one that stops reading is disconnected (4096 messages or 32 MB).
+`receivers.set` restarts a receiver only for its name, look, protocols and password; speaker device, exclusive mode and
+buffer reach a running session (`OutputOptions::current`), the network buffer applies from the next connection. With
+AirPlay 1 off, `_raop` stays advertised (AirPlay 2 senders look for it) and ANNOUNCE is answered 403.
 Try them with `TaplineService.exe --call METHOD [JSON]`.
 
 ## Status (13 Dec 2026, first build)

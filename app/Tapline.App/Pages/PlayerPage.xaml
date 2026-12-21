@@ -10,12 +10,12 @@
         <TextBlock Text="Mini player" Style="{StaticResource SectionHeader}" />
         <Border Style="{StaticResource CardBorder}">
             <StackPanel>
-                <c:SettingRow Header="Show mini player" Description="Same toggle as the tray icon menu and Ctrl+Alt+M. It stays on screen until you turn it off">
+                <c:SettingRow Glyph="&#xE8A7;" Header="Show mini player" Description="Same toggle as the tray icon menu and Ctrl+Alt+M. It stays on screen until you turn it off">
                     <c:SettingRow.Action>
                         <ToggleSwitch x:Name="ShowPlayer" OnContent="" OffContent="" MinWidth="0" Toggled="Changed" />
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Always on top" Description="It steps behind full-screen apps and games" Separator="True">
+                <c:SettingRow Glyph="&#xE718;" Header="Always on top" Description="It steps behind full-screen apps and games" Separator="True">
                     <c:SettingRow.Action>
                         <ToggleSwitch x:Name="OnTop" OnContent="" OffContent="" MinWidth="0" Toggled="Changed" />
                     </c:SettingRow.Action>
@@ -26,7 +26,7 @@
         <TextBlock Text="Mini player look" Style="{StaticResource SectionHeader}" />
         <Border Style="{StaticResource CardBorder}">
             <StackPanel>
-                <c:SettingRow Header="Theme" Description="Light or dark text and controls">
+                <c:SettingRow Glyph="&#xE793;" Header="Theme" Description="Light or dark text and controls">
                     <c:SettingRow.Action>
                         <ComboBox x:Name="MiniTheme" MinWidth="150" SelectionChanged="Changed">
                             <ComboBoxItem Content="Windows default" Tag="system" />
@@ -35,12 +35,12 @@
                         </ComboBox>
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Background color" Description="Default is the blurred Windows background" Separator="True">
+                <c:SettingRow Glyph="&#xE790;" Header="Background color" Description="Default is the blurred Windows background" Separator="True">
                     <c:SettingRow.Action>
                         <Button x:Name="BgColor" MinWidth="150" HorizontalContentAlignment="Left" />
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Background opacity" Description="0% is fully see-through (the outlines below keep it readable). Below 100% without a background color, the theme's color is used" Separator="True">
+                <c:SettingRow Glyph="&#xE7B3;" Header="Background opacity" Description="0% is fully see-through (the outlines below keep it readable). Below 100% without a background color, the theme's color is used" Separator="True">
                     <c:SettingRow.Action>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <Slider x:Name="BgOpacity" Width="150" Minimum="0" Maximum="100" StepFrequency="5" VerticalAlignment="Center" ValueChanged="Changed" />
@@ -48,17 +48,17 @@
                         </StackPanel>
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Text and icon color" Description="Default follows the theme" Separator="True">
+                <c:SettingRow Glyph="&#xE8D3;" Header="Text and icon color" Description="Default follows the theme" Separator="True">
                     <c:SettingRow.Action>
                         <Button x:Name="TextColor" MinWidth="150" HorizontalContentAlignment="Left" />
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Accent color" Description="The seek and volume bars and the pin. Default is your Windows accent color" Separator="True">
+                <c:SettingRow Glyph="&#xEB42;" Header="Accent color" Description="The seek and volume bars and the pin. Default is Tapline green" Separator="True">
                     <c:SettingRow.Action>
                         <Button x:Name="AccentColor" MinWidth="150" HorizontalContentAlignment="Left" />
                     </c:SettingRow.Action>
                 </c:SettingRow>
-<c:SettingRow Header="Text outline" Description="Like subtitles: the title, artist and times" Separator="True">
+<c:SettingRow Glyph="&#xE8D2;" Header="Text outline" Description="Like subtitles: the title, artist and times" Separator="True">
                     <c:SettingRow.Action>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <Slider x:Name="OutlineTextWidth" Width="110" Minimum="0" Maximum="6" StepFrequency="0.5" VerticalAlignment="Center" ValueChanged="Changed" />
@@ -67,7 +67,7 @@
                         </StackPanel>
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Icon outline" Description="The buttons and the volume icon" Separator="True">
+                <c:SettingRow Glyph="&#xE735;" Header="Icon outline" Description="The buttons and the volume icon" Separator="True">
                     <c:SettingRow.Action>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <Slider x:Name="OutlineIconsWidth" Width="110" Minimum="0" Maximum="6" StepFrequency="0.5" VerticalAlignment="Center" ValueChanged="Changed" />
@@ -76,7 +76,7 @@
                         </StackPanel>
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Line outline" Description="The seek and volume bars" Separator="True">
+                <c:SettingRow Glyph="&#xE9E9;" Header="Line outline" Description="The seek and volume bars" Separator="True">
                     <c:SettingRow.Action>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <Slider x:Name="OutlineLinesWidth" Width="110" Minimum="0" Maximum="6" StepFrequency="0.5" VerticalAlignment="Center" ValueChanged="Changed" />
@@ -85,7 +85,7 @@
                         </StackPanel>
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Album art outline" Description="A frame around the cover" Separator="True">
+                <c:SettingRow Glyph="&#xEB9F;" Header="Album art outline" Description="A frame around the cover" Separator="True">
                     <c:SettingRow.Action>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <Slider x:Name="OutlineArtWidth" Width="110" Minimum="0" Maximum="6" StepFrequency="0.5" VerticalAlignment="Center" ValueChanged="Changed" />
@@ -94,7 +94,7 @@
                         </StackPanel>
                     </c:SettingRow.Action>
                 </c:SettingRow>
-<c:SettingRow Header="Corner rounding" Description="How rounded the background's corners are (with the blurred background: none, small or normal)" Separator="True">
+<c:SettingRow Glyph="&#xE71A;" Header="Corner rounding" Description="How rounded the background's corners are (with the blurred background: none, small or normal)" Separator="True">
                     <c:SettingRow.Action>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <Slider x:Name="Corners" Width="150" Minimum="0" Maximum="30" StepFrequency="1" VerticalAlignment="Center" ValueChanged="Changed" />
@@ -102,7 +102,7 @@
                         </StackPanel>
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Window opacity" Description="Makes the whole mini player see-through" Separator="True">
+                <c:SettingRow Glyph="&#xE7B3;" Header="Window opacity" Description="Makes the whole mini player see-through" Separator="True">
                     <c:SettingRow.Action>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <Slider x:Name="WinOpacity" Width="150" Minimum="20" Maximum="100" StepFrequency="5" VerticalAlignment="Center" ValueChanged="Changed" />
@@ -110,7 +110,7 @@
                         </StackPanel>
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Reset the look" Separator="True">
+                <c:SettingRow Glyph="&#xE777;" Header="Reset the look" Separator="True">
                     <c:SettingRow.Action>
                         <Button Content="Reset to default" Click="ResetLook_Click" />
                     </c:SettingRow.Action>
@@ -121,7 +121,7 @@
         <TextBlock Text="Song change popup" Style="{StaticResource SectionHeader}" />
         <Border Style="{StaticResource CardBorder}">
             <StackPanel>
-                <c:SettingRow Header="Show" Description="When the song changes">
+                <c:SettingRow Glyph="&#xEA8F;" Header="Show" Description="When the song changes">
                     <c:SettingRow.Action>
                         <ComboBox x:Name="PopupMode" MinWidth="220" SelectionChanged="Changed">
                             <ComboBoxItem Content="Tapline popup" Tag="tapline" />
@@ -130,7 +130,7 @@
                         </ComboBox>
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Position" Separator="True">
+                <c:SettingRow Glyph="&#xE819;" Header="Position" Separator="True">
                     <c:SettingRow.Action>
                         <ComboBox x:Name="PopupPosition" MinWidth="220" SelectionChanged="Changed">
                             <ComboBoxItem Content="Above the tray" Tag="tray" />
@@ -139,7 +139,7 @@
                         </ComboBox>
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Show for" Separator="True">
+                <c:SettingRow Glyph="&#xE916;" Header="Show for" Separator="True">
                     <c:SettingRow.Action>
                         <ComboBox x:Name="PopupSeconds" MinWidth="220" SelectionChanged="Changed">
                             <ComboBoxItem Content="3 seconds" Tag="3" />
@@ -148,12 +148,12 @@
                         </ComboBox>
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Hide during full-screen apps and games" Separator="True">
+                <c:SettingRow Glyph="&#xE7FC;" Header="Hide during full-screen apps and games" Separator="True">
                     <c:SettingRow.Action>
                         <ToggleSwitch x:Name="HideFullScreen" OnContent="" OffContent="" MinWidth="0" Toggled="Changed" />
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Hide while the mini player is open" Separator="True">
+                <c:SettingRow Glyph="&#xED1A;" Header="Hide while the mini player is open" Separator="True">
                     <c:SettingRow.Action>
                         <ToggleSwitch x:Name="HideWithPlayer" OnContent="" OffContent="" MinWidth="0" Toggled="Changed" />
                     </c:SettingRow.Action>
@@ -164,17 +164,17 @@
         <TextBlock Text="Keys" Style="{StaticResource SectionHeader}" />
         <Border Style="{StaticResource CardBorder}">
             <StackPanel>
-                <c:SettingRow Header="Media keys control AirPlay" Description="Play/Pause, Next, Previous and Stop, the Windows media flyout and headset buttons, while AirPlay plays">
+                <c:SettingRow Glyph="&#xE768;" Header="Media keys control AirPlay" Description="Play/Pause, Next, Previous and Stop, the Windows media flyout and headset buttons, while AirPlay plays">
                     <c:SettingRow.Action>
                         <ToggleSwitch x:Name="MediaKeys" OnContent="" OffContent="" MinWidth="0" Toggled="Changed" />
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Hotkeys" Description="Ctrl+Alt+M shows or hides the mini player; Ctrl+Alt+Up and Ctrl+Alt+Down change the AirPlay volume" Separator="True">
+                <c:SettingRow Glyph="&#xE765;" Header="Hotkeys" Description="Ctrl+Alt+M shows or hides the mini player; Ctrl+Alt+Up and Ctrl+Alt+Down change the AirPlay volume" Separator="True">
                     <c:SettingRow.Action>
                         <ToggleSwitch x:Name="Hotkeys" OnContent="" OffContent="" MinWidth="0" Toggled="Changed" />
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Volume keys change the AirPlay volume" Description="Only while AirPlay audio is received; otherwise they stay with Windows. Uses a keyboard hook, which some anti-cheat software flags" Separator="True">
+                <c:SettingRow Glyph="&#xE767;" Header="Volume keys change the AirPlay volume" Description="Only while AirPlay audio is received; otherwise they stay with Windows. Uses a keyboard hook, which some anti-cheat software flags" Separator="True">
                     <c:SettingRow.Action>
                         <ToggleSwitch x:Name="VolumeKeys" OnContent="" OffContent="" MinWidth="0" Toggled="Changed" />
                     </c:SettingRow.Action>

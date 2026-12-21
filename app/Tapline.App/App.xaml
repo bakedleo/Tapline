@@ -39,6 +39,14 @@
                 <Setter Property="Padding" Value="8,2" />
                 <Setter Property="Background" Value="{ThemeResource SystemFillColorSuccessBackgroundBrush}" />
             </Style>
+            <Style x:Key="PillNeutral" TargetType="Border" BasedOn="{StaticResource Pill}">
+                <Setter Property="Background" Value="{ThemeResource ControlFillColorTertiaryBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource ControlStrokeColorDefaultBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+            </Style>
+            <Style x:Key="PillCaution" TargetType="Border" BasedOn="{StaticResource Pill}">
+                <Setter Property="Background" Value="{ThemeResource SystemFillColorCautionBackgroundBrush}" />
+            </Style>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

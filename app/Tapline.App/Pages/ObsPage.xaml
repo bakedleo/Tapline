@@ -9,12 +9,12 @@
         <InfoBar x:Name="Notice" IsClosable="True" Margin="0,0,0,8" />
         <Border Style="{StaticResource CardBorder}">
             <StackPanel>
-                <c:SettingRow x:Name="ObsRow" Header="OBS Studio">
+                <c:SettingRow x:Name="ObsRow" Glyph="&#xE714;" Header="OBS Studio">
                     <c:SettingRow.Action>
-                        <Border Style="{StaticResource Pill}"><TextBlock x:Name="ObsPill" FontSize="12" FontWeight="SemiBold" /></Border>
+                        <Border x:Name="ObsBox" Style="{StaticResource PillNeutral}"><TextBlock x:Name="ObsPill" FontSize="12" FontWeight="SemiBold" /></Border>
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow x:Name="PluginRow" Header="Tapline AirPlay plugin" Separator="True">
+                <c:SettingRow x:Name="PluginRow" Glyph="&#xEA86;" Header="Tapline AirPlay plugin" Separator="True">
                     <c:SettingRow.Action>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <Button x:Name="InstallButton" Content="Install" Click="Install_Click" />
@@ -22,7 +22,7 @@
                         </StackPanel>
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow x:Name="SourcesRow" Header="Sources using Tapline" Description="Reported by the plugin when OBS runs" Separator="True">
+                <c:SettingRow x:Name="SourcesRow" Glyph="&#xE8FD;" Header="Sources using Tapline" Description="Reported by the plugin when OBS runs" Separator="True">
                     <c:SettingRow.Action><TextBlock x:Name="SourcesText" Text="–" /></c:SettingRow.Action>
                 </c:SettingRow>
             </StackPanel>
@@ -31,7 +31,7 @@
         <TextBlock Text="Portable OBS" Style="{StaticResource SectionHeader}" />
         <Border Style="{StaticResource CardBorder}">
             <StackPanel x:Name="PortableList">
-                <c:SettingRow Header="Add to portable OBS…" Description="Pick the folder that contains bin\64bit\obs64.exe">
+                <c:SettingRow Glyph="&#xE8F4;" Header="Add to portable OBS…" Description="Pick the folder that contains bin\64bit\obs64.exe">
                     <c:SettingRow.Action>
                         <Button Content="Choose folder" Style="{StaticResource AccentButtonStyle}" Click="AddPortable_Click" />
                     </c:SettingRow.Action>
@@ -41,7 +41,7 @@
 
         <TextBlock Text="How to use it" Style="{StaticResource SectionHeader}" />
         <Border Style="{StaticResource CardBorder}">
-            <c:SettingRow Header="In OBS: Sources → + → Tapline AirPlay" Description="Then use OBS's own fader, filters and monitoring as usual">
+            <c:SettingRow Glyph="&#xE946;" Header="In OBS: Sources → + → Tapline AirPlay" Description="Then use OBS's own fader, filters and monitoring as usual">
                 <c:SettingRow.Action><Button Content="Play test chime" Click="Chime_Click" /></c:SettingRow.Action>
             </c:SettingRow>
         </Border>

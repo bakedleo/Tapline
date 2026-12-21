@@ -83,7 +83,9 @@ public sealed class ServiceClient : IDisposable
             }
             else if (message["method"]?.GetValue<string>() is string method)
             {
-                Notification?.Invoke(method, message["params"]?.DeepClone());
+                // a handler's mistake must not end the connection
+                try { Notification?.Invoke(method, message["params"]?.DeepClone()); }
+                catch (Exception e) { App.LogError("notification " + method, e); }
             }
         }
     }
@@ -112,6 +114,10 @@ public sealed class ServiceClient : IDisposable
             if (_writer == null) throw new ServiceException("The Tapline service is not running.");
             await _writer.WriteLineAsync(message.ToJsonString());
         }
+        catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException)
+        {
+            throw new ServiceException("The Tapline service is not running.");   // it stopped a moment ago
+        }
         finally { _writeLock.Release(); }
     }
 
@@ -121,7 +127,15 @@ public sealed class ServiceClient : IDisposable
         var id = Interlocked.Increment(ref _nextId);
         var tcs = new TaskCompletionSource<JsonNode?>(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_pending) { _pending[id] = tcs; }
-        await SendAsync(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["method"] = method, ["params"] = parameters ?? new JsonObject() });
+        try
+        {
+            await SendAsync(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["method"] = method, ["params"] = parameters ?? new JsonObject() });
+        }
+        catch
+        {
+            lock (_pending) { _pending.Remove(id); }
+            throw;
+        }
         var done = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs));
         if (done != tcs.Task)
         {

@@ -26,7 +26,7 @@
         <TextBlock Text="Settings" Style="{StaticResource SectionHeader}" />
         <Border Style="{StaticResource CardBorder}">
             <StackPanel>
-                <c:SettingRow x:Name="CheckRow" Header="Check for updates" Description="Never checked">
+                <c:SettingRow x:Name="CheckRow" Glyph="&#xE895;" Header="Check for updates" Description="Never checked">
                     <c:SettingRow.Action>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <ComboBox x:Name="CheckFrequency" MinWidth="140" SelectionChanged="Setting_Changed">
@@ -38,7 +38,7 @@
                         </StackPanel>
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="When an update is found" Separator="True">
+                <c:SettingRow Glyph="&#xE896;" Header="When an update is found" Separator="True">
                     <c:SettingRow.Action>
                         <ComboBox x:Name="Mode" MinWidth="260" SelectionChanged="Setting_Changed">
                             <ComboBoxItem Content="Install when nothing is playing" Tag="install" />
@@ -47,7 +47,7 @@
                         </ComboBox>
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Channel" Description="Pre-releases are for testing. Every Tapline release so far is a pre-release" Separator="True">
+                <c:SettingRow Glyph="&#xE8EC;" Header="Channel" Description="Pre-releases are for testing. Every Tapline release so far is a pre-release" Separator="True">
                     <c:SettingRow.Action>
                         <ComboBox x:Name="Channel" MinWidth="180" SelectionChanged="Setting_Changed">
                             <ComboBoxItem Content="Pre-releases" Tag="prerelease" />
@@ -55,7 +55,7 @@
                         </ComboBox>
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow x:Name="PreviousRow" Header="Previous version" Description="None kept yet" Separator="True">
+                <c:SettingRow x:Name="PreviousRow" Glyph="&#xE81C;" Header="Previous version" Description="None kept yet" Separator="True">
                     <c:SettingRow.Action>
                         <Button x:Name="RollbackButton" Content="Reinstall previous version" IsEnabled="False" Click="Rollback_Click" />
                     </c:SettingRow.Action>

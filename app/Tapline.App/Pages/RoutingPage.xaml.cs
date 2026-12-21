@@ -16,6 +16,7 @@ public sealed partial class RoutingPage : UserControl, IPage
     {
         InitializeComponent();
         ServiceClient.Instance.Notification += OnNotification;
+        ServiceClient.Instance.ConnectionChanged += connected => { if (!connected) DispatcherQueue.TryEnqueue(() => SpeakerMeter.Value = ObsMeter.Value = 0); };
     }
 
     void OnNotification(string method, JsonNode? p)

@@ -1202,6 +1202,13 @@ void RaopServer::Run() noexcept
 							}
 						}
 					}
+					else if (request.method == "ANNOUNCE"s && !VariantValue::Key("EnableAirPlay1").TryGet<bool>(m_config).value_or(true))
+					{
+						// Tapline: "AirPlay 1" is switched off. The _raop service stays advertised (AirPlay 2 senders
+						// look for it, too), but an AirPlay 1 session (only those ANNOUNCE) is refused
+						spdlog::info("AirPlay 1 is switched off: refused a session from {}", request.remote_addr);
+						response.status = 403;
+					}
 					else if (request.method == "ANNOUNCE"s)
 					{
 						map<string, string, httplib::detail::ci> mapKeyValue;

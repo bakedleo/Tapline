@@ -5,6 +5,7 @@
 #include <sddl.h>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 
 namespace tapline::core
@@ -12,7 +13,16 @@ namespace tapline::core
     namespace
     {
         // SYSTEM and Administrators: all; everyone signed in (OBS runs as the user): read
-        constexpr wchar_t RingSddl[] = L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GR;;;AU)";
+        constexpr wchar_t ReadOnlySddl[] = L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GR;;;AU)";
+        // the audio rings: the OBS source also writes back (that it is open, its fader, that OBS is live), so
+        // interactively signed-in users may write; AudioRingWriter trusts nothing it reads from there
+        constexpr wchar_t RingSddl[] = L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GR;;;AU)(A;;GRGW;;;IU)";
+
+        // as tapline_ring_block, without the header's block count
+        tapline_block* RingBlock(tapline_ring_header* header, int64_t seq) noexcept
+        {
+            return &reinterpret_cast<tapline_block*>(header + 1)[static_cast<uint64_t>(seq) % TAPLINE_RING_BLOCKS];
+        }
     }
 
     int64_t SteadyNowNs() noexcept
@@ -22,10 +32,10 @@ namespace tapline::core
 
     namespace
     {
-        void* CreateShared(const std::wstring& name, uint64_t size)
+        void* CreateShared(const std::wstring& name, uint64_t size, const wchar_t* sddl = ReadOnlySddl)
         {
             PSECURITY_DESCRIPTOR sd = nullptr;
-            ::ConvertStringSecurityDescriptorToSecurityDescriptorW(RingSddl, SDDL_REVISION_1, &sd, nullptr);
+            ::ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, nullptr);
             SECURITY_ATTRIBUTES sa{ sizeof(sa), sd, FALSE };
             void* mapping = ::CreateFileMappingW(INVALID_HANDLE_VALUE, sd ? &sa : nullptr, PAGE_READWRITE,
                 static_cast<DWORD>(size >> 32), static_cast<DWORD>(size), name.c_str());
@@ -282,7 +292,7 @@ namespace tapline::core
         }
         lastSeq = seq;
         gain = m_header->fader_gain;
-        return true;
+        return std::isfinite(gain);
     }
 
     void NowPlayingWriter::RequestShow() noexcept
@@ -302,7 +312,7 @@ namespace tapline::core
         const uint64_t size = TAPLINE_RING_SIZE;
         const std::wstring name = std::wstring(global ? TAPLINE_RING_NAME_GLOBAL : TAPLINE_RING_NAME_LOCAL) + L"." +
             std::wstring(id.begin(), id.end());   // ids are [0-9a-z]
-        m_mapping = CreateShared(name, size);
+        m_mapping = CreateShared(name, size, RingSddl);
 
         if (!m_mapping)
         {
@@ -328,7 +338,7 @@ namespace tapline::core
 
         for (uint32_t i = 0; i < TAPLINE_RING_BLOCKS; ++i)
         {
-            tapline_ring_block(m_header, i)->seq = TAPLINE_SEQ_WRITING;
+            RingBlock(m_header, i)->seq = TAPLINE_SEQ_WRITING;
         }
         std::atomic_thread_fence(std::memory_order_release);
         m_header->magic = TAPLINE_RING_MAGIC;
@@ -361,8 +371,8 @@ namespace tapline::core
         while (frames)
         {
             const uint32_t count = static_cast<uint32_t>(std::min<size_t>(frames, TAPLINE_BLOCK_FRAMES));
-            const int64_t seq = m_header->write_seq;
-            tapline_block* block = tapline_ring_block(m_header, seq);
+            const int64_t seq = m_writeSeq;
+            tapline_block* block = RingBlock(m_header, seq);
 
             block->seq = TAPLINE_SEQ_WRITING;
             std::atomic_thread_fence(std::memory_order_release);
@@ -372,7 +382,7 @@ namespace tapline::core
             block->channels = outChannels;
             block->flags = silent ? TAPLINE_BLOCK_SILENT : 0;
             block->frames = count;
-            block->flush_epoch = m_header->flush_epoch;
+            block->flush_epoch = m_flushEpoch;
 
             if (channels == outChannels)
             {
@@ -390,7 +400,8 @@ namespace tapline::core
             }
             std::atomic_thread_fence(std::memory_order_release);
             block->seq = seq;
-            m_header->write_seq = seq + 1;
+            m_writeSeq = seq + 1;
+            m_header->write_seq = m_writeSeq;
 
             samples += static_cast<size_t>(count) * channels;
             frames -= count;
@@ -405,9 +416,9 @@ namespace tapline::core
             return;
         }
         const std::lock_guard<std::mutex> guard(m_mtx);
-        m_header->flush_seq = m_header->write_seq;
+        m_header->flush_seq = m_writeSeq;
         std::atomic_thread_fence(std::memory_order_release);
-        m_header->flush_epoch = m_header->flush_epoch + 1;
+        m_header->flush_epoch = ++m_flushEpoch;
     }
 
     void AudioRingWriter::SetFlags(uint32_t set, uint32_t clear) noexcept

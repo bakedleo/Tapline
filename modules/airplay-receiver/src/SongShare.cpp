@@ -715,7 +715,12 @@ namespace tapline::airplay
 
             if (client == INVALID_SOCKET)
             {
-                return;   // closed by Stop()
+                if (m_http != listener)
+                {
+                    return;   // closed by Stop()
+                }
+                ::Sleep(100);   // a client that gave up, or no sockets left for a moment
+                continue;
             }
             DWORD timeout = 2000;
             ::setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
@@ -740,6 +745,7 @@ namespace tapline::airplay
             line >> method >> target;
 
             if (method == "GET" || method == "HEAD")
+            try
             {
                 std::string path = target;
                 std::map<std::string, std::string> query;
@@ -757,15 +763,13 @@ namespace tapline::airplay
                         query[UrlDecode(pair.substr(0, eq))] = eq == std::string::npos ? "" : UrlDecode(pair.substr(eq + 1));
                     }
                 }
-                try
-                {
-                    body = Answer(path, query, type, status);
-                }
-                catch (const std::exception& e)
-                {
-                    status = 500;
-                    body = e.what();
-                }
+                body = Answer(path, query, type, status);
+            }
+            catch (const std::exception& e)
+            {
+                status = 500;
+                type = "text/plain; charset=utf-8";
+                body = e.what();
             }
             const char* reason = status == 200 ? "OK" : status == 404 ? "Not Found" : status == 500 ? "Internal Server Error" : "Bad Request";
             std::string response = "HTTP/1.1 " + std::to_string(status) + " " + reason + "\r\nContent-Type: " + type +
@@ -795,11 +799,19 @@ namespace tapline::airplay
 
             if (n < 0)
             {
-                if (::WSAGetLastError() == WSAECONNRESET)
+                if (m_udp != socket)
                 {
-                    continue;   // an earlier reply's port was closed: not an error of this socket
+                    return;   // closed by Stop()
                 }
-                return;   // closed by Stop()
+                // not the end of this socket: an earlier reply's port was closed (WSAECONNRESET), or a datagram
+                // too big for a request (WSAEMSGSIZE)
+                const int error = ::WSAGetLastError();
+
+                if (error != WSAECONNRESET && error != WSAEMSGSIZE)
+                {
+                    ::Sleep(100);
+                }
+                continue;
             }
             // a JSON request { "request": "song" | "receivers", "receiver": "...", "format": "json" | "text" },
             // or plain text: "song", "!song", "song <receiver>", "receivers"
@@ -809,9 +821,14 @@ namespace tapline::airplay
 
             if (request.is_object())
             {
-                kind = request.value("request", "song");
-                receiver = request.value("receiver", "");
-                format = request.value("format", "json");
+                // a value that isn't text counts as missing (anyone who reaches the port can send anything)
+                const auto word = [&](const char* key, const char* missing) {
+                    const auto it = request.find(key);
+                    return it != request.end() && it->is_string() ? it->get<std::string>() : std::string(missing);
+                };
+                kind = word("request", "song");
+                receiver = word("receiver", "");
+                format = word("format", "json");
             }
             else
             {

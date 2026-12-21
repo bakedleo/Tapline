@@ -34,7 +34,9 @@
             </NavigationView.MenuItems>
             <Grid>
                 <InfoBar x:Name="ServiceBar" VerticalAlignment="Top" Margin="26,8,26,0" Severity="Warning" IsClosable="False"
-                         Title="The Tapline service is not running" Message="Settings can't be changed until it runs again." />
+                         Title="The Tapline service is not running" Message="Settings can't be changed until it runs again.">
+                    <InfoBar.ActionButton><Button x:Name="StartService" Content="Start service" Click="StartService_Click" /></InfoBar.ActionButton>
+                </InfoBar>
                 <ScrollViewer x:Name="Scroller" Padding="26,18,26,24">
                     <Grid MaxWidth="900" HorizontalAlignment="Stretch">
                         <Grid.RowDefinitions>
@@ -44,7 +46,7 @@
                         <!-- the receiver the pages show; Add and Remove manage the list (1 to 10) -->
                         <StackPanel x:Name="ReceiverBar" Orientation="Horizontal" Spacing="8" Margin="0,0,0,10">
                             <TextBlock Text="Receiver" VerticalAlignment="Center" Opacity="0.75" />
-                            <ComboBox x:Name="ReceiverPicker" MinWidth="240" DisplayMemberPath="Name" SelectionChanged="ReceiverPicker_Changed" />
+                            <ComboBox x:Name="ReceiverPicker" AutomationProperties.Name="Receiver" MinWidth="240" DisplayMemberPath="Name" SelectionChanged="ReceiverPicker_Changed" />
                             <Button x:Name="AddReceiver" Click="AddReceiver_Click" ToolTipService.ToolTip="Add an AirPlay receiver">
                                 <StackPanel Orientation="Horizontal" Spacing="6"><SymbolIcon Symbol="Add" /><TextBlock Text="Add" /></StackPanel>
                             </Button>

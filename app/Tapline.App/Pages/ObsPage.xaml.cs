@@ -8,6 +8,20 @@ namespace Tapline.App.Pages;
 
 public sealed partial class ObsPage : UserControl, IPage
 {
+    readonly Dictionary<string, int> _sources = new();   // by receiver: the page counts them all
+
+    void ShowSources()
+    {
+        var count = _sources.Where(s => Receivers.List.Any(r => r.Id == s.Key)).Sum(s => s.Value);
+        SourcesText.Text = count == 0 ? "none open" : count == 1 ? "1 source" : $"{count} sources";
+    }
+
+    void ShowPill(string text, string style)
+    {
+        ObsPill.Text = text;
+        ObsBox.Style = (Style)Application.Current.Resources[style];
+    }
+
     public ObsPage()
     {
         InitializeComponent();
@@ -16,10 +30,11 @@ public sealed partial class ObsPage : UserControl, IPage
             if (method == "meters" && p != null)
                 DispatcherQueue.TryEnqueue(() =>
                 {
-                    var readers = p["obsReaders"]?.GetValue<int>() ?? 0;
-                    SourcesText.Text = readers == 0 ? "none open" : readers == 1 ? "1 source" : $"{readers} sources";
+                    _sources[p["receiver"]?.GetValue<string>() ?? ""] = p["obsReaders"]?.GetValue<int>() ?? 0;
+                    ShowSources();
                 });
         };
+        ServiceClient.Instance.ConnectionChanged += connected => { if (!connected) DispatcherQueue.TryEnqueue(() => { _sources.Clear(); ShowSources(); }); };
     }
 
     public void Reload()
@@ -29,13 +44,14 @@ public sealed partial class ObsPage : UserControl, IPage
         {
             ObsRow.Header = "OBS Studio";
             ObsRow.Description = "Not found. The plugin can still be installed: OBS picks it up when you install it.";
-            ObsPill.Text = "Not installed";
+            ShowPill("Not installed", "PillNeutral");
         }
         else
         {
             ObsRow.Header = $"OBS Studio {obs.Version}";
             ObsRow.Description = $"Installed in {obs.Directory} · {(obs.Running ? "running" : "not running")}";
-            ObsPill.Text = ObsManager.IsTested(obs.Version) ? "Detected" : "Untested version";
+            if (ObsManager.IsTested(obs.Version)) ShowPill("Detected", "Pill");
+            else ShowPill("Untested version", "PillCaution");
         }
 
         var installed = ObsManager.InstalledVersion(ObsManager.SharedDll);
@@ -69,6 +85,7 @@ public sealed partial class ObsPage : UserControl, IPage
             var version = ObsManager.PortableVersion(dir);
             PortableList.Children.Insert(index++, new SettingRow
             {
+                Glyph = "\uE8B7",
                 Header = dir,
                 Description = version != null ? $"Plugin {version}, kept up to date by Tapline" : "Plugin missing: add it again",
                 Action = remove,

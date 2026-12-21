@@ -13,7 +13,13 @@ public sealed partial class MainWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleBar);
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Tapline.ico"));
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(1040, 760));
+        var scale = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)) / 96.0;
+        AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(1040 * scale), (int)(760 * scale)));
+        if (AppWindow.Presenter is OverlappedPresenter presenter)
+        {
+            presenter.PreferredMinimumWidth = (int)(760 * scale);
+            presenter.PreferredMinimumHeight = (int)(480 * scale);
+        }
 
         // closing the window only hides it: reception goes on in the service, the tray icon stays
         AppWindow.Closing += (s, e) => { e.Cancel = true; AppWindow.Hide(); };
@@ -31,6 +37,16 @@ public sealed partial class MainWindow : Window
         if (connected) _ = LoadReceivers();
     }
 
+    async void StartService_Click(object sender, RoutedEventArgs e)
+    {
+        StartService.IsEnabled = false;
+        var error = await ServiceControl.StartAsync();
+        StartService.IsEnabled = true;
+        ServiceBar.Message = error.Length > 0 ? error : "Settings can't be changed until it runs again.";
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
+
     bool _showingReceivers;
     string? _shownId;
 
@@ -46,8 +62,10 @@ public sealed partial class MainWindow : Window
     {
         _showingReceivers = true;
         var list = Receivers.List;
-        ReceiverPicker.ItemsSource = list.ToList();
-        ReceiverPicker.SelectedItem = list.FirstOrDefault(r => r.Id == Receivers.SelectedId);
+        // new items close an open list: only when they differ
+        if (ReceiverPicker.ItemsSource is not List<Receivers.Item> shown || !shown.Select(r => (r.Id, r.Name)).SequenceEqual(list.Select(r => (r.Id, r.Name))))
+            ReceiverPicker.ItemsSource = list.ToList();
+        ReceiverPicker.SelectedItem = ((List<Receivers.Item>)ReceiverPicker.ItemsSource).FirstOrDefault(r => r.Id == Receivers.SelectedId);
         AddReceiver.IsEnabled = list.Count < Receivers.Max;
         RemoveReceiver.IsEnabled = list.Count > 1;
         _showingReceivers = false;

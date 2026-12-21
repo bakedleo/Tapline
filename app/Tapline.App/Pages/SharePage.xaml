@@ -10,7 +10,7 @@
         <TextBlock Text="Now playing on this receiver" Style="{StaticResource SectionHeader}" />
         <Border Style="{StaticResource CardBorder}">
             <StackPanel>
-                <c:SettingRow x:Name="ChatRow" Header="Chat message" Description="What !song answers">
+                <c:SettingRow x:Name="ChatRow" Glyph="&#xE8BD;" Header="Chat message" Description="What !song answers">
                     <c:SettingRow.Action><Button Content="Copy" Click="CopyChat_Click" /></c:SettingRow.Action>
                 </c:SettingRow>
                 <StackPanel x:Name="LinkList" />
@@ -20,10 +20,10 @@
         <TextBlock Text="Apple Music link" Style="{StaticResource SectionHeader}" />
         <Border Style="{StaticResource CardBorder}">
             <StackPanel>
-                <c:SettingRow Header="Look up the Apple Music link" Description="Sends the title and artist to Apple's catalogue search">
+                <c:SettingRow Glyph="&#xE721;" Header="Look up the Apple Music link" Description="Sends the title and artist to Apple's catalogue search">
                     <c:SettingRow.Action><ToggleSwitch x:Name="Lookup" OnContent="" OffContent="" MinWidth="0" Toggled="Lookup_Toggled" /></c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Country" Description="Two letters, such as US or GB. Empty: this PC's region" Separator="True">
+                <c:SettingRow Glyph="&#xE774;" Header="Country" Description="Two letters, such as US or GB. Empty: this PC's region" Separator="True">
                     <c:SettingRow.Action><TextBox x:Name="Country" Width="80" MaxLength="2" LostFocus="Text_LostFocus" /></c:SettingRow.Action>
                 </c:SettingRow>
             </StackPanel>
@@ -32,13 +32,13 @@
         <TextBlock Text="Chat messages" Style="{StaticResource SectionHeader}" />
         <Border Style="{StaticResource CardBorder}">
             <StackPanel>
-                <c:SettingRow Header="With a link" Description="{}{title} {artist} {album} {link} {receiver}">
+                <c:SettingRow Glyph="&#xE71B;" Header="With a link" Description="{}{title} {artist} {album} {link} {receiver}">
                     <c:SettingRow.Action><TextBox x:Name="ChatText" Width="380" LostFocus="Text_LostFocus" /></c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Without a link" Separator="True">
+                <c:SettingRow Glyph="&#xE8D2;" Header="Without a link" Separator="True">
                     <c:SettingRow.Action><TextBox x:Name="ChatTextNoLink" Width="380" LostFocus="Text_LostFocus" /></c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Nothing playing" Separator="True">
+                <c:SettingRow Glyph="&#xE74F;" Header="Nothing playing" Separator="True">
                     <c:SettingRow.Action><TextBox x:Name="NotPlaying" Width="380" LostFocus="Text_LostFocus" /></c:SettingRow.Action>
                 </c:SettingRow>
             </StackPanel>
@@ -47,7 +47,7 @@
         <TextBlock Text="Song API for chat bots (Streamer.bot and others)" Style="{StaticResource SectionHeader}" />
         <Border Style="{StaticResource CardBorder}">
             <StackPanel>
-                <c:SettingRow Header="HTTP" Description="Streamer.bot: a Fetch URL sub-action on the address below">
+                <c:SettingRow Glyph="&#xE774;" Header="HTTP" Description="Streamer.bot: a Fetch URL sub-action on the address below">
                     <c:SettingRow.Action>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <NumberBox x:Name="HttpPort" Width="110" Minimum="1024" Maximum="65535" SpinButtonPlacementMode="Hidden" LostFocus="Text_LostFocus" />
@@ -55,7 +55,7 @@
                         </StackPanel>
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="UDP" Description="Send &quot;!song&quot; or {&quot;request&quot;:&quot;song&quot;}; the answer comes back to the sender" Separator="True">
+                <c:SettingRow Glyph="&#xE968;" Header="UDP" Description="Send &quot;!song&quot; or {&quot;request&quot;:&quot;song&quot;}; the answer comes back to the sender" Separator="True">
                     <c:SettingRow.Action>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <NumberBox x:Name="UdpPort" Width="110" Minimum="1024" Maximum="65535" SpinButtonPlacementMode="Hidden" LostFocus="Text_LostFocus" />
@@ -63,13 +63,13 @@
                         </StackPanel>
                     </c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Allow other computers" Description="Off: only apps on this PC can ask (a bot on another PC needs this on)" Separator="True">
+                <c:SettingRow Glyph="&#xE7F4;" Header="Allow other computers" Description="Off: only apps on this PC can ask (a bot on another PC needs this on)" Separator="True">
                     <c:SettingRow.Action><ToggleSwitch x:Name="Lan" OnContent="" OffContent="" MinWidth="0" Toggled="Api_Toggled" /></c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow x:Name="UrlRow" Header="Chat text address" Description="" Separator="True">
+                <c:SettingRow x:Name="UrlRow" Glyph="&#xE71B;" Header="Chat text address" Description="" Separator="True">
                     <c:SettingRow.Action><Button Content="Copy" Click="CopyUrl_Click" /></c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow x:Name="JsonUrlRow" Header="JSON address" Description="" Separator="True">
+                <c:SettingRow x:Name="JsonUrlRow" Glyph="&#xE943;" Header="JSON address" Description="" Separator="True">
                     <c:SettingRow.Action><Button Content="Copy" Click="CopyJsonUrl_Click" /></c:SettingRow.Action>
                 </c:SettingRow>
             </StackPanel>
@@ -78,13 +78,13 @@
         <TextBlock Text="Tell Streamer.bot when the track changes" Style="{StaticResource SectionHeader}" />
         <Border Style="{StaticResource CardBorder}">
             <StackPanel>
-                <c:SettingRow Header="Run a Streamer.bot action on each new track" Description="Through Streamer.bot's UDP server (Servers/Clients &gt; UDP Server); the song's values are the action's arguments">
+                <c:SettingRow Glyph="&#xE945;" Header="Run a Streamer.bot action on each new track" Description="Through Streamer.bot's UDP server (Servers/Clients &gt; UDP Server); the song's values are the action's arguments">
                     <c:SettingRow.Action><ToggleSwitch x:Name="AnnounceEnabled" OnContent="" OffContent="" MinWidth="0" Toggled="Api_Toggled" /></c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Action name" Separator="True">
+                <c:SettingRow Glyph="&#xE8AC;" Header="Action name" Separator="True">
                     <c:SettingRow.Action><TextBox x:Name="AnnounceAction" Width="240" LostFocus="Text_LostFocus" /></c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Streamer.bot address" Description="Host and UDP port (Streamer.bot's default is 4242)" Separator="True">
+                <c:SettingRow Glyph="&#xE968;" Header="Streamer.bot address" Description="Host and UDP port (Streamer.bot's default is 4242)" Separator="True">
                     <c:SettingRow.Action>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <TextBox x:Name="AnnounceHost" Width="160" LostFocus="Text_LostFocus" />

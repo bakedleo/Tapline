@@ -21,10 +21,16 @@ public sealed class NowPlaying
     public string Artist { get; private set; } = "";
     public string Album { get; private set; } = "";
     public string Sender { get; private set; } = "";
+    /// <summary>Its server is up: iPhones can see it (Error says why not).</summary>
+    public bool Running { get; private set; }
+    public string Error { get; private set; } = "";
     public double VolumeDb { get; private set; }
     public long DurationMs { get; private set; }
     public byte[]? Artwork { get; private set; }
-    public int ArtworkVersion { get; private set; } = -1;
+    /// <summary>Counts up whenever Artwork is another picture.</summary>
+    public int ArtworkVersion { get; private set; }
+    /// <summary>A sender is there (playing or paused).</summary>
+    public bool Connected => Receiving || Sender.Length > 0 || Title.Length > 0;
 
     long _positionMs = -1;
     DateTime _positionAt;
@@ -34,7 +40,10 @@ public sealed class NowPlaying
     /// <summary>A new title (after the first): the song popup.</summary>
     public event Action? TrackChanged;
 
-    string _trackKey = "";
+    readonly object _gate = new();
+    string _artKey = "";       // the receiver and version Artwork belongs to (or is being fetched for)
+    string _lastTitle = "", _lastArtist = "";
+    int _trackChange;
     readonly System.Threading.Timer _poll;
     int _users;
 
@@ -42,9 +51,9 @@ public sealed class NowPlaying
     {
         ServiceClient.Instance.Notification += (method, p) =>
         {
-            if (method == "airplay.status" && p != null) _ = OnStatus(p);
+            if (method == "airplay.status" && p != null) OnStatus(p, false);
         };
-        ServiceClient.Instance.ConnectionChanged += connected => { _ = Refresh(); };
+        ServiceClient.Instance.ConnectionChanged += connected => { if (connected) _ = Refresh(); else Clear(); };
         _poll = new System.Threading.Timer(state => { if (_users > 0) _ = Refresh(); }, null, 1000, 2000);
     }
 
@@ -60,60 +69,119 @@ public sealed class NowPlaying
         try
         {
             var list = await Receivers.RefreshAsync();
-            var pick = list.FirstOrDefault(r => r.Receiving)?.Id ?? Receiver ?? Receivers.SelectedId;
+            // stay with the receiver shown while it plays; else one that plays; else the shown one while its sender
+            // is still there (paused); else the one the settings window shows
+            var current = list.FirstOrDefault(r => r.Id == Receiver);
+            var pick = current is { Receiving: true } ? current.Id
+                : list.FirstOrDefault(r => r.Receiving)?.Id ?? (current != null && Connected ? current.Id : Receivers.SelectedId);
             if (pick == null) return;
-            if (await ServiceClient.Instance.CallAsync("airplay.status", new JsonObject { ["receiver"] = pick }) is JsonNode s) await OnStatus(s);
+            if (await ServiceClient.Instance.CallAsync("airplay.status", new JsonObject { ["receiver"] = pick }) is JsonNode s) OnStatus(s, true);
         }
         catch (ServiceException) { }
     }
 
-    async Task OnStatus(JsonNode s)
+    void Clear()
+    {
+        lock (_gate)
+        {
+            Receiving = CanControl = AirPlay2 = Running = false;
+            Title = Artist = Album = Sender = Error = "";
+            DurationMs = 0;
+            _positionMs = -1;
+            SetArt("", null);
+        }
+        Changed?.Invoke();
+    }
+
+    void SetArt(string key, byte[]? data)
+    {
+        _artKey = key;
+        if (Artwork == null && data == null) return;
+        Artwork = data;
+        ArtworkVersion++;
+    }
+
+    void OnStatus(JsonNode s, bool picked)
     {
         var id = s["receiver"]?.GetValue<string>();
         var receiving = s["receiving"]?.GetValue<bool>() ?? false;
-        // another receiver's news: only if it plays and ours doesn't
-        if (id != Receiver && Receiver != null && Receiving && !receiving) return;
-        if (id != Receiver && !receiving && Receiver != null) return;
-        Receiver = id;
-        ReceiverName = s["name"]?.GetValue<string>() ?? "";
-        Receiving = receiving;
-        CanControl = s["canControl"]?.GetValue<bool>() ?? false;
-        AirPlay2 = s["airplay2"]?.GetValue<bool>() ?? false;
-        Seek = s["seek"]?.GetValue<string>() ?? "unknown";
-        Title = s["track"]?.GetValue<string>() ?? "";
-        Artist = s["artist"]?.GetValue<string>() ?? "";
-        Album = s["album"]?.GetValue<string>() ?? "";
-        Sender = s["senderAddress"]?.GetValue<string>() ?? "";
-        VolumeDb = s["senderVolumeDb"]?.GetValue<double>() ?? 0;
-        var position = s["positionMs"]?.GetValue<long>() ?? -1;
-        DurationMs = s["durationMs"]?.GetValue<long>() ?? 0;
-        // keep the interpolated position unless the service's differs by more than 1.5 s (a seek, a skip)
-        if (position < 0 || _positionMs < 0 || Math.Abs(position - PositionMs) > 1500)
+        string? fetch = null;
+        var newTrack = 0;
+        lock (_gate)
         {
-            _positionMs = position;
-            _positionAt = DateTime.UtcNow;
-        }
-        var version = s["artworkVersion"]?.GetValue<int>() ?? 0;
-        var hasArt = s["hasArtwork"]?.GetValue<bool>() ?? false;
-        if (!hasArt) { Artwork = null; ArtworkVersion = version; }
-        else if (version != ArtworkVersion)
-        {
-            ArtworkVersion = version;
-            try
+            if (id != Receiver)
             {
-                var art = await ServiceClient.Instance.CallAsync("airplay.artwork", new JsonObject { ["receiver"] = id });
-                var data = art?["data"]?.GetValue<string>();
-                Artwork = string.IsNullOrEmpty(data) ? null : Convert.FromBase64String(data);
+                // another receiver's news: only if it plays and ours doesn't
+                if (!picked && (Receiving || (!receiving && (Receiver != null || id != Receivers.SelectedId)))) return;
+                Receiver = id;
+                SetArt("", null);
+                _positionMs = -1;
             }
-            catch (Exception) { Artwork = null; }
+            ReceiverName = s["name"]?.GetValue<string>() ?? "";
+            Running = s["running"]?.GetValue<bool>() ?? false;
+            Error = s["error"]?.GetValue<string>() ?? "";
+            Receiving = receiving;
+            CanControl = s["canControl"]?.GetValue<bool>() ?? false;
+            AirPlay2 = s["airplay2"]?.GetValue<bool>() ?? false;
+            Seek = s["seek"]?.GetValue<string>() ?? "unknown";
+            Title = s["track"]?.GetValue<string>() ?? "";
+            Artist = s["artist"]?.GetValue<string>() ?? "";
+            Album = s["album"]?.GetValue<string>() ?? "";
+            Sender = s["senderAddress"]?.GetValue<string>() ?? "";
+            VolumeDb = s["senderVolumeDb"]?.GetValue<double>() ?? 0;
+            var position = s["positionMs"]?.GetValue<long>() ?? -1;
+            DurationMs = s["durationMs"]?.GetValue<long>() ?? 0;
+            // keep the interpolated position unless the service's differs by more than 1.5 s (a seek, a skip)
+            if (position < 0 || _positionMs < 0 || Math.Abs(position - PositionMs) > 1500)
+            {
+                _positionMs = position;
+                _positionAt = DateTime.UtcNow;
+            }
+            var artKey = s["hasArtwork"]?.GetValue<bool>() == true ? $"{id}:{s["artworkVersion"]?.GetValue<int>() ?? 0}" : "";
+            if (artKey.Length == 0) SetArt("", null);
+            else if (artKey != _artKey) _artKey = fetch = artKey;   // the old cover stays until the new one is here
+
+            // a new song; the artist arriving after the title is still the same one
+            if (Title.Length > 0 && (Title != _lastTitle || (Artist != _lastArtist && _lastArtist.Length > 0)))
+            {
+                if (receiving)
+                {
+                    newTrack = ++_trackChange;
+                    _lastTitle = Title;
+                    _lastArtist = Artist;
+                }
+            }
+            else if (Title.Length > 0) _lastArtist = Artist;
         }
-        var key = Title + "\n" + Artist;
-        var changedTrack = key != _trackKey && Title.Length > 0;
-        var first = _trackKey.Length == 0;
-        if (Title.Length > 0) _trackKey = key;
         Changed?.Invoke();
-        if (changedTrack && !first && Receiving) TrackChanged?.Invoke();
-        else if (changedTrack && first && Receiving) TrackChanged?.Invoke();
+        if (fetch != null) _ = FetchArt(id, fetch);
+        if (newTrack > 0) _ = AnnounceTrack(newTrack);
+    }
+
+    async Task FetchArt(string? receiver, string key)
+    {
+        byte[]? bytes = null;
+        var failed = false;
+        try
+        {
+            var art = await ServiceClient.Instance.CallAsync("airplay.artwork", new JsonObject { ["receiver"] = receiver });
+            var data = art?["data"]?.GetValue<string>();
+            if (!string.IsNullOrEmpty(data)) bytes = Convert.FromBase64String(data);
+        }
+        catch (Exception) { failed = true; }
+        lock (_gate)
+        {
+            if (_artKey != key) return;   // a newer cover, another receiver or none meanwhile
+            SetArt(failed ? "" : key, bytes);   // failed: the next status tries again
+        }
+        Changed?.Invoke();
+    }
+
+    // the artist and the cover often follow the title a moment later: one announcement for all of them
+    async Task AnnounceTrack(int change)
+    {
+        await Task.Delay(400);
+        if (change == _trackChange && Receiving) TrackChanged?.Invoke();
     }
 
     JsonObject Param(JsonObject? more = null)

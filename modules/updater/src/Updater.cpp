@@ -236,7 +236,14 @@ namespace tapline::updater
         }
 
     private:
-        void Wake() { m_cv.notify_all(); }
+        void Wake()
+        {
+            {
+                const std::lock_guard<std::mutex> guard(m_mtx);
+                m_wake = true;
+            }
+            m_cv.notify_all();
+        }
 
         json Settings() const { return m_context->settings.Get("updates"); }
 
@@ -329,7 +336,8 @@ namespace tapline::updater
             {
                 {
                     std::unique_lock<std::mutex> lock(m_mtx);
-                    m_cv.wait_for(lock, 30s, [this] { return m_stop || m_checkNow || m_installRequested || m_rollbackRequested; });
+                    m_cv.wait_for(lock, 30s, [this] { return m_stop || m_wake; });
+                    m_wake = false;
 
                     if (m_stop)
                     {
@@ -343,7 +351,7 @@ namespace tapline::updater
                 catch (const std::exception& e)
                 {
                     spdlog::error("updates: {}", e.what());
-                    SetState("error", e.what());
+                    Fail(e.what());
                 }
             }
         }
@@ -365,12 +373,18 @@ namespace tapline::updater
                 else
                 {
                     spdlog::info("updates: rollback waits until nothing plays");
-                    m_rollbackRequested = true;
-                    std::this_thread::sleep_for(5s);
+                    m_rollbackRequested = true;   // asked again every 30 s
                 }
                 return;
             }
-            if (m_checkNow.exchange(false) || (check != "never" && now - m_lastCheck > interval + m_jitter))
+            // the installer never finished (it stops this service when it does): not "installing" forever
+            if (m_state == "installing" && std::chrono::steady_clock::now() - m_installingSince > InstallTimeout)
+            {
+                Fail("The installer did not finish");
+            }
+            const bool retry = m_state == "error" && check != "never" && std::chrono::steady_clock::now() >= m_retryAt;
+
+            if (m_checkNow.exchange(false) || retry || (check != "never" && now - m_lastCheck > interval + m_jitter))
             {
                 Check();
             }
@@ -384,6 +398,13 @@ namespace tapline::updater
                 return;
             }
             const bool requested = m_installRequested;
+
+            // "Install now" after a failed download: try it again at once
+            if (requested && (m_state == "error" || m_state == "failed"))
+            {
+                std::string ignored;
+                SetState(VerifyPending(ignored) ? "ready" : "available");
+            }
 
             // download: always for install/ask, for notify only when asked
             if (m_state == "available" && (mode != "notify" || requested))
@@ -409,6 +430,14 @@ namespace tapline::updater
             }
         }
 
+        // an error to show; what the user asked for is over, and the check is tried again later
+        void Fail(const std::string& error, const std::string& state = "error")
+        {
+            m_installRequested = false;
+            m_retryAt = std::chrono::steady_clock::now() + RetryAfterError;
+            SetState(state, error);
+        }
+
         bool Busy() const { return m_context->busy && m_context->busy(); }
 
         void Check()
@@ -424,7 +453,7 @@ namespace tapline::updater
                     const std::lock_guard<std::mutex> guard(m_mtx);
                     m_lastCheck = UnixNow();
                 }
-                SetState("error", error.empty() ? "The release page answered " + std::to_string(status) : error);
+                Fail(error.empty() ? "The release page answered " + std::to_string(status) : error);
                 return;
             }
             const json releases = json::parse(body, nullptr, false);
@@ -512,7 +541,7 @@ namespace tapline::updater
                 // only from the release server
                 if (url.rfind("https://git.szehner.com/", 0) != 0 || !HttpGet(url, nullptr, &file, status, error) || status != 200)
                 {
-                    SetState("error", "Download of " + name + " failed" + (error.empty() ? "" : ": " + error));
+                    Fail("Download of " + name + " failed" + (error.empty() ? "" : ": " + error));
                     return;
                 }
             }
@@ -522,7 +551,7 @@ namespace tapline::updater
             {
                 spdlog::error("updates: {} failed verification: {}", version, error);
                 fs::remove_all(PendingDir(), ec);
-                SetState("failed", error);
+                Fail(error, "failed");
                 return;
             }
             spdlog::info("updates: {} downloaded and verified", version);
@@ -544,12 +573,16 @@ namespace tapline::updater
                 spdlog::error("updates: could not start the TaplineUpdate service ({})", err);
                 std::error_code ec;
                 fs::remove(RequestFile(), ec);
-                SetState("error", "The Tapline updater service could not be started (" + std::to_string(err) + ")");
+                Fail("The Tapline updater service could not be started (" + std::to_string(err) + ")");
                 return;
             }
             spdlog::info("updates: {} of {} handed to the TaplineUpdate service", action, version);
+            m_installingSince = std::chrono::steady_clock::now();
             SetState("installing");
         }
+
+        static constexpr auto RetryAfterError = 1h;
+        static constexpr auto InstallTimeout = 15min;
 
         core::ModuleContext* m_context = nullptr;
         std::thread m_thread;
@@ -560,7 +593,12 @@ namespace tapline::updater
         std::atomic_bool m_installRequested{ false };
         std::atomic_bool m_rollbackRequested{ false };
 
+        // the updater's thread
+        std::chrono::steady_clock::time_point m_retryAt{};
+        std::chrono::steady_clock::time_point m_installingSince{};
+
         // m_mtx
+        bool m_wake = false;
         std::string m_state = "idle";   // idle checking available downloading ready waiting installing failed error
         std::string m_error;
         std::string m_latest;

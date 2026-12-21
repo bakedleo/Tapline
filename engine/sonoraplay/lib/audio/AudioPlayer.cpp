@@ -511,6 +511,7 @@ private:
     void ConfigurePipeline();
     void CloseDevice() noexcept;
     void HandleDeviceEvents();
+    void HandleChangedSettings();
     bool ResetDeviceBuffer();
     uint64_t DrainTarget() const noexcept;
 
@@ -531,8 +532,9 @@ private:
     // the stream
     ComPtr<IStream>                 m_stream;
     BlobStream*                     m_blob{ nullptr };      // gain, discards and the latency report (pipes)
-    const string                    m_deviceSetting;
-    const Audio::OutputOptions  m_options;
+    string                          m_deviceSetting;
+    Audio::OutputOptions            m_options;
+    ULONGLONG                       m_nextSettingsTick{ 0 };
     PcmFormat                       m_format;
     uint64_t                        m_dataBytes{ 0 };
 
@@ -751,6 +753,7 @@ void AudioPlayer::Impl::Loop()
             }
         }
         HandleDeviceEvents();
+        HandleChangedSettings();
 
         if (InputEnded() && (!m_client || (m_envelope.IsSilent() && m_drainFrames >= DrainTarget())))
         {
@@ -1546,6 +1549,44 @@ void AudioPlayer::Impl::HandleDeviceEvents()
             m_nextOpenTick = GetTickCount64() + ReopenRetryMs;
         }
     }
+}
+
+// Tapline: another device or other options were chosen while this plays
+void AudioPlayer::Impl::HandleChangedSettings()
+{
+    const ULONGLONG now = GetTickCount64();
+
+    if (!m_options.current || now < m_nextSettingsTick)
+    {
+        return;
+    }
+    m_nextSettingsTick = now + 250;
+
+    string device = m_deviceSetting;
+    bool exclusive = m_options.exclusive;
+    int bufferMs = m_options.bufferMs;
+
+    try
+    {
+        m_options.current(device, exclusive, bufferMs);
+    }
+    catch (const exception& e)
+    {
+        spdlog::warn("Audio: can't read the changed settings: {}", e.what());
+        return;
+    }
+    if (device == m_deviceSetting && exclusive == m_options.exclusive && bufferMs == m_options.bufferMs)
+    {
+        return;
+    }
+    spdlog::info("Audio: output settings changed, reopening the device");
+    m_deviceSetting = device;
+    m_options.exclusive = exclusive;
+    m_options.bufferMs = bufferMs;
+    m_followDefault = m_deviceSetting.empty() || _stricmp(m_deviceSetting.c_str(), "default") == 0;
+    m_configuredId.clear();
+    CloseDevice();
+    OpenDevice();
 }
 
 bool AudioPlayer::Impl::ResetDeviceBuffer()

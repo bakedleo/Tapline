@@ -217,7 +217,8 @@ namespace tapline::airplay
             m_serverUp = false;
         }
 
-        // new settings for this receiver; a change of the name, protocols or speakers restarts it
+        // new settings for this receiver; a change of the name or the protocols restarts it, the speakers' and the OBS
+        // feed's settings reach a running session
         void Apply(json entry)
         {
             json old;
@@ -230,7 +231,7 @@ namespace tapline::airplay
             ApplySpeakers();
             ApplyObs();
 
-            for (const char* key : { "name", "appearAs", "airplay1", "airplay2", "password", "speakers" })
+            for (const char* key : { "name", "appearAs", "airplay1", "airplay2", "password" })
             {
                 if (old.value(key, json()) != now.value(key, json()))
                 {
@@ -741,6 +742,7 @@ namespace tapline::airplay
             VariantValue::Key("HasPassword").Set(c, !password.empty());
             VariantValue::Key("Password").Set(c, password);
             VariantValue::Key("EnableAirPlay2").Set(c, r.value("airplay2", true));
+            VariantValue::Key("EnableAirPlay1").Set(c, r.value("airplay1", true));
             VariantValue::Key("ForceNativeDnsSD").Set(c, true);
             VariantValue::Key("Model").Set(c, ModelFor(r.value("appearAs", std::string("speaker"))));
             VariantValue::Key("NoMediaControl").Set(c, false);
@@ -849,11 +851,14 @@ namespace tapline::airplay
 
             const json r = Entry();
 
-            if (!r.value("airplay1", true) && !r.value("airplay2", true))
+            const bool password = !r.value("password", std::string()).empty();   // the engine has it with AirPlay 1 only
+
+            if (!r.value("airplay1", true) && (password || !r.value("airplay2", true)))
             {
                 const std::lock_guard<std::mutex> guard(m_serverMtx);
-                m_lastError = "AirPlay 1 and 2 are both switched off";
-                spdlog::info("airplay[{}]: receiver off (both protocols switched off)", m_id);
+                m_lastError = r.value("airplay2", true) ? "A password needs AirPlay 1, which is switched off"
+                    : "AirPlay 1 and 2 are both switched off";
+                spdlog::info("airplay[{}]: receiver off: {}", m_id, m_lastError);
                 return;
             }
             try

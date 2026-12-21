@@ -8,17 +8,9 @@
         <TextBlock Text="Overview" Style="{StaticResource PageTitle}" />
         <Border Style="{StaticResource CardBorder}">
             <StackPanel Orientation="Horizontal" Spacing="16" Padding="16">
-                <Border Width="86" Height="86" CornerRadius="8">
-                    <Border.Background>
-                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                            <GradientStop Color="#FFD6E0" Offset="0" />
-                            <GradientStop Color="#00A86B" Offset="1" />
-                        </LinearGradientBrush>
-                    </Border.Background>
-                    <Image x:Name="Artwork" Stretch="UniformToFill" />
-                </Border>
+                <c:CoverArt x:Name="Artwork" Width="86" Height="86" />
                 <StackPanel VerticalAlignment="Center">
-                    <Border Style="{StaticResource Pill}" HorizontalAlignment="Left">
+                    <Border x:Name="StateBox" Style="{StaticResource PillNeutral}" HorizontalAlignment="Left">
                         <TextBlock x:Name="StatePill" FontSize="12" FontWeight="SemiBold" Text="Waiting" />
                     </Border>
                     <TextBlock x:Name="Track" FontSize="17" FontWeight="SemiBold" Margin="0,6,0,0" Text="Nothing playing" />
@@ -29,22 +21,22 @@
         </Border>
         <Border Style="{StaticResource CardBorder}">
             <StackPanel>
-                <c:SettingRow x:Name="SpeakersRow" Header="Speakers">
+                <c:SettingRow x:Name="SpeakersRow" Glyph="&#xE767;" Header="Speakers">
                     <c:SettingRow.Action><c:LevelMeter x:Name="SpeakerMeter" Width="180" Maximum="100" /></c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow x:Name="ObsRow" Header="OBS feed" Separator="True">
+                <c:SettingRow x:Name="ObsRow" Glyph="&#xE714;" Header="OBS feed" Separator="True">
                     <c:SettingRow.Action><c:LevelMeter x:Name="ObsMeter" Width="180" Maximum="100" /></c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow x:Name="ShareRow" Header="Apple Music link" Description="Appears here for tracks with a title (see Song sharing)" Separator="True">
+                <c:SettingRow x:Name="ShareRow" Glyph="&#xE8D6;" Header="Apple Music link" Description="Appears here for tracks with a title (see Song sharing)" Separator="True">
                     <c:SettingRow.Action><Button x:Name="CopyShare" Content="Copy" IsEnabled="False" Click="CopyShare_Click" /></c:SettingRow.Action>
                 </c:SettingRow>
-                <c:SettingRow Header="Sender volume" Description="Set on the iPhone; affects speakers only" Separator="True">
+                <c:SettingRow Glyph="&#xE8EA;" Header="Sender volume" Description="Set on the iPhone; affects speakers only" Separator="True">
                     <c:SettingRow.Action><TextBlock x:Name="SenderVolume" Text="0 dB" /></c:SettingRow.Action>
                 </c:SettingRow>
             </StackPanel>
         </Border>
         <Border Style="{StaticResource CardBorder}">
-            <c:SettingRow x:Name="ServiceRow" Header="Service">
+            <c:SettingRow x:Name="ServiceRow" Glyph="&#xE9F5;" Header="Service">
                 <c:SettingRow.Action><Button Content="Restart receiver" Click="Restart_Click" /></c:SettingRow.Action>
             </c:SettingRow>
         </Border>

@@ -3,6 +3,7 @@
     x:Class="Tapline.App.SongPopupWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:c="using:Tapline.App.Controls"
     Title="Tapline">
     <Window.SystemBackdrop>
         <DesktopAcrylicBackdrop />
@@ -13,12 +14,7 @@
             <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
-        <Border x:Name="ArtBox" Width="56" Height="56" CornerRadius="6" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
-            <Grid>
-                <Image x:Name="ArtLogo" Source="Assets/Tapline.png" Width="28" Height="28" Opacity="0.6" />
-                <Image x:Name="Art" Stretch="UniformToFill" />
-            </Grid>
-        </Border>
+        <c:CoverArt x:Name="ArtBox" Width="56" Height="56" />
         <StackPanel Grid.Column="1" VerticalAlignment="Center">
             <TextBlock x:Name="Caption" Text="Now playing via AirPlay" FontSize="11.5" FontWeight="SemiBold"
                        Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />

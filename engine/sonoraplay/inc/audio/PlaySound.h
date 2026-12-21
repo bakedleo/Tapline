@@ -20,6 +20,10 @@ namespace Audio
 
 		// device buffer in ms (3 .. 500): lower = less latency, higher = more robust
 		int bufferMs = 20;
+
+		// Tapline: asked a few times per second while playing, for changed settings: the device ("default", an id
+		// or a name) and the two options above. The playback moves over without ending the stream. Empty: fixed.
+		std::function<void(std::string& device, bool& exclusive, int& bufferMs)> current;
 	};
 
 	// thread-safe; takes effect at the next Play()

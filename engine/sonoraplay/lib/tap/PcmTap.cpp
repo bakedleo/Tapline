@@ -129,6 +129,13 @@ namespace Tap
                 {
                     options.bufferMs = *bufferMs;
                 }
+                // a changed speaker setting reaches the running playback
+                options.current = [config](std::string& device, bool& exclusive, int& bufferMs)
+                {
+                    device = VariantValue::Key("AudioDevice").TryGet<std::string>(config).value_or(device);
+                    exclusive = VariantValue::Key("OutputExclusive").TryGet<bool>(config).value_or(exclusive);
+                    bufferMs = VariantValue::Key("OutputBufferMs").TryGet<int>(config).value_or(bufferMs);
+                };
             }
         }
         catch (...)

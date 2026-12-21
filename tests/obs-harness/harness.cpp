@@ -202,13 +202,25 @@ static int OverlayTest(const std::vector<uint8_t>& cover)
 
     // the same track from the start again: shown as for a new track
     meta.SetProgress(true, 60000, 180000);
-    run(3.0);
+    run(6.5);
     const long beforeRestart = fake->sprites_drawn;
     run(0.3);
     CHECK(fake->sprites_drawn == beforeRestart, "hidden before the restart");
     meta.SetProgress(true, 0, 180000);
-    run(1.0);
+    run(4.0);
     CHECK(fake->sprites_drawn > beforeRestart, "shown when the track starts again");
+    run(2.5);
+
+    // the next song starts before its title comes: the card must not show the last song's title
+    const long beforeNext = fake->sprites_drawn;
+    meta.SetProgress(false, 179000, 180000);
+    run(0.2);
+    meta.SetProgress(true, 0, 240000);
+    run(4.5);
+    CHECK(fake->sprites_drawn == beforeNext, "the last song isn't shown for the next one");
+    meta.SetTrack("Next Song", "Someone Else", "");
+    run(1.0);
+    CHECK(fake->sprites_drawn > beforeNext, "shown when the next song's title comes");
     run(2.5);
 
     // a chat bot asks (!song): shown in "only on !song" mode
