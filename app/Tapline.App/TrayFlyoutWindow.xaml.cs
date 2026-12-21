@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -11,6 +12,8 @@ public sealed partial class TrayFlyoutWindow : Window
     const int WidthDip = 320;
     bool _loading;
     CancellationTokenSource? _debounce;
+    readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _outside;
+    long _hiddenAt = -10000;
     // the receiver the flyout controls: the one playing when it opened, else the one the settings window shows
     string? _receiver;
 
@@ -31,6 +34,11 @@ public sealed partial class TrayFlyoutWindow : Window
         Panel.SizeChanged += (_, _) => Fit();
         Activated += (_, e) => { if (e.WindowActivationState == WindowActivationState.Deactivated) HideFlyout(); };
 
+        // Windows can leave the focus with the tray, and then no Deactivated comes: also close on a press outside
+        _outside = DispatcherQueue.CreateTimer();
+        _outside.Interval = TimeSpan.FromMilliseconds(50);
+        _outside.Tick += (_, _) => { if (PressedOutside()) HideFlyout(); };
+
         ServiceClient.Instance.Notification += (method, p) =>
         {
             if (method == "airplay.status" && p != null && (p["receiver"]?.GetValue<string>() ?? _receiver) == _receiver)
@@ -41,6 +49,8 @@ public sealed partial class TrayFlyoutWindow : Window
     public void Toggle()
     {
         if (AppWindow.IsVisible) { HideFlyout(); return; }
+        // the press on the tray icon just closed it: this click means close, not open again
+        if (Environment.TickCount64 - _hiddenAt < 400) return;
         var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
         var scale = Content.XamlRoot?.RasterizationScale ?? 1.0;
         // as tall as its content (the last height it had; Fit corrects it once laid out)
@@ -49,8 +59,29 @@ public sealed partial class TrayFlyoutWindow : Window
         AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(area.X + area.Width - w - margin, area.Y + area.Height - h - margin, w, h));
         AppWindow.Show();
         Activate();
+        // Activate alone leaves the focus with the tray
+        SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        PressedOutside();   // forget the click that opened it
+        _outside.Start();
         _ = Load();
     }
+
+    // a mouse button went down since the last call, and the pointer is not over the flyout
+    bool PressedOutside()
+    {
+        var pressed = false;
+        foreach (var button in new[] { 1 /* VK_LBUTTON */, 2 /* VK_RBUTTON */, 4 /* VK_MBUTTON */ })
+            pressed |= (GetAsyncKeyState(button) & 1) != 0;
+        if (!pressed || !GetCursorPos(out var p)) return false;
+        var pos = AppWindow.Position;
+        var size = AppWindow.Size;
+        return p.X < pos.X || p.Y < pos.Y || p.X >= pos.X + size.Width || p.Y >= pos.Y + size.Height;
+    }
+
+    [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
 
     // keep the bottom edge, take the content's height
     void Fit()
@@ -65,7 +96,10 @@ public sealed partial class TrayFlyoutWindow : Window
 
     public void HideFlyout()
     {
-        if (AppWindow.IsVisible) AppWindow.Hide();
+        _outside.Stop();
+        if (!AppWindow.IsVisible) return;
+        _hiddenAt = Environment.TickCount64;
+        AppWindow.Hide();
     }
 
     async Task Load()
