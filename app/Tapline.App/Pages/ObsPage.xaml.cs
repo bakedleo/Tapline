@@ -104,16 +104,20 @@ public sealed partial class ObsPage : UserControl, IPage
 
     async void Install_Click(object sender, RoutedEventArgs e)
     {
-        var ok = await ObsManager.RunElevatedAsync("install");
-        if (ok) Say("Plugin installed", ObsManager.IsObsRunning() ? "Restart OBS to use Tapline." : "Open OBS and add Sources → + → Tapline AirPlay.", InfoBarSeverity.Success);
-        else Say("The plugin was not installed", "Windows asks for permission to write to the shared OBS plugin folder.", InfoBarSeverity.Warning);
+        var result = await ObsManager.RunElevatedAsync("install");
+        if (result == ObsManager.Outcome.Done) Say("Plugin installed", ObsManager.IsObsRunning() ? "Restart OBS to use Tapline." : "Open OBS and add Sources → + → Tapline AirPlay.", InfoBarSeverity.Success);
+        else if (result == ObsManager.Outcome.Declined) Say("The plugin was not installed", "Windows asks for permission to write to the shared OBS plugin folder.", InfoBarSeverity.Warning);
+        else Say("The plugin was not installed", $"Its files could not be written to {ObsManager.SharedPluginDir}. Close OBS and try again.", InfoBarSeverity.Error);
         Reload();
     }
 
     async void Remove_Click(object sender, RoutedEventArgs e)
     {
-        var ok = await ObsManager.RunElevatedAsync("remove");
-        if (ok) Say("Plugin removed", "Scenes keep the Tapline AirPlay source, shown as unavailable, until you delete it.", InfoBarSeverity.Informational);
+        var result = await ObsManager.RunElevatedAsync("remove");
+        if (result == ObsManager.Outcome.Done) Say("Plugin removed", "Scenes keep the Tapline AirPlay source, shown as unavailable, until you delete it.", InfoBarSeverity.Informational);
+        else if (result == ObsManager.Outcome.InUse) Say("The plugin was not removed", "OBS is using it. Close OBS and try again.", InfoBarSeverity.Warning);
+        else if (result == ObsManager.Outcome.Declined) Say("The plugin was not removed", "Windows asks for permission to change the shared OBS plugin folder.", InfoBarSeverity.Warning);
+        else Say("The plugin was not removed", $"Its files in {ObsManager.SharedPluginDir} could not be deleted.", InfoBarSeverity.Error);
         Reload();
     }
 

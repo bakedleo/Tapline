@@ -28,7 +28,7 @@ Default port **8765**.
 | `http://127.0.0.1:8765/song` | The song as JSON (below) |
 | `http://127.0.0.1:8765/receivers` | The receivers: `[{"id":"vf6vswly","name":"Studio","playing":true}]` |
 
-Add `?receiver=Studio` (a name or an id) to pick a receiver. Without it you get the first receiver. `/song?format=text` is the same as `/song.txt`.
+Add `?receiver=Studio` (a name or an id) to pick a receiver. Without it you get the receiver that is playing (if none is, one with a paused song, else the first). `/song?format=text` is the same as `/song.txt`.
 
 JSON answer:
 
@@ -81,7 +81,7 @@ Streamer.bot can't send a UDP packet and wait for the reply without a C# script.
 1. **Commands** tab: right-click > **Add**. Name `Song`, command `!song`, enabled. Pick the action below.
 2. **Actions** tab: right-click > **Add**, name it `Song`. Add these sub-actions:
    1. **Core > Network > Fetch URL**
-      * URL: `http://127.0.0.1:8765/song.txt` (add `?receiver=Studio` if you have several receivers)
+      * URL: `http://127.0.0.1:8765/song.txt` (add `?receiver=Studio` to always ask the same receiver)
       * Variable Name: `song`
       * Parse result as JSON: off
    2. **Twitch > Chat > Send Message to Channel** (or YouTube / Kick): `%song%`

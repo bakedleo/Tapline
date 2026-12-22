@@ -44,14 +44,14 @@
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
                         <!-- the receiver the pages show; Add and Remove manage the list (1 to 10) -->
-                        <StackPanel x:Name="ReceiverBar" Orientation="Horizontal" Spacing="8" Margin="0,0,0,10">
-                            <TextBlock Text="Receiver" VerticalAlignment="Center" Opacity="0.75" />
-                            <ComboBox x:Name="ReceiverPicker" AutomationProperties.Name="Receiver" MinWidth="240" DisplayMemberPath="Name" SelectionChanged="ReceiverPicker_Changed" />
-                            <Button x:Name="AddReceiver" Click="AddReceiver_Click" ToolTipService.ToolTip="Add an AirPlay receiver">
-                                <StackPanel Orientation="Horizontal" Spacing="6"><SymbolIcon Symbol="Add" /><TextBlock Text="Add" /></StackPanel>
+                        <!-- on the line of the page's title, so every title is in the same place -->
+                        <StackPanel x:Name="ReceiverBar" Grid.Row="1" Canvas.ZIndex="1" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Top">
+                            <ComboBox x:Name="ReceiverPicker" AutomationProperties.Name="Receiver" ToolTipService.ToolTip="The AirPlay receiver this page is about" MinWidth="200" MaxWidth="280" DisplayMemberPath="Name" SelectionChanged="ReceiverPicker_Changed" />
+                            <Button x:Name="AddReceiver" Click="AddReceiver_Click" AutomationProperties.Name="Add a receiver" ToolTipService.ToolTip="Add an AirPlay receiver" Padding="8,5">
+                                <FontIcon Glyph="&#xE710;" FontSize="16" />
                             </Button>
-                            <Button x:Name="RemoveReceiver" Click="RemoveReceiver_Click" ToolTipService.ToolTip="Remove this receiver">
-                                <StackPanel Orientation="Horizontal" Spacing="6"><SymbolIcon Symbol="Delete" /><TextBlock Text="Remove" /></StackPanel>
+                            <Button x:Name="RemoveReceiver" Click="RemoveReceiver_Click" AutomationProperties.Name="Remove this receiver" ToolTipService.ToolTip="Remove this receiver" Padding="8,5">
+                                <FontIcon Glyph="&#xE74D;" FontSize="16" />
                             </Button>
                         </StackPanel>
                         <pages:OverviewPage x:Name="OverviewPage" Grid.Row="1" Visibility="Collapsed" />

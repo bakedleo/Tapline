@@ -103,13 +103,14 @@ namespace tapline::updater
         }
 
         // installs or rolls back; returns an error text, empty when the installer run was started
-        std::string Prepare()
+        std::string Prepare(std::string& requested)
         {
             const json request = ReadJson(RequestFile());
             std::error_code ec;
             fs::remove(RequestFile(), ec);
             const std::string action = request.value("action", "");
             const std::string version = request.value("version", "");
+            requested = action == "install" ? version : std::string();
             Log("request: " + action + " " + version);
 
             if (version.empty() || version.find_first_not_of("0123456789.") != std::string::npos)
@@ -198,7 +199,8 @@ namespace tapline::updater
 
             try
             {
-                const std::string error = Prepare();
+                std::string requested;
+                const std::string error = Prepare(requested);
 
                 if (!error.empty())
                 {
@@ -206,6 +208,7 @@ namespace tapline::updater
                     json result = ReadJson(ResultFile());
                     result["ok"] = false;
                     result["error"] = error;
+                    result["failedVersion"] = requested;
                     result["time"] = static_cast<int64_t>(std::time(nullptr));
                     WriteResult(result);
                 }
@@ -283,8 +286,9 @@ namespace tapline::updater
 
         // a plugin DLL that OBS has loaded can't be replaced, but it can be renamed: OBS keeps the old one until it
         // restarts, the installer writes the new one
-        void MoveLoadedPlugin()
+        std::vector<std::pair<fs::path, fs::path>> MoveLoadedPlugin()
         {
+            std::vector<std::pair<fs::path, fs::path>> movedFiles;   // from, to
             wchar_t data[MAX_PATH]{};
             ::GetEnvironmentVariableW(L"ProgramData", data, MAX_PATH);
             const fs::path plugin = fs::path(data) / "obs-studio" / "plugins" / "tapline-airplay";
@@ -302,11 +306,36 @@ namespace tapline::updater
                 }
                 const fs::path dll = dir / "tapline-airplay.dll";
 
-                if (fs::exists(dll, ec) && !fs::remove(dll, ec))
+                if (fs::exists(dll, ec))
                 {
                     const fs::path moved = dir / ("tapline-airplay." + std::to_string(::GetTickCount64()) + ".old");
                     fs::rename(dll, moved, ec);
-                    Log(std::string("plugin in use, moved aside: ") + (ec ? "failed" : "ok"));
+                    Log(std::string("plugin moved aside: ") + (ec ? "failed" : "ok"));
+
+                    if (!ec)
+                    {
+                        movedFiles.emplace_back(dll, moved);
+                    }
+                }
+            }
+            return movedFiles;
+        }
+
+        // afterwards: a failed installation gets its plugin back; else the old files go (those OBS has: next time)
+        void FinishMovedPlugin(const std::vector<std::pair<fs::path, fs::path>>& movedFiles)
+        {
+            for (const auto& [dll, moved] : movedFiles)
+            {
+                std::error_code ec;
+
+                if (fs::exists(dll, ec))
+                {
+                    fs::remove(moved, ec);
+                }
+                else
+                {
+                    fs::rename(moved, dll, ec);
+                    Log(std::string("plugin put back: ") + (ec ? "failed" : "ok"));
                 }
             }
         }
@@ -332,7 +361,7 @@ namespace tapline::updater
 
         // the Tapline service may still be stopping its request: let it settle
         std::this_thread::sleep_for(std::chrono::seconds(2));
-        MoveLoadedPlugin();
+        const auto movedPlugin = MoveLoadedPlugin();
 
         wchar_t system[MAX_PATH]{};
         ::GetSystemDirectoryW(system, MAX_PATH);
@@ -352,12 +381,14 @@ namespace tapline::updater
         }
         const bool ok = code == 0 || code == 3010;
         Log("Windows Installer finished: " + std::to_string(code));
+        FinishMovedPlugin(movedPlugin);
 
         json result = ReadJson(ResultFile());
         result["time"] = static_cast<int64_t>(std::time(nullptr));
         result["action"] = action;
         result["version"] = version;
         result["ok"] = ok;
+        result["failedVersion"] = ok || action != "install" ? std::string() : version;
         result["error"] = ok ? "" : "Windows Installer failed (" + std::to_string(code) + "), see update-msi.log";
 
         if (ok)

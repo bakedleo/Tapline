@@ -20,6 +20,11 @@ namespace tapline::airplay
     // the "share" settings section
     json ShareDefaults();
 
+    // is a catalogue result this song? 0 no; higher is better. Titles must be the same (apart from versions, features and
+    // punctuation); one artist may be part of the other ("M83", "M83 & Susanne Sundfør")
+    int MatchTitle(const std::string& a, const std::string& b);
+    int MatchArtist(const std::string& a, const std::string& b);
+
     // Finds the Apple Music link of a track, once per track (cached), on its own thread.
     class LinkResolver
     {
@@ -57,7 +62,7 @@ namespace tapline::airplay
     class SongServer
     {
     public:
-        // the song of a receiver (an id or a name; empty: the first one), as the API returns it; null if unknown
+        // the song of a receiver (an id or a name; empty: the one that plays), as the API returns it; null if unknown
         using Provider = std::function<json(const std::string& receiver)>;
         using ListProvider = std::function<json()>;
 
@@ -78,6 +83,7 @@ namespace tapline::airplay
 
     private:
         void HttpLoop(uintptr_t socket);
+        void Reply(uintptr_t socket, const std::string& request);
         void UdpLoop(uintptr_t socket);
         std::string Answer(const std::string& path, const std::map<std::string, std::string>& query, std::string& contentType, int& status);
 

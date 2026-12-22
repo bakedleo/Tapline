@@ -1,5 +1,6 @@
 // The updater's checks of a signed release (made by tools/sign-release.ps1 with a test key in the test data).
 #include "Minisign.h"
+#include "UpdateFiles.h"
 
 #include <gtest/gtest.h>
 
@@ -55,4 +56,16 @@ TEST(Updater, SignatureChecks)
 
     // the release key does not accept it
     EXPECT_FALSE(Verify(ReleaseKey(), sums, sig, comment, error));
+}
+
+TEST(Updater, FailedInstallIsNotRepeated)
+{
+    using tapline::core::json;
+    const json failed = { { "ok", false }, { "failedVersion", "0.2.0" }, { "time", 1000000 } };
+    EXPECT_TRUE(InstallFailedRecently(failed, "0.2.0", 1000060));
+    EXPECT_FALSE(InstallFailedRecently(failed, "0.2.1", 1000060));            // a newer one is tried
+    EXPECT_FALSE(InstallFailedRecently(failed, "0.2.0", 1000000 + 86400));    // again after a day
+    EXPECT_FALSE(InstallFailedRecently({ { "ok", true }, { "failedVersion", "" }, { "time", 1000000 } }, "0.2.0", 1000060));
+    EXPECT_FALSE(InstallFailedRecently(json::object(), "0.2.0", 1000060));
+    EXPECT_FALSE(InstallFailedRecently({ { "ok", false }, { "time", 1000000 } }, "0.2.0", 1000060));   // an older updater's result
 }

@@ -33,7 +33,7 @@
         <TextBlock Text="Access" Style="{StaticResource SectionHeader}" />
         <Border Style="{StaticResource CardBorder}">
             <StackPanel>
-                <c:SettingRow Glyph="&#xE716;" Header="Who can play" Description="A password turns off AirPlay 2 on most receivers">
+                <c:SettingRow Glyph="&#xE716;" Header="Who can play" Description="With a password, this receiver works with AirPlay 1 only">
                     <c:SettingRow.Action>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <ComboBox x:Name="Who" Width="250" SelectionChanged="Who_Changed">

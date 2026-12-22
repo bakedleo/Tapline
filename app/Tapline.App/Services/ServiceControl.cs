@@ -6,6 +6,20 @@ namespace Tapline.App.Services;
 /// <summary>Starts the Tapline service (Windows asks for permission).</summary>
 public static class ServiceControl
 {
+    /// <summary>Asks Windows (with the UAC prompt) to treat the connected networks as private.</summary>
+    public static async Task MakeNetworkPrivateAsync()
+    {
+        var psi = new ProcessStartInfo("powershell.exe",
+            "-NoProfile -WindowStyle Hidden -Command \"Get-NetConnectionProfile | Where-Object NetworkCategory -eq 'Public' | Set-NetConnectionProfile -NetworkCategory Private\"")
+        { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
+        try
+        {
+            using var p = Process.Start(psi);
+            if (p != null) await p.WaitForExitAsync();
+        }
+        catch (Win32Exception) { }
+    }
+
     /// <summary>Empty when Windows took the request, else what went wrong.</summary>
     public static async Task<string> StartAsync()
     {

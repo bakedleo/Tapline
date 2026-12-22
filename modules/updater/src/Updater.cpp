@@ -260,7 +260,7 @@ namespace tapline::updater
             else if (m_state == "waiting") text = "Tapline " + m_latest + " installs when nothing is playing";
             else if (m_state == "installing") text = "Installing Tapline " + m_latest;
             else if (m_state == "failed") text = "Update " + m_latest + " failed verification";
-            else if (m_state == "error") text = "The update check failed";
+            else if (m_state == "error") text = m_latest.empty() ? "The update check failed" : "Something went wrong with the update";
             else text = "Tapline is up to date";
 
             return {
@@ -380,6 +380,16 @@ namespace tapline::updater
             // the installer never finished (it stops this service when it does): not "installing" forever
             if (m_state == "installing" && std::chrono::steady_clock::now() - m_installingSince > InstallTimeout)
             {
+                // kept for the next days too: not tried again by itself (InstallFailedRecently)
+                json result = ReadJson(ResultFile());
+                {
+                    const std::lock_guard<std::mutex> guard(m_mtx);
+                    result["failedVersion"] = m_latest;
+                }
+                result["ok"] = false;
+                result["error"] = "The installer did not finish";
+                result["time"] = now;
+                WriteJson(ResultFile(), result);
                 Fail("The installer did not finish");
             }
             const bool retry = m_state == "error" && check != "never" && std::chrono::steady_clock::now() >= m_retryAt;
@@ -415,7 +425,7 @@ namespace tapline::updater
             {
                 return;
             }
-            if (mode == "install" || requested)
+            if (requested || (mode == "install" && !InstallFailedRecently(ReadJson(ResultFile()), latest, now)))
             {
                 if (Busy())
                 {

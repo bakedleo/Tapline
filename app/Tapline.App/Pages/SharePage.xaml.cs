@@ -10,7 +10,7 @@ namespace Tapline.App.Pages;
 /// <summary>The Apple Music link of the playing track, chat texts, and the song API for chat bots (settings section "share").</summary>
 public sealed partial class SharePage : UserControl, IPage
 {
-    bool _loading;
+    int _loading;   // reloads under way (they can overlap)
     string _chat = "";
     int _httpPort = 8765;
 
@@ -26,7 +26,7 @@ public sealed partial class SharePage : UserControl, IPage
 
     public async void Reload()
     {
-        _loading = true;
+        _loading++;
         try
         {
             var s = await ServiceClient.Instance.CallAsync("settings.get", new JsonObject { ["section"] = "share" });
@@ -50,7 +50,7 @@ public sealed partial class SharePage : UserControl, IPage
                 ShowSong(a["share"], a["track"]?.GetValue<string>() ?? "");
         }
         catch (ServiceException) { }
-        finally { _loading = false; }
+        finally { _loading--; }
     }
 
     string ReceiverQuery()
@@ -147,7 +147,7 @@ public sealed partial class SharePage : UserControl, IPage
 
     async Task Save()
     {
-        if (_loading) return;
+        if (_loading > 0) return;
         var values = Values();
         _httpPort = values["http"]!["port"]!.GetValue<int>();
         ShowUrls();

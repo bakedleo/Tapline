@@ -71,6 +71,7 @@ namespace tapline::airplay
                 { "password", "" },
                 { "speakers", {
                     { "device", "default" },
+                    { "deviceName", "" },   // what the app calls it while it is unplugged
                     { "followVolume", true },
                     { "offsetMs", 0 },
                     { "exclusive", false },
@@ -286,6 +287,7 @@ namespace tapline::airplay
 
             // now playing (the OBS overlay): the position from the sender's progress, if it sends one
             m_nowPlaying->Heartbeat();
+            DropOldCover();
             int duration = 0, position = 0;
             std::string client;
             auto server = Server();
@@ -663,8 +665,24 @@ namespace tapline::airplay
         void OnSetCurrentDmapInfo(DmapInfo&& dmapInfo) noexcept override
         {
             const std::lock_guard<std::mutex> guard(m_stateMtx);
+            const bool newSong = !m_track.track.empty() && (dmapInfo.track != m_track.track || dmapInfo.artist != m_track.artist);
             m_track = std::move(dmapInfo);
             m_nowPlaying->SetTrack(m_track.track, m_track.artist, m_track.album);
+
+            // the cover shown is the last song's, unless it came just before this title: gone in a second if none comes
+            if (newSong && !m_artwork.empty())
+            {
+                const auto now = std::chrono::steady_clock::now();
+
+                if (now - m_artworkAt < 3s)
+                {
+                    m_artworkAlbum = m_track.album;
+                }
+                else
+                {
+                    m_artworkDropAt = now + 1s;
+                }
+            }
             m_statusDirty = true;
         }
 
@@ -676,6 +694,9 @@ namespace tapline::airplay
                 m_artwork.assign(reinterpret_cast<const uint8_t*>(data), reinterpret_cast<const uint8_t*>(data) + dataLen);
                 m_artworkType = std::move(imageType);
                 ++m_artworkVersion;
+                m_artworkAt = std::chrono::steady_clock::now();
+                m_artworkAlbum = m_track.album;
+                m_artworkDropAt = {};
                 m_nowPlaying->SetArt(m_artwork.data(), m_artwork.size(), m_artworkType);
                 m_statusDirty = true;
             }
@@ -685,11 +706,35 @@ namespace tapline::airplay
         }
 
     private:
+        // a new song without a cover of its own (some apps send none): the last song's goes, except within an album
+        // (a sender may not send the same picture again)
+        void DropOldCover()
+        {
+            const std::lock_guard<std::mutex> guard(m_stateMtx);
+
+            if (m_artworkDropAt == std::chrono::steady_clock::time_point{} || std::chrono::steady_clock::now() < m_artworkDropAt)
+            {
+                return;
+            }
+            m_artworkDropAt = {};
+
+            if (m_artwork.empty() || (!m_track.album.empty() && m_track.album == m_artworkAlbum))
+            {
+                return;
+            }
+            m_artwork.clear();
+            m_artworkType.clear();
+            ++m_artworkVersion;
+            m_nowPlaying->SetArt(nullptr, 0, "");
+            m_statusDirty = true;
+        }
+
         void ClearSender()
         {
             spdlog::info("airplay[{}]: sender disconnected, clearing the song", m_id);
             const std::lock_guard<std::mutex> guard(m_stateMtx);
             m_track = {};
+            m_artworkDropAt = {};
             m_artwork.clear();
             m_artworkType.clear();
             ++m_artworkVersion;
@@ -922,6 +967,8 @@ namespace tapline::airplay
         std::vector<uint8_t> m_artwork;
         std::string m_artworkType;
         int m_artworkVersion = 0;
+        std::string m_artworkAlbum;   // the album the cover came for
+        std::chrono::steady_clock::time_point m_artworkAt{}, m_artworkDropAt{};
         std::atomic_bool m_statusDirty{ true };
     };
 
@@ -1133,7 +1180,7 @@ namespace tapline::airplay
             return song;
         }
 
-        // by id or by name (any case); empty: the first receiver; null if there's no such receiver
+        // by id or by name (any case); empty: the one that plays, else one with a song (paused), else the first; null if there's no such receiver
         // asked: a chat bot asked (the song API), so overlays set to show on !song do
         json SongFor(const std::string& receiver, bool asked = false)
         {
@@ -1141,9 +1188,29 @@ namespace tapline::airplay
                 std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
                 return v;
             };
-            for (auto& r : Receivers())
+            const auto all = Receivers();
+            std::string wanted = receiver;
+
+            if (wanted.empty())
             {
-                if (receiver.empty() || r->Id() == receiver || lower(r->Name()) == lower(receiver))
+                auto pick = std::find_if(all.begin(), all.end(), [](auto& r) { return r->IsReceiving(); });
+
+                if (pick == all.end())
+                {
+                    pick = std::find_if(all.begin(), all.end(), [](auto& r) { return !r->Track().track.empty(); });
+                }
+                if (pick == all.end())
+                {
+                    pick = all.begin();
+                }
+                if (pick != all.end())
+                {
+                    wanted = (*pick)->Id();
+                }
+            }
+            for (auto& r : all)
+            {
+                if (r->Id() == wanted || lower(r->Name()) == lower(wanted))
                 {
                     if (asked)
                     {
@@ -1478,6 +1545,10 @@ namespace tapline::airplay
             {
                 rpc.Register("airplay.testTrack", [this](const json& params) {
                     auto r = Find(params);
+                    if (params.value("cover", false))
+                    {
+                        r->OnSetCurrentImage("test", 4, "JPEG");
+                    }
                     r->OnSetCurrentDmapInfo(DmapInfo{ params.value("album", ""), params.value("title", ""), params.value("artist", "") });
                     return Song(*r);
                 });

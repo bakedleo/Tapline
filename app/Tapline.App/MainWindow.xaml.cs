@@ -34,6 +34,10 @@ public sealed partial class MainWindow : Window
     {
         ServiceBar.IsOpen = !connected;
         Scroller.Margin = new Thickness(0, connected ? 0 : 64, 0, 0);
+        // nothing here can be saved without the service (the OBS and Player pages have settings of their own)
+        foreach (var page in new Control[] { OverviewPage, RoutingPage, ReceiverPage, SharePage, UpdatesPage }) page.IsEnabled = connected;
+        AdvancedPage.ServiceControlsEnabled = connected;
+        EnableReceiverBar();
         if (connected) _ = LoadReceivers();
     }
 
@@ -57,6 +61,14 @@ public sealed partial class MainWindow : Window
         Current?.Reload();
     }
 
+    void EnableReceiverBar()
+    {
+        var connected = ServiceClient.Instance.IsConnected;
+        ReceiverPicker.IsEnabled = connected;
+        AddReceiver.IsEnabled = connected && Receivers.List.Count < Receivers.Max;
+        RemoveReceiver.IsEnabled = connected && Receivers.List.Count > 1;
+    }
+
     // the picker follows the list; when the selected receiver changes, the page shows the new one
     void ShowReceivers()
     {
@@ -66,8 +78,7 @@ public sealed partial class MainWindow : Window
         if (ReceiverPicker.ItemsSource is not List<Receivers.Item> shown || !shown.Select(r => (r.Id, r.Name)).SequenceEqual(list.Select(r => (r.Id, r.Name))))
             ReceiverPicker.ItemsSource = list.ToList();
         ReceiverPicker.SelectedItem = ((List<Receivers.Item>)ReceiverPicker.ItemsSource).FirstOrDefault(r => r.Id == Receivers.SelectedId);
-        AddReceiver.IsEnabled = list.Count < Receivers.Max;
-        RemoveReceiver.IsEnabled = list.Count > 1;
+        EnableReceiverBar();
         _showingReceivers = false;
         if (Receivers.SelectedId != _shownId)
         {

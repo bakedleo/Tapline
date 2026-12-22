@@ -10,7 +10,7 @@
         <TextBlock Text="Speakers" Style="{StaticResource SectionHeader}" />
         <Border Style="{StaticResource CardBorder}">
             <StackPanel>
-                <c:SettingRow Glyph="&#xE7F5;" Header="Output device" Description="Follows Windows when you change your default">
+                <c:SettingRow x:Name="DeviceRow" Glyph="&#xE7F5;" Header="Output device" Description="Follows Windows when you change your default">
                     <c:SettingRow.Action>
                         <ComboBox x:Name="Device" MinWidth="260" SelectionChanged="Device_Changed" DisplayMemberPath="Name" />
                     </c:SettingRow.Action>

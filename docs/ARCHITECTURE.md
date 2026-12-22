@@ -78,7 +78,7 @@ rules and writes preview images (previews\overlay-*.png; copies in docs/images).
 
 ## Song sharing and the song API (0.1.9)
 
-modules/airplay-receiver/src/SongShare.cpp: LinkResolver (one worker thread, a cache of 500 tracks) finds a track's Apple Music link with the iTunes Search API (artist + title, then title alone, then the artist's catalogue) and shares https://music.apple.com/song/<trackId>. We dropped song.link and other services (13 Dec). SongServer serves the song on HTTP (127.0.0.1:8765) and UDP (127.0.0.1:8766), or on all adapters with "lan", and can push each new track to Streamer.bot's UDP server as a DoAction. Settings section "share"; RPC share.song, share.lookup, share.testAnnounce; airplay.status carries "share". A song request bumps tapline_meta.show_count, which the Now Playing overlay can show the card on. Protocol and Streamer.bot setup: docs/SONG-API.md.
+modules/airplay-receiver/src/SongShare.cpp: LinkResolver (one worker thread, a cache of 500 tracks) finds a track's Apple Music link with the iTunes Search API (artist + title, then title alone, then the artist's catalogue) and shares https://music.apple.com/song/<trackId>. We dropped song.link and other services (13 Dec). SongServer serves the song on HTTP (127.0.0.1:8765) and UDP (127.0.0.1:8766), or on all adapters with "lan", and can push each new track to Streamer.bot's UDP server as a DoAction. Settings section "share"; RPC share.song, share.lookup, share.testAnnounce; airplay.status carries "share". A song request bumps tapline_meta.show_count, which the Now Playing overlay can show the card on. Protocol and Streamer.bot setup: docs/SONG-API.md. Without a receiver in the request, the one that plays answers (else one with a paused song, else the first). A catalogue result must have the same title (versions, features and punctuation aside).
 
 ## Player controls (0.1.18)
 
@@ -112,7 +112,7 @@ copies the files into `%ProgramData%\TaplineUpdate` (SYSTEM and administrators o
 itself as `apply.exe` and starts it: apply.exe renames a plugin DLL that OBS has loaded (OBS keeps the old one until
 it restarts), runs `msiexec /i ... /qn /norestart` (log: `logs\update-msi.log`), keeps the installer as
 `current` and the one before as `previous` (for "Reinstall previous version"; the MSI allows downgrades), writes
-`updates\result.json` and starts the tray app again for the console user. Log: `logs\update.log`.
+`updates\result.json` and starts the tray app again for the console user. Log: `logs\update.log`. A version that failed (`failedVersion` in the result) is not tried again by itself for a day; "Install now" still tries it. The plugin's DLL is moved aside first and put back if the installation fails.
 Settings section "updates": check daily | weekly | never, mode install | ask | notify, channel prerelease | stable.
 RPC `update.status`, `update.check`, `update.install`, `update.rollback`; notification `update.status`.
 

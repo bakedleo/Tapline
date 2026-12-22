@@ -8,7 +8,7 @@ namespace Tapline.App.Pages;
 
 public sealed partial class ReceiverPage : UserControl, IPage
 {
-    bool _loading;
+    int _loading;   // reloads under way (they can overlap)
     bool _hasPassword;
     string _savedName = "";
 
@@ -16,7 +16,7 @@ public sealed partial class ReceiverPage : UserControl, IPage
 
     public async void Reload()
     {
-        _loading = true;
+        _loading++;
         try
         {
             var r = await Receivers.GetAsync();
@@ -32,7 +32,7 @@ public sealed partial class ReceiverPage : UserControl, IPage
             ShowWarning();
         }
         catch (ServiceException) { }
-        finally { _loading = false; }
+        finally { _loading--; }
     }
 
     // what the choices here lead to, when it isn't what one would expect
@@ -49,7 +49,7 @@ public sealed partial class ReceiverPage : UserControl, IPage
     async Task SaveName()
     {
         var name = SpeakerName.Text.Trim();
-        if (_loading || name.Length == 0 || name == _savedName) return;
+        if (_loading > 0 || name.Length == 0 || name == _savedName) return;
         _savedName = name;
         await Ui.TryShow(XamlRoot, async () =>
         {
@@ -67,20 +67,20 @@ public sealed partial class ReceiverPage : UserControl, IPage
 
     async void AppearAs_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (_loading || AppearAs.SelectedItem is not ComboBoxItem item) return;
+        if (_loading > 0 || AppearAs.SelectedItem is not ComboBoxItem item) return;
         await Ui.Try(() => Receivers.SetAsync(new JsonObject { ["appearAs"] = (string)item.Tag }));
     }
 
     async void Toggle_Changed(object sender, RoutedEventArgs e)
     {
-        if (_loading) return;
+        if (_loading > 0) return;
         ShowWarning();
         await Ui.Try(() => Receivers.SetAsync(new JsonObject { ["airplay2"] = Ap2.IsOn, ["airplay1"] = Ap1.IsOn }));
     }
 
     async void Who_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (_loading) return;
+        if (_loading > 0) return;
         Password.Visibility = Who.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
         if (Who.SelectedIndex == 0) _hasPassword = false;
         Password.Password = "";
@@ -101,7 +101,7 @@ public sealed partial class ReceiverPage : UserControl, IPage
 
     async Task SavePassword()
     {
-        if (_loading || Who.SelectedIndex != 1 || Password.Password.Length == 0) return;
+        if (_loading > 0 || Who.SelectedIndex != 1 || Password.Password.Length == 0) return;
         var password = Password.Password;
         Password.Password = "";
         await Ui.TryShow(XamlRoot, async () =>

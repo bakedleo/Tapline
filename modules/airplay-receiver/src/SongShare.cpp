@@ -12,6 +12,7 @@
 #include <cctype>
 #include <chrono>
 #include <sstream>
+#include <vector>
 
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "ws2_32.lib")
@@ -156,6 +157,15 @@ namespace tapline::airplay
             std::string out;
             int depth = 0;
 
+            // curly apostrophes as the straight one
+            for (const char* curly : { "\xE2\x80\x99", "\xE2\x80\x98" })
+            {
+                for (std::string::size_type at; (at = s.find(curly)) != std::string::npos;)
+                {
+                    s.replace(at, 3, "'");
+                }
+            }
+
             // " - 2011 Remaster", " - Single Version": what follows " - " is a version note
             const auto dash = s.find(" - ");
 
@@ -207,19 +217,10 @@ namespace tapline::airplay
             return out;
         }
 
-        int Match(const std::string& a, const std::string& b)
+        std::string Lower(std::string s)
         {
-            const std::string x = Normalize(a), y = Normalize(b);
-
-            if (x.empty() || y.empty())
-            {
-                return 0;
-            }
-            if (x == y)
-            {
-                return 3;
-            }
-            return x.find(y) != std::string::npos || y.find(x) != std::string::npos ? 2 : 0;
+            std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(c < 0x80 ? std::tolower(c) : c); });
+            return s;
         }
 
         std::string CountryCode(const std::string& configured)
@@ -265,6 +266,34 @@ namespace tapline::airplay
             }
             ~WsaInit() { ::WSACleanup(); }
         };
+    }
+
+    int MatchTitle(const std::string& a, const std::string& b)
+    {
+        const std::string x = Normalize(a), y = Normalize(b);
+
+        if (x.empty() || x != y)
+        {
+            return 0;
+        }
+        return Lower(a) == Lower(b) ? 4 : 3;   // the very same version before another one ("Song", "Song (Live)")
+    }
+
+    int MatchArtist(const std::string& a, const std::string& b)
+    {
+        const std::string x = Normalize(a), y = Normalize(b);
+
+        if (x.empty() || y.empty())
+        {
+            return 0;
+        }
+        if (x == y)
+        {
+            return 3;
+        }
+        // whole words only
+        const std::string xs = " " + x + " ", ys = " " + y + " ";
+        return xs.find(ys) != std::string::npos || ys.find(xs) != std::string::npos ? 2 : 0;
     }
 
     json ShareDefaults()
@@ -484,14 +513,14 @@ namespace tapline::airplay
                 {
                     continue;
                 }
-                const int t = Match(title, r.value("trackName", ""));
-                const int a = artist.empty() ? 2 : Match(artist, r.value("artistName", ""));
+                const int t = MatchTitle(title, r.value("trackName", ""));
+                const int a = artist.empty() ? 2 : MatchArtist(artist, r.value("artistName", ""));
 
                 if (t < 2 || a < 2)
                 {
                     continue;
                 }
-                const int score = t + a + (Match(album, r.value("collectionName", "")) >= 2 ? 1 : 0);
+                const int score = t + a + (MatchArtist(album, r.value("collectionName", "")) >= 2 ? 1 : 0);
 
                 if (score > best)
                 {
@@ -525,7 +554,7 @@ namespace tapline::airplay
                 {
                     for (const auto& r : found["results"])
                     {
-                        if (!appleUrl.empty() || !r.is_object() || Match(artist, r.value("artistName", "")) < 2 || !r.contains("artistId"))
+                        if (!appleUrl.empty() || !r.is_object() || MatchArtist(artist, r.value("artistName", "")) < 2 || !r.contains("artistId"))
                         {
                             continue;
                         }
@@ -709,34 +738,100 @@ namespace tapline::airplay
 
     void SongServer::HttpLoop(uintptr_t listener)
     {
-        for (;;)
+        // all connections are read side by side: browsers open spare ones that send nothing
+        struct Connection
         {
-            const SOCKET client = ::accept(static_cast<SOCKET>(listener), nullptr, nullptr);
+            SOCKET socket;
+            std::string request;
+            std::chrono::steady_clock::time_point since;
+        };
+        constexpr size_t MaxConnections = FD_SETSIZE - 1;
+        constexpr auto MaxWait = std::chrono::seconds(5);
+        std::vector<Connection> open;
 
-            if (client == INVALID_SOCKET)
+        while (m_http == listener)   // else closed by Stop()
+        {
+            fd_set readable;
+            FD_ZERO(&readable);
+            FD_SET(static_cast<SOCKET>(listener), &readable);
+
+            for (const auto& c : open)
             {
-                if (m_http != listener)
-                {
-                    return;   // closed by Stop()
-                }
-                ::Sleep(100);   // a client that gave up, or no sockets left for a moment
+                FD_SET(c.socket, &readable);
+            }
+            timeval wait{ 0, 250'000 };
+
+            if (::select(0, &readable, nullptr, nullptr, &wait) == SOCKET_ERROR)
+            {
+                ::Sleep(50);
                 continue;
             }
-            DWORD timeout = 2000;
-            ::setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-            std::string request;
-            char buf[2048];
+            const auto now = std::chrono::steady_clock::now();
 
-            while (request.find("\r\n\r\n") == std::string::npos && request.size() < 16384)
+            for (size_t i = 0; i < open.size();)
             {
-                const int n = ::recv(client, buf, sizeof(buf), 0);
+                auto& c = open[i];
+                bool done = now - c.since > MaxWait;
 
-                if (n <= 0)
+                if (!done && FD_ISSET(c.socket, &readable))
                 {
-                    break;
+                    char buf[2048];
+                    const int n = ::recv(c.socket, buf, sizeof(buf), 0);
+
+                    if (n <= 0)
+                    {
+                        done = true;
+                    }
+                    else
+                    {
+                        c.request.append(buf, n);
+
+                        if (c.request.find("\r\n\r\n") != std::string::npos || c.request.size() >= 16384)
+                        {
+                            Reply(c.socket, c.request);
+                            done = true;
+                        }
+                    }
                 }
-                request.append(buf, n);
+                if (done)
+                {
+                    ::closesocket(c.socket);
+                    open.erase(open.begin() + i);
+                }
+                else
+                {
+                    ++i;
+                }
             }
+            if (FD_ISSET(static_cast<SOCKET>(listener), &readable))
+            {
+                const SOCKET client = ::accept(static_cast<SOCKET>(listener), nullptr, nullptr);
+
+                if (client == INVALID_SOCKET)
+                {
+                    ::Sleep(50);   // a client that gave up, or no sockets left for a moment
+                    continue;
+                }
+                if (open.size() >= MaxConnections)
+                {
+                    ::closesocket(open.front().socket);   // the oldest makes room
+                    open.erase(open.begin());
+                }
+                DWORD timeout = 2000;
+                ::setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+                open.push_back({ client, {}, now });
+            }
+        }
+        for (const auto& c : open)
+        {
+            ::closesocket(c.socket);
+        }
+    }
+
+    void SongServer::Reply(uintptr_t socket, const std::string& request)
+    {
+        const SOCKET client = static_cast<SOCKET>(socket);
+        {
             int status = 400;
             std::string type = "text/plain; charset=utf-8";
             std::string body = "bad request";
@@ -782,7 +877,6 @@ namespace tapline::airplay
             }
             ::send(client, response.data(), static_cast<int>(response.size()), 0);
             ::shutdown(client, SD_SEND);
-            ::closesocket(client);
         }
     }
 

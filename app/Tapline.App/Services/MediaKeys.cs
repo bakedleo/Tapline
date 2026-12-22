@@ -133,6 +133,7 @@ public sealed class MediaKeys
     void Volume(int direction)
     {
         var np = NowPlaying.Instance;
+        if (!np.Connected) return;   // no sender: nothing to change
         _ = np.StepVolume(direction);
         App.ShowVolume(np.VolumeDb);
     }

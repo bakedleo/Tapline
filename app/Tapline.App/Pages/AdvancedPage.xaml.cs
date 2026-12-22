@@ -14,6 +14,8 @@ public sealed partial class AdvancedPage : UserControl, IPage
 
     public AdvancedPage() => InitializeComponent();
 
+    public bool ServiceControlsEnabled { set => Latency.IsEnabled = Timing.IsEnabled = Exclusive.IsEnabled = value; }
+
     static void Select(ComboBox box, string tag) =>
         box.SelectedItem = box.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == tag) ?? box.Items[0];
 
@@ -100,16 +102,7 @@ public sealed partial class AdvancedPage : UserControl, IPage
 
     async void MakePrivate_Click(object sender, RoutedEventArgs e)
     {
-        // asks Windows (with the UAC prompt) to treat the connected networks as private
-        var psi = new ProcessStartInfo("powershell.exe",
-            "-NoProfile -WindowStyle Hidden -Command \"Get-NetConnectionProfile | Where-Object NetworkCategory -eq 'Public' | Set-NetConnectionProfile -NetworkCategory Private\"")
-        { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
-        try
-        {
-            using var p = Process.Start(psi);
-            if (p != null) await p.WaitForExitAsync();
-        }
-        catch (System.ComponentModel.Win32Exception) { }
+        await ServiceControl.MakeNetworkPrivateAsync();
         Reload();
     }
 

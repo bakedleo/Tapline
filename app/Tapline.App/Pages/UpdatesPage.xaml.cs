@@ -8,7 +8,7 @@ namespace Tapline.App.Pages;
 /// <summary>Update status and settings (the service's "updates" section; the service checks and installs).</summary>
 public sealed partial class UpdatesPage : UserControl, IPage
 {
-    bool _loading;
+    int _loading;   // reloads under way (they can overlap)
     string _page = "";
 
     public UpdatesPage()
@@ -22,7 +22,7 @@ public sealed partial class UpdatesPage : UserControl, IPage
 
     public async void Reload()
     {
-        _loading = true;
+        _loading++;
         try
         {
             var s = await ServiceClient.Instance.CallAsync("settings.get", new JsonObject { ["section"] = "updates" });
@@ -32,7 +32,7 @@ public sealed partial class UpdatesPage : UserControl, IPage
             if (await ServiceClient.Instance.CallAsync("update.status") is JsonNode status) Show(status);
         }
         catch (ServiceException) { }
-        finally { _loading = false; }
+        finally { _loading--; }
     }
 
     static void Select(ComboBox box, string tag) =>
@@ -69,7 +69,7 @@ public sealed partial class UpdatesPage : UserControl, IPage
 
     async void Setting_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (_loading) return;
+        if (_loading > 0) return;
         static string Tag(ComboBox b) => (b.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
         await Ui.Try(() => ServiceClient.Instance.SetSettingsAsync("updates", new JsonObject
         {

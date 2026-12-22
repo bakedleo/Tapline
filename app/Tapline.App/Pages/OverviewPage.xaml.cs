@@ -9,6 +9,8 @@ public sealed partial class OverviewPage : UserControl, IPage
 {
     string _artKey = "";
     string _shareLink = "";
+    bool _hidden;   // the network is Public: Windows keeps AirPlay away
+    readonly DispatcherTimer _networkTimer = new() { Interval = TimeSpan.FromSeconds(10) };
 
     void CopyShare_Click(object sender, RoutedEventArgs e)
     {
@@ -37,6 +39,28 @@ public sealed partial class OverviewPage : UserControl, IPage
         // the service comes back: the window reloads the page
         ServiceClient.Instance.ConnectionChanged += connected => { if (!connected) DispatcherQueue.TryEnqueue(ShowStopped); };
         ShowStopped();
+        _networkTimer.Tick += (_, _) => { if (Visibility == Visibility.Visible && XamlRoot?.IsHostVisible == true) _ = CheckNetwork(); };
+        _networkTimer.Start();
+    }
+
+    async Task CheckNetwork()
+    {
+        try
+        {
+            var health = await ServiceClient.Instance.CallAsync("service.health") as JsonArray;
+            var network = health?.FirstOrDefault(h => h?["id"]?.GetValue<string>() == "network");
+            var detail = network?["detail"]?.GetValue<string>() ?? "";
+            _hidden = network?["ok"]?.GetValue<bool>() == false && detail.Contains("Public");
+            NetworkBar.Message = "Windows treats this network as public and hides AirPlay on it. If it is your own, make it private.";
+            NetworkBar.IsOpen = _hidden && ServiceClient.Instance.IsConnected;
+        }
+        catch (ServiceException) { }
+    }
+
+    async void MakePrivate_Click(object sender, RoutedEventArgs e)
+    {
+        await ServiceControl.MakeNetworkPrivateAsync();
+        Reload();
     }
 
     void ShowPill(string text, string style)
@@ -52,6 +76,8 @@ public sealed partial class OverviewPage : UserControl, IPage
         Track.Text = "Nothing playing";
         Artist.Text = Connection.Text = "";
         SpeakerMeter.Value = ObsMeter.Value = 0;
+        SenderVolume.Text = "–";
+        NetworkBar.IsOpen = false;
         ObsRow.Description = "";
         ShareRow.Description = "Appears here for tracks with a title (see Song sharing)";
         CopyShare.IsEnabled = false;
@@ -64,10 +90,12 @@ public sealed partial class OverviewPage : UserControl, IPage
     {
         try
         {
+            await CheckNetwork();
             var receiver = await Receivers.GetAsync();
             var device = receiver?["speakers"]?["device"]?.GetValue<string>() ?? "default";
             if (device != "default" && device != "off" && await ServiceClient.Instance.CallAsync("audio.devices") is JsonArray devices)
-                device = devices.FirstOrDefault(d => d?["id"]?.GetValue<string>() == device)?["name"]?.GetValue<string>() ?? device;
+                device = devices.FirstOrDefault(d => d?["id"]?.GetValue<string>() == device)?["name"]?.GetValue<string>()
+                    ?? (receiver?["speakers"]?["deviceName"]?.GetValue<string>() is { Length: > 0 } saved ? saved : "Your chosen speaker") + " isn't connected: playing on the Windows default";
             SpeakersRow.Description = device == "default" ? "Windows default output" : device == "off" ? "Off" : device;
             if (await ServiceClient.Instance.CallAsync("airplay.status", Receivers.Param()) is JsonNode a) ShowStatus(a);
         }
@@ -92,10 +120,10 @@ public sealed partial class OverviewPage : UserControl, IPage
         ShareRow.Description = shareLink.Length > 0 ? shareLink : (a["share"]?["lookup"]?.GetValue<string>() == "pending" ? "Looking up…" : "Appears here for tracks with a title (see Song sharing)");
         CopyShare.IsEnabled = shareLink.Length > 0;
         _shareLink = shareLink;
-        SenderVolume.Text = Meter.FormatDb(a["senderVolumeDb"]?.GetValue<double>() ?? 0) is var v && (a["senderVolumeDb"]?.GetValue<double>() ?? 0) <= -144 ? "mute" : v;
+        SenderVolume.Text = !receiving && connection.Length == 0 && sender.Length == 0 ? "–" : Meter.FormatDb(a["senderVolumeDb"]?.GetValue<double>() ?? 0) is var v && (a["senderVolumeDb"]?.GetValue<double>() ?? 0) <= -144 ? "mute" : v;
         var name = a["name"]?.GetValue<string>() ?? "";
         var running = a["running"]?.GetValue<bool>() ?? false;
-        ServiceRow.Description = running ? $"Running · visible as \"{name}\"" : "Running · receiver off" + (a["error"]?.GetValue<string>() is { Length: > 0 } why ? ": " + why : "");
+        ServiceRow.Description = running ? (_hidden ? $"Running as \"{name}\", hidden by Windows on this network" : $"Running · visible as \"{name}\"") : "Running · receiver off" + (a["error"]?.GetValue<string>() is { Length: > 0 } why ? ": " + why : "");
 
         var id = a["receiver"]?.GetValue<string>();
         var key = a["hasArtwork"]?.GetValue<bool>() == true ? $"{id}:{a["artworkVersion"]?.GetValue<int>() ?? 0}" : "";

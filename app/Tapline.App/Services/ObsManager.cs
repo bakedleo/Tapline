@@ -81,21 +81,23 @@ public static class ObsManager
 
     // --- shared folder (elevated) ---
 
-    /// <summary>Runs the elevated helper; false if the user said no to the UAC prompt or it failed.</summary>
-    public static async Task<bool> RunElevatedAsync(string action)
+    public enum Outcome { Done = 0, Failed = 1, InUse = 3, Declined = 4 }
+
+    /// <summary>Runs the elevated helper (Declined: the user said no to the UAC prompt).</summary>
+    public static async Task<Outcome> RunElevatedAsync(string action)
     {
         var exe = Environment.ProcessPath!;
         var psi = new ProcessStartInfo(exe, $"--obs-plugin {action}") { UseShellExecute = true, Verb = "runas" };
         try
         {
             using var process = Process.Start(psi);
-            if (process == null) return false;
+            if (process == null) return Outcome.Failed;
             await process.WaitForExitAsync();
-            return process.ExitCode == 0;
+            return process.ExitCode is 0 or 3 ? (Outcome)process.ExitCode : Outcome.Failed;
         }
         catch (System.ComponentModel.Win32Exception)
         {
-            return false;   // UAC prompt declined
+            return Outcome.Declined;
         }
     }
 
@@ -110,6 +112,7 @@ public static class ObsManager
                     CopyPlugin(BundledPluginDir, SharedPluginDir);
                     return 0;
                 case "remove":
+                    if (AnyInUse(SharedPluginDir)) return (int)Outcome.InUse;   // else half of it would stay
                     if (Directory.Exists(SharedPluginDir)) Directory.Delete(SharedPluginDir, true);
                     return 0;
                 case "remove-portable-all":
@@ -129,6 +132,33 @@ public static class ObsManager
         }
     }
 
+    // a DLL that OBS has loaded can't be replaced or deleted, but it can be renamed: OBS keeps the old one until it
+    // restarts (the updater does the same)
+    static void ReplaceFile(string from, string to)
+    {
+        foreach (var old in Directory.EnumerateFiles(Path.GetDirectoryName(to)!, PluginName + ".*.old"))
+        {
+            try { File.Delete(old); } catch { }   // an OBS still has it
+        }
+        try { File.Copy(from, to, true); }
+        catch (Exception e) when (File.Exists(to) && e is IOException or UnauthorizedAccessException && InUse(to))
+        {
+            var moved = Path.Combine(Path.GetDirectoryName(to)!, $"{PluginName}.{Environment.TickCount64}.old");
+            File.Move(to, moved);
+            try { File.Copy(from, to); }
+            catch { File.Move(moved, to); throw; }
+        }
+    }
+
+    static bool InUse(string file)
+    {
+        try { using var f = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None); return false; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }
+    }
+
+    static bool AnyInUse(string dir) => Directory.Exists(dir) &&
+        Directory.EnumerateFiles(dir, PluginName + ".*", SearchOption.AllDirectories).Any(InUse);
+
     static void CopyPlugin(string from, string to)
     {
         if (!Directory.Exists(from)) throw new DirectoryNotFoundException(from);
@@ -137,7 +167,7 @@ public static class ObsManager
         {
             var target = Path.Combine(to, Path.GetRelativePath(from, file));
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.Copy(file, target, true);
+            ReplaceFile(file, target);
         }
     }
 
@@ -169,14 +199,14 @@ public static class ObsManager
         {
             var dir = PortablePluginDir(obsDir);
             Directory.CreateDirectory(dir);
-            File.Copy(BundledDll, PortableNewDll(obsDir), true);
+            ReplaceFile(BundledDll, PortableNewDll(obsDir));
             if (Directory.Exists(data)) CopyPlugin(data, Path.Combine(dir, "data"));
             RemoveLegacyPortable(obsDir);   // an older Tapline put it there; OBS 33 would list it as Legacy
         }
         else
         {
             Directory.CreateDirectory(Path.GetDirectoryName(PortableLegacyDll(obsDir))!);
-            File.Copy(BundledDll, PortableLegacyDll(obsDir), true);
+            ReplaceFile(BundledDll, PortableLegacyDll(obsDir));
             if (Directory.Exists(data)) CopyPlugin(data, PortableLegacyData(obsDir));
         }
         var list = PortableFolders();
@@ -186,6 +216,8 @@ public static class ObsManager
 
     public static void RemovePortable(string obsDir)
     {
+        if (AnyInUse(PortablePluginDir(obsDir)) || (File.Exists(PortableLegacyDll(obsDir)) && InUse(PortableLegacyDll(obsDir))))
+            throw new InvalidOperationException("This OBS is using the plugin. Close OBS and try again.");
         if (Directory.Exists(PortablePluginDir(obsDir))) Directory.Delete(PortablePluginDir(obsDir), true);
         RemoveLegacyPortable(obsDir);
         var list = PortableFolders();

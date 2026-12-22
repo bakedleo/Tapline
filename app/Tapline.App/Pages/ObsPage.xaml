@@ -33,7 +33,7 @@
             <StackPanel x:Name="PortableList">
                 <c:SettingRow Glyph="&#xE8F4;" Header="Add to portable OBS…" Description="Pick the folder that contains bin\64bit\obs64.exe">
                     <c:SettingRow.Action>
-                        <Button Content="Choose folder" Style="{StaticResource AccentButtonStyle}" Click="AddPortable_Click" />
+                        <Button Content="Choose folder" Click="AddPortable_Click" />
                     </c:SettingRow.Action>
                 </c:SettingRow>
             </StackPanel>
