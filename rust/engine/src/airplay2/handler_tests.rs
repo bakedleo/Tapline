@@ -1,0 +1,230 @@
+use super::*;
+use crate::output::pipe::AudioPipe;
+use crate::receiver::Identity;
+use crate::rtsp::Headers;
+use std::net::Ipv4Addr;
+use std::sync::atomic::AtomicUsize;
+
+const LOCAL: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+#[derive(Default)]
+struct Host {
+    started: AtomicUsize,
+    ended: AtomicUsize,
+    details: Mutex<String>,
+}
+
+impl Ap2Host for Host {
+    fn session_started(&self, _: u64, _: Arc<Ap2Session>) {
+        self.started.fetch_add(1, Relaxed);
+    }
+    fn session_ended(&self, _: &Arc<Ap2Session>) {
+        self.ended.fetch_add(1, Relaxed);
+    }
+    fn remote_control(&self, _: IpAddr, _: bool) {}
+    fn sender_details(&self, details: String) {
+        *lock(&self.details) = details;
+    }
+}
+
+struct Silent;
+impl AudioHost for Silent {
+    fn speaker_gain(&self) -> f32 {
+        1.
+    }
+    fn on_pcm(&self, _: &[f32], _: u32, _: i64) {}
+    fn on_flush(&self) {}
+    fn play(&self, _: Arc<AudioPipe>) -> std::io::Result<std::thread::JoinHandle<()>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
+fn service() -> (Ap2Service, Arc<Host>) {
+    let config = ReceiverConfig {
+        name: "Test".into(),
+        identity: Identity { hw_address: [0x00, 0x11, 0x22, 0xaa, 0xbb, 0xcc], ..Identity::generate() },
+        model: "ShairportQt".into(),
+        airplay1: true,
+        airplay2: true,
+        password: String::new(),
+    };
+    let host = Arc::new(Host::default());
+    let weak: Weak<Host> = Arc::downgrade(&host);
+    (Ap2Service::new(Arc::new(config), weak, Arc::new(Silent)), host)
+}
+
+fn request(method: &str, target: &str, body: Option<&Plist>) -> Request {
+    let mut headers = Headers::default();
+    headers.set("Content-Type", PLIST_TYPE);
+    let body = body.map(Plist::to_binary).unwrap_or_default();
+    Request { method: method.into(), target: target.into(), version: "RTSP/1.0".into(), headers, body }
+}
+
+fn send(service: &Ap2Service, connection: &mut Ap2Connection, request: &Request) -> (u16, Plist) {
+    assert!(service.accepts(connection, request));
+    let mut response = Response::default();
+    service.handle(connection, request, (LOCAL, LOCAL), -12.5, &mut response);
+    (response.status, Plist::from_binary(&response.body).unwrap_or(Plist::Bool(false)))
+}
+
+fn setup(plist: &Plist) -> Request {
+    request("SETUP", "rtsp://127.0.0.1/1", Some(plist))
+}
+
+fn stream(items: &[(&str, Plist)]) -> Request {
+    let mut stream = Plist::dict([("shk", vec![7u8; 32].into())]);
+    for (key, value) in items {
+        stream.set(key, value.clone());
+    }
+    setup(&Plist::dict([("streams", vec![stream].into())]))
+}
+
+fn record(records: &TxtRecords, key: &str) -> String {
+    records.iter().find(|(k, _)| *k == key).unwrap().1.clone()
+}
+
+#[test]
+fn describes_itself() {
+    let (service, _) = service();
+    let records = service.airplay_records();
+    assert_eq!(record(&records, "features"), "0x405FCA00,0x18340");
+    assert_eq!(record(&records, "deviceid"), "00:11:22:AA:BB:CC");
+    let pk = record(&records, "pk");
+    assert!(pk.len() == 64 && !pk.contains(char::is_uppercase));
+
+    let mut connection = service.connection(1);
+    let (status, info) = send(&service, &mut connection, &request("GET", "/info", None));
+    assert_eq!(status, 200);
+    assert_eq!(info.get("deviceID").as_str(), "00:11:22:AA:BB:CC");
+    assert_eq!(info.get("features").as_uint(), Some(FEATURES));
+    assert_eq!(info.get("name").as_str(), "Test");
+    assert_eq!(info.get("pk").as_data().len(), 32);
+    assert_eq!(info.get("initialVolume").as_real(), Some(-12.5));
+    assert!(!connection.in_use);
+    for method in ["ANNOUNCE", "TEARDOWN", "RECORD", "OPTIONS"] {
+        assert!(!service.accepts(&connection, &request(method, "rtsp://127.0.0.1/1", None)), "{method}");
+    }
+}
+
+#[test]
+fn group_and_session_are_announced() {
+    const GROUP: &str = "F1E2D3C4-B5A6-4798-8899-AABBCCDDEEFF";
+    let (service, host) = service();
+    let announced = || {
+        let records = service.airplay_records();
+        let flags = record(&service.raop_records(), "sf");
+        assert_eq!(flags, record(&records, "flags"));
+        (record(&records, "gid"), record(&records, "gcgl"), flags)
+    };
+    let alone = (service.config.identity.pi.clone(), "0".to_owned(), "0x4".to_owned());
+    assert_eq!(announced(), alone);
+
+    let mut plist = Plist::dict([
+        ("timingProtocol", "PTP".into()),
+        ("groupUUID", GROUP.into()),
+        ("groupContainsGroupLeader", true.into()),
+        ("model", "iPhone14,2".into()),
+        ("osName", "iPhone OS".into()),
+        ("osVersion", "18.2".into()),
+        ("sourceVersion", "770.8.1".into()),
+        ("name", "private".into()),
+    ]);
+    let mut connection = service.connection(1);
+    let (status, answer) = send(&service, &mut connection, &setup(&plist));
+    assert_eq!(status, 200);
+    assert!(answer.get("eventPort").as_int().unwrap() > 0);
+    assert_eq!(answer.get("timingPeerInfo").get("ID").as_str(), "127.0.0.1");
+    assert_eq!(*lock(&host.details), "iPhone14,2, iPhone OS 18.2, AirPlay 770.8.1");
+    assert_eq!(announced(), (GROUP.into(), "1".into(), "0x4".into()));
+
+    // an invalid id is ignored, and another connection doesn't end the group
+    let mut other = service.connection(2);
+    plist.set("groupUUID", "not a uuid; really");
+    assert_eq!(send(&service, &mut other, &setup(&plist)).0, 200);
+    service.connection_closed(&mut other);
+    assert_eq!(announced().0, GROUP);
+
+    let play = stream(&[("type", 103.into()), ("audioFormat", 0x40000.into()), ("spf", 352.into())]);
+    let (status, answer) = send(&service, &mut connection, &play);
+    assert_eq!(status, 200);
+    let answer = &answer.get("streams").as_array()[0];
+    assert!(answer.get("dataPort").as_int().unwrap() > 0);
+    assert_eq!(answer.get("audioBufferSize").as_uint(), Some(AUDIO_BUFFER_SIZE as u64));
+    assert_eq!(announced().2, "0x20004");
+
+    // only the stream ends
+    let end = Plist::dict([("streams", vec![Plist::dict([("type", 103.into())])].into())]);
+    assert_eq!(
+        send(&service, &mut connection, &request("TEARDOWN", "rtsp://127.0.0.1/1", Some(&end))).0,
+        200
+    );
+    assert_eq!(announced(), (GROUP.into(), "1".into(), "0x4".into()));
+    assert!(connection.events.is_some());
+    assert_eq!((host.started.load(Relaxed), host.ended.load(Relaxed)), (1, 1));
+
+    service.connection_closed(&mut connection);
+    assert_eq!(announced(), alone);
+}
+
+#[test]
+fn rejects_what_it_cannot_play() {
+    let (service, host) = service();
+    let mut connection = service.connection(1);
+    let mut status = |request: Request| send(&service, &mut connection, &request).0;
+    let alac = |sr: i64, spf: i64| {
+        stream(&[("type", 96.into()), ("ct", 2.into()), ("sr", sr.into()), ("spf", spf.into())])
+    };
+    for (rate, frames) in [(0, 352), (-1, 352), (96000, 352), (44100, 0), (44100, 8193), (44100, -1)] {
+        assert_eq!(status(alac(rate, frames)), 501);
+    }
+    assert_eq!(status(stream(&[("type", 96.into())])), 501);
+    assert_eq!(status(stream(&[("type", 110.into()), ("ct", 2.into())])), 501);
+    assert_eq!(status(stream(&[("type", 96.into()), ("ct", 2.into()), ("shk", vec![1u8; 31].into())])), 400);
+    let mut garbage = setup(&Plist::Bool(true));
+    assert_eq!(status(garbage.clone()), 400);
+    garbage.body = b"bplist00garbage".to_vec();
+    assert_eq!(status(garbage), 400);
+
+    let post = |path: &str, body: &[u8]| Request { body: body.to_vec(), ..request("POST", path, None) };
+    for path in ["/pair-setup", "/pair-verify", "/fp-setup"] {
+        assert_eq!(status(post(path, b"\x01")), 400, "{path}");
+    }
+    assert_eq!(status(post("/pair-add", b"")), 501);
+    assert_eq!(status(post("/feedback", b"")), 200);
+    let anchor = Plist::dict([("rate", 1.into())]);
+    assert_eq!(status(request("SETRATEANCHORTIME", "x", Some(&anchor))), 455);
+    assert_eq!(status(request("SETRATEANCHORTIME", "x", None)), 400);
+    assert_eq!(status(request("FLUSHBUFFERED", "x", Some(&anchor))), 200);
+    assert_eq!(status(request("SETRATE", "x", None)), 501);
+    assert_eq!(host.started.load(Relaxed), 0);
+}
+
+#[test]
+fn reads_the_network_time() {
+    let time = |secs: u64, fraction: u64| {
+        network_time_ns(&Plist::dict([
+            ("networkTimeSecs", secs.into()),
+            ("networkTimeFrac", fraction.into()),
+        ]))
+    };
+    assert_eq!(time(5, 1 << 63), Some(5_500_000_000));
+    assert_eq!(time((1 << 32) - 1, u64::MAX), Some(4_294_967_295_999_999_999));
+    assert_eq!(time(1 << 32, 0), None);
+    assert_eq!(network_time_ns(&Plist::dict([])), None);
+}
+
+#[test]
+fn remote_commands() {
+    let (service, _) = service();
+    assert!(!service.send(RemoteCommand::Play));
+    assert!(!service.send_volume(0.5));
+    let command = RemoteCommand::Seek(61_500).plist("GROUP");
+    assert_eq!(command.get("modernMediaRemoteCommand").as_str(), "24");
+    let params = command.get("params");
+    assert_eq!(params.get("kMRMediaRemoteOptionPlaybackPosition").as_real(), Some(61.5));
+    assert_eq!(params.get("kMRMediaRemoteOptionCommandID").as_str().len(), 36);
+    let archive =
+        Plist::from_binary(params.get("kMRMediaRemoteOptionDestinationDeviceUIDs").as_data()).unwrap();
+    assert_eq!(archive.get("$objects").as_array()[2].as_str(), "GROUP");
+    assert_eq!(create_uuid().as_bytes()[14], b'4');
+}

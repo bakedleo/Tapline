@@ -26,6 +26,11 @@ pub trait AudioHost: Send + Sync {
     fn start_fill_ns(&self) -> i64 {
         500_000_000
     }
+
+    /// AirPlay 1: so many packets wait in the queue, for lost ones to be sent again.
+    fn resend_queue_packets(&self) -> usize {
+        24
+    }
 }
 
 pub trait AudioSession: Send + Sync {

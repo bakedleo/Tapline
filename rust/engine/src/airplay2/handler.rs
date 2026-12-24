@@ -1,0 +1,676 @@
+//! The requests of AirPlay 2 senders: pairing, SETUP of the streams, anchors and flushes; and what
+//! the receiver announces about itself.
+
+use super::crypto::random_bytes;
+use super::decoder::{AudioCodec, AudioFormat};
+use super::events::{CurrentChannel, EventPort, current};
+use super::fairplay_setup::handle_fairplay_setup;
+use super::pairing::Pairing;
+use super::plist::Plist;
+use super::ptp_clock::PtpClock;
+use super::session::{AUDIO_BUFFER_SIZE, Ap2Session, FlushRequest, NetworkClock, SessionParams, StreamType};
+use crate::airplay1::crypto::base64_encode;
+use crate::receiver::ReceiverConfig;
+use crate::rtsp::{Request, Response};
+use crate::session::{AudioHost, AudioSession};
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicI32, Ordering::*};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+
+/// As shairport-sync announces for buffered audio, with the metadata the AirPlay 1 way (DMAP,
+/// artwork, progress: bits 15, 16, 17). iOS hangs up after the pairing without bit 14 (FairPlay).
+const FEATURES: u64 = 0x0001_8340_405C_4A00 | 1 << 15 | 1 << 16 | 1 << 17;
+
+const STATUS_AUDIO_CABLE_ATTACHED: u32 = 1 << 2;
+const STATUS_SESSION_IS_ACTIVE: u32 = 1 << 17;
+const SOURCE_VERSION: &str = "366.0";
+const OS_VERSION: &str = "15.0";
+const FIRMWARE_VERSION: &str = "p20.78100.3";
+const PLIST_TYPE: &str = "application/x-apple-binary-plist";
+
+/// ALAC/44.1k/16, AAC-LC/44.1k
+const REALTIME_FORMATS: u64 = 0x40000 | 0x400000;
+/// + ALAC/48k/24, AAC-LC/48k
+const BUFFERED_FORMATS: u64 = REALTIME_FORMATS | 0x200000 | 0x800000;
+
+pub type TxtRecords = Vec<(&'static str, String)>;
+
+pub fn hex(data: &[u8], separator: &str) -> String {
+    data.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(separator)
+}
+
+/// What the RTSP server does for the sessions and senders.
+pub trait Ap2Host: Send + Sync {
+    /// A new audio session replaces the current one.
+    fn session_started(&self, connection: u64, session: Arc<Ap2Session>);
+    fn session_ended(&self, session: &Arc<Ap2Session>);
+    /// The event channel (remote control) of the sender became available or unavailable.
+    fn remote_control(&self, client: IpAddr, available: bool);
+    /// What the sender is, e.g. "iPhone14,2, iPhone OS 18.2, AirPlay 770.8.1" (never its name or
+    /// ids).
+    fn sender_details(&self, details: String);
+}
+
+/// Commands to the sender (MediaRemote).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RemoteCommand {
+    Play,
+    Pause,
+    PlayPause,
+    Stop,
+    Next,
+    Previous,
+    /// 15 seconds
+    SkipBackward,
+    SkipForward,
+    /// to a position in milliseconds
+    Seek(u64),
+}
+
+impl RemoteCommand {
+    /// MRMediaRemoteCommand
+    fn id(self) -> u32 {
+        match self {
+            Self::Play => 0,
+            Self::Pause => 1,
+            Self::PlayPause => 2,
+            Self::Stop => 3,
+            Self::Next => 4,
+            Self::Previous => 5,
+            Self::SkipBackward => 12,
+            Self::SkipForward => 13,
+            Self::Seek(_) => 24,
+        }
+    }
+
+    /// As shairport-sync sends it: the number as a string, and options with a new command id and the
+    /// destination, which is an NSKeyedArchiver array holding the group's id.
+    fn plist(self, group: &str) -> Plist {
+        let uid = |n: u64| Plist::dict([("CF$UID", n.into())]);
+        let classes = ["NSMutableArray", "NSArray", "NSObject"].map(Plist::from).to_vec();
+        let archive = Plist::dict([
+            ("$version", 100_000.into()),
+            ("$archiver", "NSKeyedArchiver".into()),
+            ("$top", Plist::dict([("root", uid(1))])),
+            (
+                "$objects",
+                vec![
+                    "$null".into(),
+                    Plist::dict([("NS.objects", vec![uid(2)].into()), ("$class", uid(3))]),
+                    group.into(),
+                    Plist::dict([("$classname", "NSMutableArray".into()), ("$classes", classes.into())]),
+                ]
+                .into(),
+            ),
+        ]);
+        let mut params = Plist::dict([
+            ("kMRMediaRemoteOptionSendOptionsNumber", 0.into()),
+            ("kMRMediaRemoteOptionCommandID", create_uuid().into()),
+            ("kMRMediaRemoteOptionIsRedirectingCommand", true.into()),
+            ("kMRMediaRemoteOptionDestinationDeviceUIDs", archive.to_binary().into()),
+        ]);
+        if let Self::Seek(ms) = self {
+            params.set("kMRMediaRemoteOptionPlaybackPosition", ms as f64 / 1000.);
+        }
+        Plist::dict([
+            ("type", "sendMediaRemoteCommand".into()),
+            ("modernMediaRemoteCommand", self.id().to_string().into()),
+            ("params", params),
+        ])
+    }
+}
+
+/// A random (version 4) UUID.
+pub fn create_uuid() -> String {
+    let mut b = random_bytes::<16>();
+    b[6] = b[6] & 0x0f | 0x40;
+    b[8] = b[8] & 0x3f | 0x80;
+    [&b[..4], &b[4..6], &b[6..8], &b[8..10], &b[10..]].map(|part| hex(part, "")).join("-")
+}
+
+#[derive(Default)]
+struct Group {
+    id: String,
+    contains_leader: bool,
+    /// the connection whose sender has the group
+    owner: u64,
+}
+
+/// The AirPlay 2 state of one RTSP connection.
+pub struct Ap2Connection {
+    id: u64,
+    pairing: Pairing,
+    /// the sender has used an AirPlay 2 request
+    in_use: bool,
+    session: Option<Arc<Ap2Session>>,
+    events: Option<EventPort>,
+}
+
+impl Ap2Connection {
+    /// Once, after the pairing: everything after the current response is encrypted.
+    pub fn take_encryption_secret(&mut self) -> Option<[u8; 64]> {
+        self.pairing.take_encryption_secret()
+    }
+}
+
+pub struct Ap2Service {
+    config: Arc<ReceiverConfig>,
+    host: Weak<dyn Ap2Host>,
+    audio: Arc<dyn AudioHost>,
+    clock: Mutex<Option<Arc<PtpClock>>>,
+    group: Mutex<Group>,
+    active_sessions: AtomicI32,
+    channel: CurrentChannel,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One PTP clock for every receiver of the process: only one can listen on the ports 319 and 320.
+fn shared_clock() -> Arc<PtpClock> {
+    static SHARED: Mutex<Weak<PtpClock>> = Mutex::new(Weak::new());
+    let mut shared = lock(&SHARED);
+    shared.upgrade().unwrap_or_else(|| {
+        let clock = Arc::new(PtpClock::listen());
+        *shared = Arc::downgrade(&clock);
+        clock
+    })
+}
+
+fn read_dict(request: &Request) -> Option<Plist> {
+    Plist::from_binary(&request.body).filter(Plist::is_dict)
+}
+
+fn set_plist(response: &mut Response, plist: &Plist) {
+    response.set_body(PLIST_TYPE, plist.to_binary());
+}
+
+fn features_text() -> String {
+    format!("0x{:X},0x{:X}", FEATURES as u32, FEATURES >> 32)
+}
+
+/// The network time of an anchor: seconds and a 64 bit fraction. None if it can't be right (PTP
+/// times are below 2^32 s, larger ones would overflow the nanoseconds).
+fn network_time_ns(anchor: &Plist) -> Option<i64> {
+    let secs = anchor.get("networkTimeSecs").as_uint()?;
+    let fraction = anchor.get("networkTimeFrac").as_uint().unwrap_or(0) >> 32;
+    if secs >= 1 << 32 {
+        log::warn!("AirPlay2: SETRATEANCHORTIME with an invalid network time ({secs} s)");
+        return None;
+    }
+    Some((secs * 1_000_000_000 + ((fraction * 1_000_000_000) >> 32)) as i64)
+}
+
+/// The format of a stream in SETUP; None if it isn't supported.
+fn stream_format(stream: &Plist) -> Option<AudioFormat> {
+    let int = |key| stream.get(key).as_int();
+    let bits = stream.get("audioFormat").as_uint().unwrap_or(0);
+    let mut format = if let Some(format) = AudioFormat::from_airplay(bits) {
+        format
+    } else {
+        // only the compression type tells the format
+        let codec = match int("ct") {
+            Some(2) => AudioCodec::Alac,
+            Some(4) => AudioCodec::Aac,
+            _ => return None,
+        };
+        AudioFormat {
+            codec,
+            sample_rate: u32::try_from(int("sr").unwrap_or(44100)).ok()?,
+            channels: 2,
+            bit_depth: 16,
+            frames_per_packet: if codec == AudioCodec::Alac { 352 } else { 1024 },
+        }
+    };
+    if let Some(frames) = int("spf") {
+        format.frames_per_packet = u32::try_from(frames).ok()?;
+    }
+    (matches!(format.sample_rate, 44100 | 48000) && (1..=8192).contains(&format.frames_per_packet))
+        .then_some(format)
+}
+
+impl Ap2Service {
+    pub fn new(config: Arc<ReceiverConfig>, host: Weak<dyn Ap2Host>, audio: Arc<dyn AudioHost>) -> Self {
+        Self {
+            config,
+            host,
+            audio,
+            clock: Mutex::default(),
+            group: Mutex::default(),
+            active_sessions: AtomicI32::new(0),
+            channel: CurrentChannel::default(),
+        }
+    }
+
+    pub fn connection(&self, id: u64) -> Ap2Connection {
+        let identity = &self.config.identity;
+        Ap2Connection {
+            id,
+            pairing: Pairing::new(identity.signing_key(), identity.device_id()),
+            in_use: false,
+            session: None,
+            events: None,
+        }
+    }
+
+    // --- what the receiver announces ---
+
+    fn status_flags(&self) -> u32 {
+        let active = self.active_sessions.load(Relaxed) > 0;
+        STATUS_AUDIO_CABLE_ATTACHED | if active { STATUS_SESSION_IS_ACTIVE } else { 0 }
+    }
+
+    /// The TXT records of the _airplay._tcp service.
+    pub fn airplay_records(&self) -> TxtRecords {
+        let identity = &self.config.identity;
+        // multi-room: a receiver which plays with a group announces the group's id, else its own
+        let group = lock(&self.group);
+        let (group_id, leader) =
+            if group.id.is_empty() { (&identity.pi, false) } else { (&group.id, group.contains_leader) };
+        vec![
+            ("acl", "0".into()),
+            ("btaddr", "00:00:00:00:00:00".into()),
+            ("deviceid", identity.device_id()),
+            ("fex", base64_encode(&FEATURES.to_le_bytes())),
+            ("features", features_text()),
+            ("rsf", "0x0".into()),
+            ("flags", format!("0x{:X}", self.status_flags())),
+            ("gid", group_id.clone()),
+            ("igl", "0".into()),
+            ("gcgl", u8::from(leader).to_string()),
+            ("model", self.config.model.clone()),
+            ("protovers", "1.1".into()),
+            ("pi", identity.pi.clone()),
+            ("psi", identity.psi.clone()),
+            ("pk", identity.public_key_hex()),
+            ("srcvers", SOURCE_VERSION.into()),
+            ("osvers", OS_VERSION.into()),
+            ("vv", "2".into()),
+            ("fv", FIRMWARE_VERSION.into()),
+        ]
+    }
+
+    /// What the _raop._tcp service announces in addition.
+    pub fn raop_records(&self) -> TxtRecords {
+        vec![
+            ("ft", features_text()),
+            ("sf", format!("0x{:X}", self.status_flags())),
+            ("am", self.config.model.clone()),
+            ("pk", self.config.identity.public_key_hex()),
+            ("vn", "65537".into()),
+            ("vs", SOURCE_VERSION.into()),
+            ("ov", OS_VERSION.into()),
+            ("fv", FIRMWARE_VERSION.into()),
+        ]
+    }
+
+    fn info(&self, client: IpAddr, volume_db: f64) -> Plist {
+        let identity = &self.config.identity;
+        let mut txt = Vec::new();
+        for (key, value) in self.airplay_records() {
+            let entry = format!("{key}={value}");
+            let entry = &entry.as_bytes()[..entry.len().min(255)];
+            txt.push(entry.len() as u8);
+            txt.extend_from_slice(entry);
+        }
+        Plist::dict([
+            ("vv", 2.into()),
+            ("protocolVersion", "1.1".into()),
+            ("volumeControlType", 3.into()),
+            ("canRecordScreenStream", false.into()),
+            ("keepAliveSendStatsAsBody", false.into()),
+            ("screenDemoMode", false.into()),
+            ("receiverHDRCapability", "4k60".into()),
+            (
+                "playbackCapabilities",
+                Plist::dict([
+                    ("supportsInterstitials", false.into()),
+                    ("supportsFPSSecureStop", false.into()),
+                    ("supportsUIForAudioOnlyContent", false.into()),
+                ]),
+            ),
+            ("features", FEATURES.into()),
+            ("featuresEx", base64_encode(&FEATURES.to_le_bytes()).into()),
+            ("statusFlags", self.status_flags().into()),
+            ("deviceID", identity.device_id().into()),
+            ("pi", identity.pi.as_str().into()),
+            ("psi", identity.psi.as_str().into()),
+            ("name", self.config.name.as_str().into()),
+            ("model", self.config.model.as_str().into()),
+            ("pk", identity.signing_key().public_key().to_vec().into()),
+            ("sourceVersion", SOURCE_VERSION.into()),
+            ("initialVolume", volume_db.clamp(-30., 0.).into()),
+            ("senderAddress", client.to_string().into()),
+            (
+                "supportedFormats",
+                Plist::dict([
+                    ("audioStream", REALTIME_FORMATS.into()),
+                    ("bufferStream", BUFFERED_FORMATS.into()),
+                ]),
+            ),
+            ("txtAirPlay", txt.into()),
+        ])
+    }
+
+    // --- remote control ---
+
+    pub fn send(&self, command: RemoteCommand) -> bool {
+        let Some(channel) = current(&self.channel) else {
+            log::info!("AirPlay2: no event channel to send {command:?}");
+            return false;
+        };
+        let group = Some(lock(&self.group).id.clone()).filter(|id| !id.is_empty());
+        channel.post(&command.plist(group.as_ref().unwrap_or(&self.config.identity.pi)))
+    }
+
+    /// Asks the sender to move its volume slider (0 to 1), as a HomePod does; the sender doesn't
+    /// send the volume back.
+    pub fn send_volume(&self, volume: f64) -> bool {
+        let volume = volume.clamp(0., 1.);
+        current(&self.channel).is_some_and(|channel| {
+            channel.post(&Plist::dict([
+                ("type", "sendMediaRemoteCommand".into()),
+                ("value", "dvlc".into()),
+                ("volume", volume.into()),
+                ("params", Plist::dict([("volume", volume.into())])),
+            ]))
+        })
+    }
+
+    // --- requests ---
+
+    /// Whether the request is for this service (others are handled the AirPlay 1 way).
+    pub fn accepts(&self, connection: &Ap2Connection, request: &Request) -> bool {
+        match &*request.method {
+            "SETRATEANCHORTIME" | "FLUSHBUFFERED" | "SETPEERS" | "SETPEERSX" | "SETRATE" => true,
+            "GET" | "POST" => matches!(
+                request.path(),
+                "/info"
+                    | "/pair-setup"
+                    | "/pair-verify"
+                    | "/fp-setup"
+                    | "/feedback"
+                    | "/command"
+                    | "/audioMode"
+                    | "/configure"
+                    | "/pair-add"
+                    | "/pair-remove"
+                    | "/pair-list"
+            ),
+            "SETUP" => request.content_type().contains(PLIST_TYPE),
+            "RECORD" | "TEARDOWN" => connection.in_use,
+            _ => false,
+        }
+    }
+
+    pub fn handle(
+        &self,
+        connection: &mut Ap2Connection,
+        request: &Request,
+        (client, local): (IpAddr, IpAddr),
+        volume_db: f64,
+        response: &mut Response,
+    ) {
+        let path = request.path();
+        log::debug!("AirPlay2: {} {path}", request.method);
+        response.headers.set("Server", format!("AirTunes/{SOURCE_VERSION}"));
+
+        if request.method == "GET" && path == "/info" {
+            set_plist(response, &self.info(client, volume_db));
+            return;
+        }
+        connection.in_use = true;
+        let status = match &*request.method {
+            "POST" => self.post(connection, path, &request.body, response),
+            "SETUP" => self.setup(connection, request, client, local, response),
+            "RECORD" => {
+                response.headers.set("Audio-Latency", "0");
+                Ok(())
+            }
+            "TEARDOWN" => {
+                self.end_session(connection);
+                // (with "streams" only the stream is removed, the connection stays in place)
+                if !read_dict(request).is_some_and(|teardown| teardown.has("streams")) {
+                    self.leave_group(connection.id);
+                    connection.events = None;
+                }
+                Ok(())
+            }
+            "SETRATEANCHORTIME" => Self::set_rate_anchor(connection, request),
+            "FLUSHBUFFERED" => Self::flush_buffered(connection, request),
+            // the PTP peers of the group: we only follow the clock of the anchors
+            "SETPEERS" | "SETPEERSX" => Ok(()),
+            _ => Err(501),
+        };
+        if let Err(status) = status {
+            response.status = status;
+        }
+    }
+
+    pub fn connection_closed(&self, connection: &mut Ap2Connection) {
+        self.end_session(connection);
+        self.leave_group(connection.id);
+        connection.events = None;
+    }
+
+    fn post(
+        &self,
+        connection: &mut Ap2Connection,
+        path: &str,
+        body: &[u8],
+        response: &mut Response,
+    ) -> Result<(), u16> {
+        let answer = match path {
+            "/pair-setup" => connection.pairing.handle_pair_setup(body).ok(),
+            "/pair-verify" => connection.pairing.handle_pair_verify(body).ok(),
+            "/fp-setup" => handle_fairplay_setup(body),
+            // HomeKit pairing management
+            "/pair-add" | "/pair-remove" | "/pair-list" => return Err(501),
+            // feedback, command, audioMode, configure: nothing to do
+            _ => return Ok(()),
+        };
+        let answer = answer.ok_or_else(|| {
+            log::warn!("AirPlay2: malformed {path} request");
+            400u16
+        })?;
+        response.set_body("application/octet-stream", answer);
+        Ok(())
+    }
+
+    fn setup(
+        &self,
+        connection: &mut Ap2Connection,
+        request: &Request,
+        client: IpAddr,
+        local: IpAddr,
+        response: &mut Response,
+    ) -> Result<(), u16> {
+        let setup = read_dict(request).ok_or_else(|| {
+            log::error!("AirPlay2: SETUP without a valid plist");
+            400u16
+        })?;
+        if let Some(stream) = setup.get("streams").as_array().first() {
+            return self.setup_stream(connection, client, stream, response);
+        }
+        // phase 1: timing and event channel
+        if let Some(host) = self.host.upgrade() {
+            // (for bug reports; the sender's name, device id and MAC address stay out)
+            let text = |key| setup.get(key).as_str().to_owned();
+            let os = format!("{} {}", text("osName"), text("osVersion")).trim().to_owned();
+            let version =
+                Some(text("sourceVersion")).filter(|v| !v.is_empty()).map(|v| format!("AirPlay {v}"));
+            let parts = [text("model"), os, version.unwrap_or_default()];
+            let details =
+                parts.iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join(", ");
+            if !details.is_empty() {
+                host.sender_details(details);
+            }
+        }
+        let timing = setup.get("timingProtocol").as_str();
+        if !matches!(timing, "" | "PTP") {
+            log::warn!("AirPlay2: unsupported timing protocol {timing:?}");
+        }
+        if setup.has("groupUUID") {
+            self.join_group(connection.id, &setup);
+        }
+        if !self.clock().is_listening() {
+            log::warn!("AirPlay2: the PTP ports 319/320 aren't available: playing without synchronization");
+        }
+        connection.events = None;
+        let host = self.host.clone();
+        let on_change = move |available| {
+            if let Some(host) = host.upgrade() {
+                host.remote_control(client, available);
+            }
+        };
+        let secret = connection.pairing.shared_secret().copied();
+        let events =
+            EventPort::open(client, secret, self.channel.clone(), Box::new(on_change)).map_err(|e| {
+                log::error!("AirPlay2: can't open the event port: {e}");
+                500u16
+            })?;
+        let address = local.to_string();
+        let answer = Plist::dict([
+            ("eventPort", events.port().into()),
+            ("timingPort", 0.into()),
+            (
+                "timingPeerInfo",
+                Plist::dict([
+                    ("Addresses", vec![Plist::from(address.as_str())].into()),
+                    ("ID", address.as_str().into()),
+                ]),
+            ),
+        ]);
+        connection.events = Some(events);
+        set_plist(response, &answer);
+        Ok(())
+    }
+
+    fn setup_stream(
+        &self,
+        connection: &mut Ap2Connection,
+        client: IpAddr,
+        stream: &Plist,
+        response: &mut Response,
+    ) -> Result<(), u16> {
+        let stream_type = stream.get("type").as_int().unwrap_or(0);
+        let kind = match stream_type {
+            96 => StreamType::Realtime,
+            103 => StreamType::Buffered,
+            _ => {
+                log::error!("AirPlay2: unsupported stream type {stream_type}");
+                return Err(501);
+            }
+        };
+        let key = stream.get("shk").as_data().try_into().map_err(|_| {
+            log::error!("AirPlay2: SETUP without a valid shared key");
+            400u16
+        })?;
+        let format = stream_format(stream).ok_or_else(|| {
+            let get = |key| stream.get(key).as_int();
+            log::error!(
+                "AirPlay2: unsupported audio format (audioFormat {:?}, ct {:?}, sr {:?}, spf {:?})",
+                get("audioFormat"),
+                get("ct"),
+                get("sr"),
+                get("spf")
+            );
+            501u16
+        })?;
+        // lost packets are requested from the sender's control port
+        let control_port =
+            stream.get("controlPort").as_uint().and_then(|port| port.try_into().ok()).unwrap_or(0);
+
+        self.end_session(connection);
+        let params = SessionParams { kind, format, key, client, remote_control_port: control_port };
+        let clock: Arc<dyn NetworkClock> = self.clock();
+        let session = Ap2Session::start(params, self.audio.clone(), Some(clock)).map_err(|e| {
+            log::error!("AirPlay2: can't start the audio session: {e}");
+            500u16
+        })?;
+        let session = Arc::new(session);
+        connection.session = Some(session.clone());
+        self.active_sessions.fetch_add(1, Relaxed);
+        if let Some(host) = self.host.upgrade() {
+            host.session_started(connection.id, session.clone());
+        }
+        let mut answer = Plist::dict([
+            ("type", stream_type.into()),
+            ("dataPort", session.data_port().into()),
+            ("controlPort", session.control_port().into()),
+        ]);
+        if kind == StreamType::Buffered {
+            answer.set("audioBufferSize", AUDIO_BUFFER_SIZE as u64);
+        }
+        log::info!(
+            "AirPlay2: {kind:?} stream set up ({:?}, {} Hz) for {client}",
+            format.codec,
+            format.sample_rate
+        );
+        set_plist(response, &Plist::dict([("streams", vec![answer].into())]));
+        Ok(())
+    }
+
+    fn set_rate_anchor(connection: &Ap2Connection, request: &Request) -> Result<(), u16> {
+        let anchor = read_dict(request).ok_or(400u16)?;
+        let session = connection.session.as_ref().ok_or(455u16)?;
+        let rtp = anchor.get("rtpTime").as_uint().map(|rtp| rtp as u32);
+        let clock_id = anchor.get("networkTimeTimelineID").as_uint().unwrap_or(0);
+        let network = network_time_ns(&anchor).map(|ns| (ns, clock_id));
+        session.set_rate_anchor(anchor.get("rate").as_real().unwrap_or(0.), rtp, network);
+        Ok(())
+    }
+
+    fn flush_buffered(connection: &Ap2Connection, request: &Request) -> Result<(), u16> {
+        let flush = read_dict(request).ok_or(400u16)?;
+        if let Some(session) = &connection.session {
+            let seq = |key| flush.get(key).as_uint().map(|seq| seq as u32);
+            session.flush_buffered(&FlushRequest {
+                from_seq: seq("flushFromSeq"),
+                until_seq: seq("flushUntilSeq"),
+            });
+        }
+        Ok(())
+    }
+
+    fn end_session(&self, connection: &mut Ap2Connection) {
+        if let Some(session) = connection.session.take() {
+            self.active_sessions.fetch_sub(1, Relaxed);
+            session.stop();
+            if let Some(host) = self.host.upgrade() {
+                host.session_ended(&session);
+            }
+        }
+    }
+
+    fn clock(&self) -> Arc<PtpClock> {
+        lock(&self.clock).get_or_insert_with(shared_clock).clone()
+    }
+
+    // --- multi-room ---
+
+    /// The receiver joins the sender's group (as shairport-sync does).
+    fn join_group(&self, connection: u64, setup: &Plist) {
+        let id = setup.get("groupUUID").as_str();
+        // (it's announced: only the characters of a UUID)
+        if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+            log::warn!("AirPlay2: SETUP with an invalid groupUUID");
+            return;
+        }
+        let contains_leader = setup.get("groupContainsGroupLeader").as_bool().unwrap_or(false);
+        log::info!("AirPlay2: joined group {id}{}", if contains_leader { " (with a leader)" } else { "" });
+        *lock(&self.group) = Group { id: id.into(), contains_leader, owner: connection };
+    }
+
+    fn leave_group(&self, connection: u64) {
+        let mut group = lock(&self.group);
+        if group.owner == connection {
+            *group = Group::default();
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "handler_tests.rs"]
+mod tests;
