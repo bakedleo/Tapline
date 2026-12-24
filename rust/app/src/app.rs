@@ -7,7 +7,7 @@ use crate::now_playing::{
     MUTE, NowPlaying, format_db, format_time, level, limit_volume, percent, step_volume,
 };
 use crate::obs::Plugin;
-use crate::{data_dir, desktop, toast, ui, views};
+use crate::{data_dir, desktop, toast, tray, ui, views};
 use base64::Engine;
 use serde_json::{Map, Value, json};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
@@ -1102,25 +1102,22 @@ impl App {
     }
 
     fn show_tray_icon(&self) {
-        let light = desktop::is_taskbar_light();
-        let icon: &[u8] = if light {
-            include_bytes!("../ui/assets/TrayLight.png")
-        } else {
-            include_bytes!("../ui/assets/TrayDark.png")
-        };
-        thread_local!(static SHOWN: Cell<Option<bool>> = const { Cell::new(None) });
-        if SHOWN.replace(Some(light)) != Some(light) {
-            match Image::load_from_data(icon, None) {
-                Ok(image) => self.tray.set_picture(image),
-                Err(e) => log::error!("the tray icon: {e}"),
-            }
-        }
+        self.show_tray_state();
         // (the icon comes with the event loop)
         Timer::single_shot(Duration::from_millis(100), || {
             if !desktop::join_tray_buttons() {
                 log::warn!("no tray icon yet");
             }
         });
+    }
+
+    fn show_tray_state(&self) {
+        thread_local!(static SHOWN: Cell<Option<(u32, tray::State)>> = const { Cell::new(None) });
+        let state = views::tray_state(&self.playing.borrow(), self.connected.get(), self.starting.get());
+        let wanted = Some((desktop::tray_icon_size(), state));
+        if SHOWN.replace(wanted) != wanted {
+            self.tray.set_picture(tray::picture(desktop::tray_icon_size(), state));
+        }
     }
 
     // --- the players ---
@@ -1213,6 +1210,7 @@ impl App {
     }
 
     fn on_tick(&'static self) {
+        self.show_tray_state();
         self.show_position();
         if !is_visible(self.mini.window()) {
             return;

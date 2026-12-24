@@ -27,7 +27,7 @@ use windows::Win32::System::Services::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::Win32::UI::Controls::MARGINS;
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -49,27 +49,14 @@ pub fn icon_font() -> &'static str {
     if is_there { "Segoe Fluent Icons" } else { "Segoe MDL2 Assets" }
 }
 
-fn registry_number(key: PCWSTR, name: PCWSTR) -> Option<u32> {
-    let mut value = 0u32;
-    let mut size = 4;
-    // SAFETY: the value goes to a u32, whose size is given.
-    let result = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            key,
-            name,
-            RRF_RT_REG_DWORD,
-            None,
-            Some((&raw mut value).cast()),
-            Some(&mut size),
-        )
+/// In pixels: 16 on a screen without scaling.
+pub fn tray_icon_size() -> u32 {
+    // SAFETY: plain calls; without a taskbar the DPI is 0
+    let size = unsafe {
+        let dpi = FindWindowW(w!("Shell_TrayWnd"), None).map_or(0, |taskbar| GetDpiForWindow(taskbar));
+        GetSystemMetricsForDpi(SM_CXSMICON, if dpi == 0 { 96 } else { dpi })
     };
-    result.is_ok().then_some(value)
-}
-
-pub fn is_taskbar_light() -> bool {
-    let key = w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-    registry_number(key, w!("SystemUsesLightTheme")) == Some(1)
+    size.clamp(16, 64) as u32
 }
 
 /// Where windows can be, in pixels, and the scale there.

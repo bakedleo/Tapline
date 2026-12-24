@@ -18,6 +18,7 @@ mod keys;
 mod now_playing;
 mod obs;
 mod toast;
+mod tray;
 mod views;
 
 mod ui {

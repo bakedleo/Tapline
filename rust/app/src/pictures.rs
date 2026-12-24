@@ -2,10 +2,10 @@
 //! an example song. The windows are beside the screen meanwhile, and nothing is changed or saved.
 
 use super::{App, Cover, with};
-use crate::{ui, views};
+use crate::{tray, ui, views};
 use serde_json::json;
 use slint::platform::WindowEvent;
-use slint::{ComponentHandle, Image, PhysicalPosition, Timer, TimerMode};
+use slint::{ComponentHandle, Image, PhysicalPosition, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -14,10 +14,13 @@ use std::time::Duration;
 const PAGES: [&str; 8] = ["overview", "routing", "obs", "receiver", "share", "player", "updates", "advanced"];
 
 fn save(window: &slint::Window, file: &Path) {
-    let picture = match window.take_snapshot() {
-        Ok(picture) => picture,
-        Err(e) => return log::error!("no picture for {}: {e}", file.display()),
-    };
+    match window.take_snapshot() {
+        Ok(picture) => write(&picture, file),
+        Err(e) => log::error!("no picture for {}: {e}", file.display()),
+    }
+}
+
+fn write(picture: &SharedPixelBuffer<Rgba8Pixel>, file: &Path) {
     // a BMP from top to bottom, in the byte order of the picture
     let size = picture.as_bytes().len() as u32;
     let mut data = b"BM".to_vec();
@@ -107,6 +110,13 @@ impl App {
                 save(self.mini.window(), &name("mini-own"));
                 self.settings.borrow_mut().reset_look();
                 self.save_timer.stop();
+                for state in [tray::State::Playing, tray::State::Ready, tray::State::Stopped] {
+                    for size in [16, 24, 32] {
+                        if let Some(picture) = tray::picture(size, state).to_rgba8() {
+                            write(&picture, &folder.join(format!("tray-{state:?}-{size}.bmp")));
+                        }
+                    }
+                }
             }
             19 if dark => return false,
             _ => {}

@@ -4,7 +4,7 @@ use crate::app_settings::{AppSettings, OUTLINES, parse_color};
 use crate::desktop;
 use crate::now_playing::{MUTE, NowPlaying, format_db};
 use crate::obs::{self, Outcome, Plugin};
-use crate::ui;
+use crate::{tray, ui};
 use serde_json::Value;
 use slint::{Color, Image, ModelRc, SharedString, VecModel};
 use tapline_ipc::edition::VERSION;
@@ -362,6 +362,16 @@ pub fn flyout_state(
             error => (error.into(), "off"),
         },
         () => ("Ready for AirPlay".into(), "idle"),
+    }
+}
+
+pub fn tray_state(playing: &NowPlaying, is_connected: bool, is_starting: bool) -> tray::State {
+    let has_failed = playing.receiver.is_some() && !playing.running && !playing.error.is_empty();
+    match () {
+        () if !is_connected && !is_starting => tray::State::Stopped,
+        () if is_connected && playing.receiving => tray::State::Playing,
+        () if has_failed => tray::State::Stopped,
+        () => tray::State::Ready,
     }
 }
 
