@@ -18,6 +18,7 @@ pub struct AudioPipe {
     discarded: AtomicU64,
     discards: AtomicU64,
     closed: AtomicBool,
+    reading: AtomicBool,
     gain: AtomicU32,
     output_latency_ns: AtomicI64,
     wanted: AtomicU32,
@@ -38,6 +39,7 @@ impl AudioPipe {
             discarded: AtomicU64::new(0),
             discards: AtomicU64::new(0),
             closed: AtomicBool::new(false),
+            reading: AtomicBool::new(false),
             gain: AtomicU32::new(1f32.to_bits()),
             output_latency_ns: AtomicI64::new(0),
             wanted: AtomicU32::new(format.sample_rate / 100),
@@ -97,6 +99,11 @@ impl AudioPipe {
         self.output_latency_ns.load(Relaxed)
     }
 
+    /// The output has started to take audio.
+    pub fn is_being_read(&self) -> bool {
+        self.reading.load(Relaxed)
+    }
+
     /// How many frames the output needs to find in the pipe to run without interruptions.
     pub fn wanted_frames(&self) -> usize {
         self.wanted.load(Relaxed) as usize
@@ -147,6 +154,9 @@ impl AudioPipe {
             *pair = slot.load(Relaxed).to_le_bytes();
         }
         self.read.store(read + frames as u64, Release);
+        if frames > 0 {
+            self.reading.store(true, Relaxed);
+        }
         frames
     }
 }

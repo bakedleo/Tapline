@@ -25,6 +25,24 @@ pub fn counter_to_ns(counter: i64, frequency: i64) -> i64 {
     counter / frequency * NS_PER_SECOND + counter % frequency * NS_PER_SECOND / frequency
 }
 
+/// Lets waits with a timeout end within about a millisecond, as long as it exists.
+pub struct TimerResolution(());
+
+impl TimerResolution {
+    pub fn one_ms() -> Self {
+        // SAFETY: no pointers; undone by the drop
+        unsafe { windows::Win32::Media::timeBeginPeriod(1) };
+        Self(())
+    }
+}
+
+impl Drop for TimerResolution {
+    fn drop(&mut self) {
+        // SAFETY: matches the call above
+        unsafe { windows::Win32::Media::timeEndPeriod(1) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

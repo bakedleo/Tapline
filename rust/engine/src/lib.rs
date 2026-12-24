@@ -2,4 +2,6 @@
 
 pub mod airplay2;
 pub mod clock;
+pub mod net;
 pub mod output;
+pub mod session;
