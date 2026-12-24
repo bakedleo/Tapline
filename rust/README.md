@@ -11,7 +11,7 @@ version. The OBS plugin stays in C++ and is the released one.
 | `app` | Settings, tray popup and mini player (Slint) |
 
 It installs over 0.1.x and shares its settings, service name, pipe and OBS feed. So settings may be added, but
-never change their meaning or type: the installer of 0.1.x is the way back.
+never change their meaning or type: uninstalling and the installer of 0.1.x are the way back.
 
 ## Working on it
 
@@ -24,7 +24,8 @@ never change their meaning or type: the installer of 0.1.x is the way back.
   another folder first to keep away from the settings of an installed Tapline.
 - `node tools/sender.mjs --port …` plays to it like an iPhone; its first lines list the options.
 - `Tapline.exe --pictures FOLDER` (debug builds) saves pictures of all windows, light and dark.
-- `tools/package.sh OBS_PLUGIN_FOLDER` makes the installer.
+- `tools/package.sh OBS_PLUGIN_FOLDER` makes the installer (Inno Setup 6; `installer/Tapline.iss` says how to try it
+  without administrator rights).
 
 ## Updates
 

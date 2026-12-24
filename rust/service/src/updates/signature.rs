@@ -16,7 +16,7 @@ pub const SUMS: &str = "SHA256SUMS";
 pub const SIGNATURE: &str = "SHA256SUMS.minisig";
 
 pub fn installer_name(version: &str) -> String {
-    format!("Tapline-{version}-x64.msi")
+    format!("Tapline-{version}-x64-setup.exe")
 }
 
 fn decode<const N: usize>(text: &str) -> Option<[u8; N]> {

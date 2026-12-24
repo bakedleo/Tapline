@@ -2,7 +2,7 @@
 //!
 //! It runs as LocalSystem and only while it is needed; the Tapline service may start it and nothing more. It copies
 //! the files into a folder that only administrators can change, checks them there with the key in this program, and
-//! starts a copy of itself, `--apply-update`: that one goes on while Windows Installer replaces the program and
+//! starts a copy of itself, `--apply-update`: that one goes on while the installer replaces the program and
 //! both services. Nothing that the Tapline service can write is trusted here, and nothing is written there.
 
 use super::signature::{RELEASE_KEY, SIGNATURE, SUMS, installer_name, verify_release};
@@ -43,8 +43,6 @@ const NAME: &str = "TaplineUpdate";
 const APP: &str = "Tapline.exe";
 /// SYSTEM and administrators change it, users (and the Tapline service) read it.
 const ACCESS: PCWSTR = w!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)");
-/// Windows Installer: installed, but Windows has to be restarted.
-const RESTART_NEEDED: i32 = 3010;
 
 fn start_service(name: &str) -> io::Result<()> {
     let started = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
@@ -443,25 +441,17 @@ pub fn apply(action: &str, installer: &str, version: &str) -> bool {
 }
 
 fn run_installer(places: &Places, installer: &Path) -> Result<(), String> {
-    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-    let quoted = |path: &Path| format!("\"{}\"", path.display());
-    let status = Command::new(Path::new(&windows).join(r"System32\msiexec.exe"))
-        .raw_arg(format!(
-            "/i {} /qn /norestart /l*v {}",
-            quoted(installer),
-            quoted(&places.secure.join("msi.log"))
-        ))
+    let log = places.secure.join("setup.log");
+    let status = Command::new(installer)
+        .raw_arg(format!("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=\"{}\"", log.display()))
+        .current_dir(&places.secure)
         .creation_flags(CREATE_NO_WINDOW.0)
         .status()
-        .map_err(|e| format!("Windows Installer doesn't start: {e}"))?;
-    match status.code() {
-        Some(0 | RESTART_NEEDED) => Ok(()),
-        code => Err(format!(
-            "Windows Installer failed ({}), see {}",
-            code.unwrap_or(-1),
-            places.secure.join("msi.log").display()
-        )),
+        .map_err(|e| format!("the installer doesn't start: {e}"))?;
+    if status.success() {
+        return Ok(());
     }
+    Err(format!("the installer failed ({}), see {}", status.code().unwrap_or(-1), log.display()))
 }
 
 #[cfg(test)]

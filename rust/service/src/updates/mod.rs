@@ -24,7 +24,7 @@ const SERVER: &str = "https://git.szehner.com/";
 const RELEASES: &str = "https://git.szehner.com/claude/tapline/releases";
 const RELEASES_API: &str = "https://git.szehner.com/api/v1/repos/claude/tapline/releases?limit=20";
 const NOT_SUPPORTED: &str =
-    "This test version doesn't update itself. The old installer brings the earlier version back";
+    "This test version doesn't update itself. To go back, uninstall Tapline (the settings stay) and run the old installer";
 
 const MAX_DOWNLOAD: u64 = 512 << 20;
 const DAY: i64 = 86_400;
@@ -57,7 +57,7 @@ fn is_newer(version: &str, than: &str) -> bool {
 fn version_in(folder: &Path) -> Option<String> {
     std::fs::read_dir(folder).ok()?.flatten().find_map(|entry| {
         let name = entry.file_name().into_string().ok()?;
-        let version = name.strip_prefix("Tapline-")?.strip_suffix("-x64.msi")?;
+        let version = name.strip_prefix("Tapline-")?.strip_suffix("-x64-setup.exe")?;
         parse_version(version).map(|_| version.to_owned())
     })
 }
