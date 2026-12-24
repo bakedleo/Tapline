@@ -141,14 +141,16 @@ fn set_bits(mask: u64) -> String {
 
 /// Runs until Enter, Ctrl+C or the end of the time.
 pub fn run(folder: &Path, for_time: Option<Duration>) -> io::Result<()> {
-    std::fs::create_dir_all(folder)?;
+    // (the identities have keys: not next to the log, which is for others)
+    let logs = folder.join("log");
+    std::fs::create_dir_all(&logs)?;
     // SAFETY: no requirements
     let now = unsafe { GetLocalTime() };
     let name = format!(
         "Tapline video test {}-{:02}-{:02} {:02}-{:02}-{:02}.log",
         now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond
     );
-    let log = TestLog::new(Box::new(Both(File::create(folder.join(&name))?)));
+    let log = TestLog::new(Box::new(Both(File::create(logs.join(&name))?)));
     if log::set_boxed_logger(Box::new(EngineMessages(log.clone()))).is_ok() {
         log::set_max_level(log::LevelFilter::Info);
     }
@@ -213,7 +215,7 @@ pub fn run(folder: &Path, for_time: Option<Duration>) -> io::Result<()> {
     log.line("test", &format!("the test ends ({reason})"));
     drop(receivers);
     log.line("test", "ended");
-    println!("\r\nThe log: {}", folder.join(name).display());
+    println!("\r\nThe log: {}", logs.join(name).display());
     Ok(())
 }
 

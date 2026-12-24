@@ -91,7 +91,7 @@ try {
             $null = & $netsh advfirewall firewall add rule "name=$rule" dir=in action=allow profile=private "program=$program"
             if ($LASTEXITCODE -ne 0) { throw 'The firewall rule could not be added.' }
         }
-        $arguments = @('--video-test', $logs)
+        $arguments = @('--video-test', $PSScriptRoot)
         if ($Seconds -gt 0) { $arguments += "$Seconds" }
         $tested = $true
         & $program @arguments
