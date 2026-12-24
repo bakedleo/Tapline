@@ -1,0 +1,44 @@
+[package]
+name = "tapline-service"
+description = "The Tapline Windows service: AirPlay receivers, the OBS feed, song sharing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "TaplineService"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.23"
+getrandom = "0.4"
+log = { version = "0.4", features = ["std"] }
+serde_json = "1"
+socket2 = "0.6"
+tapline-engine = { path = "../engine" }
+tapline-ipc = { path = "../ipc" }
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_NetworkListManager",
+    "Win32_Networking_WinHttp",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Services",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+] }
+windows-service = "0.8"
+ctrlc = { version = "3", features = ["termination"] }

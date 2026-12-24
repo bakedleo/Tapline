@@ -34,10 +34,10 @@ impl ReceiverEvents for Events {
     fn cover_changed(&self, cover: Option<Cover>) {
         lock(&self.covers).push(cover.map(|cover| cover.data.len()));
     }
-    fn remote_changed(&self) {
+    fn remote_changed(&self, _: Option<&Remote>) {
         self.remotes.fetch_add(1, Relaxed);
     }
-    fn volume_changed(&self) {}
+    fn volume_changed(&self, _: i64) {}
 }
 
 fn config() -> ReceiverConfig {

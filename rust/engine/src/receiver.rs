@@ -96,10 +96,10 @@ pub trait ReceiverEvents: AudioHost {
     fn published(&self, result: io::Result<()>);
     fn track_changed(&self, track: TrackInfo);
     fn cover_changed(&self, cover: Option<Cover>);
-    /// See [`Receiver::remote`].
-    fn remote_changed(&self);
-    /// See [`Receiver::volume`].
-    fn volume_changed(&self);
+    /// The sender which can be controlled now; none: not any more.
+    fn remote_changed(&self, remote: Option<&Remote>);
+    /// The sender has set its volume, in 1/1000 dB.
+    fn volume_changed(&self, milli_db: i64);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,10 +220,10 @@ impl Shared {
             if state.remote.as_ref() == Some(&remote) {
                 return;
             }
-            state.remote = Some(remote);
+            state.remote = Some(remote.clone());
             state.dacp_port = None;
         }
-        self.events.remote_changed();
+        self.events.remote_changed(Some(&remote));
     }
 
     /// The session of another sender: the track info of the one before doesn't belong to it (it may
@@ -485,8 +485,9 @@ impl Shared {
                         return Err(455);
                     }
                     let db = volume.parse::<f64>().ok().filter(|db| db.is_finite()).ok_or(400u16)?;
-                    self.volume.store((db.clamp(MUTE_DB, 0.) * 1000.).round() as i64, Relaxed);
-                    self.events.volume_changed();
+                    let volume = (db.clamp(MUTE_DB, 0.) * 1000.).round() as i64;
+                    self.volume.store(volume, Relaxed);
+                    self.events.volume_changed(volume);
                 } else if let Some(progress) = line_value(&body, "progress") {
                     need_session()?;
                     let mut state = self.state();
@@ -709,7 +710,7 @@ impl Ap2Host for Shared {
             self.set_remote(remote);
         } else if self.state().remote.take_if(|current| *current == remote).is_some() {
             // (else another sender has taken over in the meantime)
-            self.events.remote_changed();
+            self.events.remote_changed(None);
         }
     }
 
@@ -863,6 +864,16 @@ impl Receiver {
             }
             None => false,
         }
+    }
+
+    /// One step of an AirPlay 1 sender's volume. Waits for its answer.
+    pub fn step_dacp_volume(&self, up: bool) -> bool {
+        self.send_dacp(if up { "volumeup" } else { "volumedown" })
+    }
+
+    /// Moves the volume slider of an AirPlay 1 sender, in AirPlay dB. Waits for its answer.
+    pub fn send_dacp_volume(&self, db: f64) -> bool {
+        self.send_dacp(&format!("setproperty?dmcp.device-volume={db:.6}"))
     }
 
     /// Moves the volume slider of an AirPlay 2 sender, in AirPlay dB (-30 to 0, lower: mute). `from`
