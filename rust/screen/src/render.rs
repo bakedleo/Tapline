@@ -1,0 +1,425 @@
+//! Draws the decoded pictures into a window, as large as possible with their aspect ratio.
+
+use crate::decoder::{Layout, Picture, Pixels};
+use windows::Win32::Foundation::{E_FAIL, HMODULE, HWND, RECT};
+use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+use windows::Win32::Graphics::Direct3D::*;
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::*;
+use windows_core::{Error, Interface, PCSTR, Result, s};
+
+/// NV12 to RGB. A triangle which covers everything, without any vertices of its own.
+const SHADER: &str = r"
+cbuffer Look : register(b0) { float4 area; float4 range; float4 colours; };
+Texture2D<float> brightness : register(t0);
+Texture2D<float2> colour : register(t1);
+SamplerState smooth_sampler : register(s0);
+struct Corner { float4 position : SV_Position; float2 at : TEXCOORD0; };
+Corner vertex(uint id : SV_VertexID) {
+    Corner corner;
+    float2 at = float2((id << 1) & 2, id & 2);
+    corner.position = float4(at * float2(2, -2) + float2(-1, 1), 0, 1);
+    corner.at = at;
+    return corner;
+}
+float4 pixel(Corner corner) : SV_Target {
+    float2 at = clamp(area.xy + corner.at * (area.zw - area.xy), area.xy + range.zw, area.zw - range.zw);
+    float y = (brightness.Sample(smooth_sampler, at) - range.x) * range.y;
+    float2 c = colour.Sample(smooth_sampler, at) - 128.0 / 255.0;
+    float3 rgb = float3(y + colours.x * c.y, y - colours.y * c.x - colours.z * c.y, y + colours.w * c.x);
+    return float4(saturate(rgb), 1);
+}
+";
+
+/// The constants of the shader.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Look {
+    /// the visible part of the texture (left, top, right, bottom), 0 to 1
+    area: [f32; 4],
+    /// black, the factor for the brightness, half a dot of the colours (across, down)
+    range: [f32; 4],
+    /// red from Cr, green from Cb and Cr, blue from Cb
+    colours: [f32; 4],
+}
+
+impl Look {
+    fn new(layout: &Layout) -> Self {
+        let (width, height) = (layout.width as f32, layout.height as f32);
+        let RECT { left, top, right, bottom } = layout.visible;
+        let (black, light, scale) =
+            if layout.is_full_range { (0., 1., 1.) } else { (16. / 255., 255. / 219., 255. / 224.) };
+        let colours = if layout.is_601 {
+            [1.402, 0.344_136, 0.714_136, 1.772]
+        } else {
+            [1.5748, 0.187_324, 0.468_124, 1.8556]
+        };
+        Self {
+            area: [left as f32 / width, top as f32 / height, right as f32 / width, bottom as f32 / height],
+            range: [black, light, 1. / width, 1. / height],
+            colours: colours.map(|factor: f32| factor * scale),
+        }
+    }
+}
+
+/// Where a picture goes in a window: in the middle.
+pub fn fit((width, height): (u32, u32), (wide, high): (u32, u32)) -> (f32, f32, f32, f32) {
+    let (width, height) = (width.max(1) as f32, height.max(1) as f32);
+    let scale = (wide as f32 / width).min(high as f32 / height);
+    let (w, h) = ((width * scale).round().max(1.), (height * scale).round().max(1.));
+    (((wide as f32 - w) / 2.).floor(), ((high as f32 - h) / 2.).floor(), w, h)
+}
+
+fn missing() -> Error {
+    Error::new(E_FAIL, "Direct3D gave nothing")
+}
+
+fn compile(entry: PCSTR, target: PCSTR) -> Result<Vec<u8>> {
+    let mut code: Option<ID3DBlob> = None;
+    // SAFETY: the source is as long as told; the blob is read as long as it exists
+    unsafe {
+        D3DCompile(
+            SHADER.as_ptr().cast(),
+            SHADER.len(),
+            None,
+            None,
+            None,
+            entry,
+            target,
+            0,
+            0,
+            &mut code,
+            None,
+        )?;
+        let code = code.ok_or_else(missing)?;
+        Ok(std::slice::from_raw_parts(code.GetBufferPointer().cast::<u8>(), code.GetBufferSize()).to_vec())
+    }
+}
+
+/// The textures the shader reads.
+struct Source {
+    layout: Layout,
+    is_on_card: bool,
+    textures: Vec<ID3D11Texture2D>,
+    views: [Option<ID3D11ShaderResourceView>; 2],
+}
+
+pub struct Renderer {
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    chain: IDXGISwapChain1,
+    vertex: ID3D11VertexShader,
+    pixel: ID3D11PixelShader,
+    sampler: ID3D11SamplerState,
+    constants: ID3D11Buffer,
+    target: Option<ID3D11RenderTargetView>,
+    size: (u32, u32),
+    source: Option<Source>,
+}
+
+/// The device: the graphics card if there is one, else the processor. True: it can decode video, too.
+pub fn create_device() -> Result<(ID3D11Device, bool)> {
+    let ways = [
+        (D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, true),
+        (D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_FLAG(0), false),
+        (D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_FLAG(0), false),
+    ];
+    let mut last = missing();
+    for (kind, flags, has_video) in ways {
+        let mut device = None;
+        // SAFETY: valid arguments
+        let result = unsafe {
+            D3D11CreateDevice(
+                None,
+                kind,
+                HMODULE::default(),
+                flags | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&[D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0]),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                None,
+            )
+        };
+        match (result, device) {
+            (Ok(()), Some(device)) => {
+                // the decoder has threads of its own
+                if let Ok(lock) = device.cast::<ID3D11Multithread>() {
+                    // SAFETY: a call without requirements
+                    unsafe {
+                        let _ = lock.SetMultithreadProtected(true);
+                    }
+                }
+                return Ok((device, has_video));
+            }
+            (Err(e), _) => last = e,
+            _ => {}
+        }
+    }
+    Err(last)
+}
+
+/// The name of the graphics card.
+pub fn device_name(device: &ID3D11Device) -> String {
+    // SAFETY: COM calls without requirements
+    let description = unsafe {
+        device
+            .cast::<IDXGIDevice>()
+            .and_then(|device| device.GetAdapter())
+            .and_then(|adapter| adapter.GetDesc())
+    };
+    description.map_or_else(
+        |_| "an unknown device".into(),
+        |description| {
+            let name = &description.Description;
+            String::from_utf16_lossy(&name[..name.iter().position(|c| *c == 0).unwrap_or(name.len())])
+        },
+    )
+}
+
+impl Renderer {
+    pub fn new(device: &ID3D11Device, window: HWND) -> Result<Self> {
+        let (vertex_code, pixel_code) =
+            (compile(s!("vertex"), s!("vs_5_0"))?, compile(s!("pixel"), s!("ps_5_0"))?);
+        // SAFETY: COM calls with valid arguments; the window belongs to this process
+        unsafe {
+            let context = device.GetImmediateContext()?;
+            let factory: IDXGIFactory2 = device.cast::<IDXGIDevice>()?.GetAdapter()?.GetParent()?;
+            let description = DXGI_SWAP_CHAIN_DESC1 {
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                Scaling: DXGI_SCALING_NONE,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+                ..Default::default()
+            };
+            let chain = factory.CreateSwapChainForHwnd(device, window, &description, None, None)?;
+            factory.MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER)?;
+            let (mut vertex, mut pixel, mut sampler, mut constants) = (None, None, None, None);
+            device.CreateVertexShader(&vertex_code, None, Some(&mut vertex))?;
+            device.CreatePixelShader(&pixel_code, None, Some(&mut pixel))?;
+            let sampling = D3D11_SAMPLER_DESC {
+                Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+                ..Default::default()
+            };
+            device.CreateSamplerState(&sampling, Some(&mut sampler))?;
+            let buffer = D3D11_BUFFER_DESC {
+                ByteWidth: std::mem::size_of::<Look>() as u32,
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+                ..Default::default()
+            };
+            device.CreateBuffer(&buffer, None, Some(&mut constants))?;
+            Ok(Self {
+                device: device.clone(),
+                context,
+                chain,
+                vertex: vertex.ok_or_else(missing)?,
+                pixel: pixel.ok_or_else(missing)?,
+                sampler: sampler.ok_or_else(missing)?,
+                constants: constants.ok_or_else(missing)?,
+                target: None,
+                size: (0, 0),
+                source: None,
+            })
+        }
+    }
+
+    fn texture(&self, width: u32, height: u32, format: DXGI_FORMAT) -> Result<ID3D11Texture2D> {
+        let description = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            ..Default::default()
+        };
+        let mut texture = None;
+        // SAFETY: valid arguments
+        unsafe { self.device.CreateTexture2D(&description, None, Some(&mut texture))? };
+        texture.ok_or_else(missing)
+    }
+
+    fn view(
+        &self,
+        texture: &ID3D11Texture2D,
+        format: DXGI_FORMAT,
+    ) -> Result<Option<ID3D11ShaderResourceView>> {
+        let description = D3D11_SHADER_RESOURCE_VIEW_DESC {
+            Format: format,
+            ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
+                Texture2D: D3D11_TEX2D_SRV { MostDetailedMip: 0, MipLevels: 1 },
+            },
+        };
+        let mut view = None;
+        // SAFETY: valid arguments
+        unsafe { self.device.CreateShaderResourceView(texture, Some(&description), Some(&mut view))? };
+        Ok(view)
+    }
+
+    /// Textures for pictures of this kind.
+    fn prepare(&mut self, layout: Layout, is_on_card: bool) -> Result<()> {
+        if self.source.as_ref().is_some_and(|s| s.layout == layout && s.is_on_card == is_on_card) {
+            return Ok(());
+        }
+        self.source = None;
+        // (NV12 has sides with even numbers)
+        let (width, height) = (layout.width.next_multiple_of(2), layout.height.next_multiple_of(2));
+        let (brightness, colour) = (DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM);
+        let (textures, views) = if is_on_card {
+            let texture = self.texture(width, height, DXGI_FORMAT_NV12)?;
+            let views = [self.view(&texture, brightness)?, self.view(&texture, colour)?];
+            (vec![texture], views)
+        } else {
+            let first = self.texture(width, height, brightness)?;
+            let second = self.texture(width / 2, height / 2, colour)?;
+            let views = [self.view(&first, brightness)?, self.view(&second, colour)?];
+            (vec![first, second], views)
+        };
+        // SAFETY: the structure is as large as the buffer
+        unsafe {
+            let look = Look::new(&layout);
+            self.context.UpdateSubresource(&self.constants, 0, None, (&raw const look).cast(), 0, 0);
+        }
+        self.source = Some(Source { layout, is_on_card, textures, views });
+        Ok(())
+    }
+
+    /// Takes a picture over; [`Self::draw`] shows it.
+    pub fn load(&mut self, picture: &Picture) -> Result<()> {
+        let layout = picture.layout;
+        self.prepare(layout, matches!(picture.pixels, Pixels::Texture(..)))?;
+        let source = self.source.as_ref().ok_or_else(missing)?;
+        match &picture.pixels {
+            Pixels::Texture(texture, index) => {
+                let part = D3D11_BOX {
+                    right: layout.width.next_multiple_of(2),
+                    bottom: layout.height.next_multiple_of(2),
+                    back: 1,
+                    ..Default::default()
+                };
+                // SAFETY: both are NV12 on this device; the part isn't larger than the target
+                unsafe {
+                    self.context.CopySubresourceRegion(
+                        &source.textures[0],
+                        0,
+                        0,
+                        0,
+                        0,
+                        texture,
+                        *index,
+                        Some(&part),
+                    );
+                }
+            }
+            Pixels::Memory(data) => {
+                let (stride, rows) = (layout.stride as usize, layout.height as usize);
+                let colour = data.get(stride * rows..).filter(|rest| rest.len() >= stride * (rows / 2));
+                let colour = colour.ok_or_else(missing)?;
+                let part = |width: u32, height: u32| D3D11_BOX {
+                    right: width,
+                    bottom: height,
+                    back: 1,
+                    ..Default::default()
+                };
+                // SAFETY: each part lies within its texture, and the memory has all of its rows
+                unsafe {
+                    let context = &self.context;
+                    let whole = part(layout.width, layout.height);
+                    let half = part(layout.width / 2, layout.height / 2);
+                    context.UpdateSubresource(
+                        &source.textures[0],
+                        0,
+                        Some(&whole),
+                        data.as_ptr().cast(),
+                        layout.stride,
+                        0,
+                    );
+                    context.UpdateSubresource(
+                        &source.textures[1],
+                        0,
+                        Some(&half),
+                        colour.as_ptr().cast(),
+                        layout.stride,
+                        0,
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Shows the last picture in a window of this size.
+    pub fn draw(&mut self, size: (u32, u32)) -> Result<()> {
+        if size.0 == 0 || size.1 == 0 {
+            return Ok(());
+        }
+        // SAFETY: COM calls with valid arguments; nothing holds the buffers when their size changes
+        unsafe {
+            if self.size != size || self.target.is_none() {
+                self.target = None;
+                self.context.OMSetRenderTargets(None, None);
+                self.chain.ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+                let buffer: ID3D11Texture2D = self.chain.GetBuffer(0)?;
+                let mut target = None;
+                self.device.CreateRenderTargetView(&buffer, None, Some(&mut target))?;
+                (self.target, self.size) = (target, size);
+            }
+            let Some(target) = &self.target else { return Err(missing()) };
+            let context = &self.context;
+            context.ClearRenderTargetView(target, &[0., 0., 0., 1.]);
+            if let Some(source) = &self.source {
+                let (x, y, width, height) = fit(source.layout.size(), size);
+                let port = D3D11_VIEWPORT {
+                    TopLeftX: x,
+                    TopLeftY: y,
+                    Width: width,
+                    Height: height,
+                    MinDepth: 0.,
+                    MaxDepth: 1.,
+                };
+                context.OMSetRenderTargets(Some(&[Some(target.clone())]), None);
+                context.RSSetViewports(Some(&[port]));
+                context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                context.VSSetShader(&self.vertex, None);
+                context.PSSetShader(&self.pixel, None);
+                context.PSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
+                context.PSSetShaderResources(0, Some(&source.views));
+                context.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
+                context.Draw(3, 0);
+                // (they are written to before the next picture)
+                context.PSSetShaderResources(0, Some(&[None, None]));
+            }
+            // at once: the desktop shows the newest one at its next picture, without tearing
+            self.chain.Present(0, DXGI_PRESENT(0)).ok()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_the_aspect_ratio() {
+        assert_eq!(fit((1920, 1080), (960, 540)), (0., 0., 960., 540.));
+        assert_eq!(fit((500, 1000), (1000, 1000)), (250., 0., 500., 1000.));
+        assert_eq!(fit((1000, 500), (1000, 1000)), (0., 250., 1000., 500.));
+        assert_eq!(fit((0, 0), (10, 20)), (0., 5., 10., 10.));
+    }
+
+    #[test]
+    fn the_shader_compiles() {
+        assert!(!compile(s!("vertex"), s!("vs_5_0")).unwrap().is_empty());
+        assert!(!compile(s!("pixel"), s!("ps_5_0")).unwrap().is_empty());
+    }
+}

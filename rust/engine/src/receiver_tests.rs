@@ -571,7 +571,7 @@ fn any_connection_to(config: ReceiverConfig) {
 /// One of the test receivers, and what it writes.
 fn video_config(profile: &Profile) -> (ReceiverConfig, Written) {
     let (log, written) = test_log();
-    let video = VideoConfig { features: profile.features, legacy: profile.legacy, log };
+    let video = VideoConfig { features: profile.features, legacy: profile.legacy, log, screen: None };
     let home = profile.home.then(Vec::new);
     (ReceiverConfig { name: profile.name.into(), home, video: Some(video), ..config() }, written)
 }

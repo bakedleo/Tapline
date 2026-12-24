@@ -190,7 +190,10 @@ impl LegacyConnection {
     pub fn new(config: &ReceiverConfig, reporter: Reporter) -> Self {
         Self {
             pairing: OldPairing::new(config.identity.signing_key()),
-            screen: ScreenSession::new(reporter),
+            screen: ScreenSession::new(
+                reporter,
+                config.video.as_ref().and_then(|video| video.screen.clone()),
+            ),
             events: None,
         }
     }

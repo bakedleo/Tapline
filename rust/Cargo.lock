@@ -4661,6 +4661,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tapline-screen"
+version = "0.3.0"
+dependencies = [
+ "windows 0.101.0",
+ "windows-core 0.101.0",
+]
+
+[[package]]
 name = "tapline-service"
 version = "0.3.0"
 dependencies = [
@@ -4675,6 +4683,7 @@ dependencies = [
  "socket2",
  "tapline-engine",
  "tapline-ipc",
+ "tapline-screen",
  "windows 0.101.0",
  "windows-service",
  "winresource",

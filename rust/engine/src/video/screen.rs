@@ -1,5 +1,5 @@
 //! The stream of a screen (type 110): packets with a header of 128 bytes over TCP. They are decrypted and
-//! checked, nothing is shown.
+//! checked. A [`ScreenHost`] gets the frames, if there is one; nothing is decoded here.
 //!
 //! The format, the keys and the nonces are those in doubletake (https://github.com/omarroth/doubletake,
 //! internal/airplay/mirror.go and receiver_server.go, LGPL-3.0-or-later) and in UxPlay
@@ -12,6 +12,7 @@ use aes::Aes128;
 use aes::cipher::{BlockCipherEncrypt, KeyInit};
 use std::io;
 use std::net::{IpAddr, TcpStream};
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,20 @@ pub const HEADER_LEN: usize = 128;
 /// A 4K key frame has 1 to 2 MB.
 pub const MAX_PAYLOAD: usize = 16 * 1024 * 1024;
 const MAX_NALS: usize = 1024;
+
+/// Who shows the screen. It gets what the sender wrote, checked for nothing but the encryption.
+pub trait ScreenHost: Send + Sync {
+    /// A stream begins. The end is when the sink is dropped.
+    fn open(&self, reporter: &Reporter) -> Option<Box<dyn ScreenSink>>;
+}
+
+pub trait ScreenSink: Send {
+    /// The parameter sets, as an avcC (or what the sender has for another codec).
+    fn format(&mut self, data: &[u8]);
+
+    /// A decrypted frame: units with their length in front.
+    fn frame(&mut self, data: Vec<u8>, arrived: Instant);
+}
 
 /// AES-128 in counter mode, one key stream over all packets.
 #[derive(Clone)]
@@ -218,6 +233,7 @@ pub struct Analyzer {
     pub counts: Counts,
     /// for the log
     lines: Vec<String>,
+    sink: Option<Box<dyn ScreenSink>>,
 }
 
 fn payload_len(header: &[u8; HEADER_LEN]) -> Option<usize> {
@@ -235,7 +251,12 @@ impl Analyzer {
             is_paused: false,
             counts: Counts::default(),
             lines: Vec::new(),
+            sink: None,
         }
+    }
+
+    pub fn set_sink(&mut self, sink: Option<Box<dyn ScreenSink>>) {
+        self.sink = sink;
     }
 
     pub fn take_lines(&mut self) -> Vec<String> {
@@ -248,6 +269,9 @@ impl Analyzer {
             if (0. ..65536.).contains(&value) { value as u32 } else { 0 }
         };
         let info = parse_codec(payload);
+        if let Some(sink) = &mut self.sink {
+            sink.format(payload);
+        }
         let is_paused = matches!(header[6], 0x56 | 0x5E);
         let is_new = self.codec != info.as_ref().map(|info| info.codec) || self.is_paused != is_paused;
         self.codec = info.as_ref().map(|info| info.codec);
@@ -262,6 +286,7 @@ impl Analyzer {
     }
 
     fn video_packet(&mut self, header: &[u8; HEADER_LEN], payload: Vec<u8>) {
+        let arrived = Instant::now();
         self.counts.video += 1;
         self.counts.key_frames += u64::from(header[5] & 0x10 != 0);
         let codecs = match self.codec {
@@ -269,7 +294,7 @@ impl Analyzer {
             None => vec![Codec::H264, Codec::H265],
         };
         let types = |data: &[u8]| codecs.iter().find_map(|codec| frame_types(data, *codec));
-        // (name, decrypted, types of the units)
+        // (the cipher, its name, types of the units, the frame)
         let mut results = Vec::new();
         let is_only = self.ciphers.len() == 1;
         let mut payload = Some(payload);
@@ -280,10 +305,10 @@ impl Analyzer {
             // without a check of its own, only a frame tells
             let is_right = is_right && (units.is_some() || matches!(cipher, Cipher::ChaCha { .. }));
             if is_right {
-                results.push((i, *name, units));
+                results.push((i, *name, units, data));
             }
         }
-        let Some((right, name, units)) = results.into_iter().next() else {
+        let Some((right, name, units, data)) = results.into_iter().next() else {
             if self.counts.video <= 3 {
                 self.lines.push(format!("video packet {}: can't be decrypted", self.counts.video));
             }
@@ -291,6 +316,9 @@ impl Analyzer {
         };
         self.counts.decrypted += 1;
         self.counts.frames += u64::from(units.is_some());
+        if let Some(sink) = self.sink.as_mut().filter(|_| units.is_some()) {
+            sink.frame(data, arrived);
+        }
         if !self.is_settled {
             self.is_settled = true;
             self.ciphers.swap(0, right);
@@ -351,12 +379,18 @@ fn read_packet(stream: &mut TcpStream, stop: &AtomicBool) -> io::Result<([u8; HE
 }
 
 /// The port for the stream.
-pub fn open(client: IpAddr, ciphers: Vec<(&'static str, Cipher)>, reporter: Reporter) -> io::Result<TcpPort> {
+pub fn open(
+    client: IpAddr,
+    ciphers: Vec<(&'static str, Cipher)>,
+    reporter: Reporter,
+    host: Option<Arc<dyn ScreenHost>>,
+) -> io::Result<TcpPort> {
     const FIRST_REPORT: Duration = Duration::from_secs(10);
     const NEXT_REPORTS: Duration = Duration::from_secs(60);
     TcpPort::open(client, "video test screen", move |mut stream, stop| {
         reporter.say("the sender has connected to the screen port");
         let mut analyzer = Analyzer::new(ciphers.clone());
+        analyzer.set_sink(host.as_ref().and_then(|host| host.open(&reporter)));
         let mut next_report = Instant::now() + FIRST_REPORT;
         let end = loop {
             match read_packet(&mut stream, stop) {

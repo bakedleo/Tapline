@@ -355,11 +355,10 @@ impl Ap2Service {
             timing_peers: None,
             supports_relay: false,
             controller: None,
-            screen: self
-                .config
-                .video
-                .as_ref()
-                .map(|video| ScreenSession::new(Reporter::new(video.log.clone(), &self.config.name, id))),
+            screen: self.config.video.as_ref().map(|video| {
+                let reporter = Reporter::new(video.log.clone(), &self.config.name, id);
+                ScreenSession::new(reporter, video.screen.clone())
+            }),
             queue: None,
             closing: Arc::default(),
         }

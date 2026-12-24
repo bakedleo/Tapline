@@ -14,6 +14,8 @@
 // `--relay`: another device sees and controls what plays ("Other Apple devices" is on).
 // For the receivers of the video experiment (TaplineService --video-test); their log tells what they understood:
 // `--screen`: mirrors a screen the AirPlay 2 way: a stream of type 110 with encrypted frames, and its sound.
+// The picture is a real one: coloured bars and a white square which moves; it's turned after half of the time.
+// `--broken`: every 10th frame is damaged. `--burst`: all frames of a second at once.
 // `--old-screen`: the same as to an old Apple TV: the old pairing, NTP, AES. (The receiver can't be checked
 // for the FairPlay key: that takes an Apple device. So it doesn't decrypt this one.)
 // `--app-video`: what YouTube is known to do: a reverse connection, /play and the playlists.
@@ -747,9 +749,6 @@ async function airplay1() {
 
 // --- a screen, and the video of apps ---
 
-/** H.264, High 4.0 */
-const AVCC = Buffer.from([1, 100, 0, 40, 0xff, 0xe1, 0, 5, 0x67, 100, 0, 40, 0xac, 1, 0, 4, 0x68, 0xee, 0x3c, 0x80]);
-
 function screenHeader(size, kind, flags, option) {
     const header = Buffer.alloc(128);
     header.writeUInt32LE(size, 0);
@@ -761,23 +760,86 @@ function screenHeader(size, kind, flags, option) {
     return header;
 }
 
+/** Bits, for the headers of H.264. */
+class Bits {
+    text = "";
+    u(size, value) { this.text += value.toString(2).padStart(size, "0"); return this; }
+    ue(value) { const bits = (value + 1).toString(2); this.text += "0".repeat(bits.length - 1) + bits; return this; }
+    /** With the bit that ends a unit, or with zeros up to a whole byte. */
+    bytes(isEnd) {
+        const text = this.text + (isEnd ? "1" : "");
+        const whole = text.padEnd(Math.ceil(text.length / 8) * 8, "0");
+        return Buffer.from(whole.match(/.{8}/g).map((bits) => parseInt(bits, 2)));
+    }
+}
+
+/** An encoder for pictures without compression (I_PCM), H.264 Baseline. Sides: multiples of 16. */
+class Picture {
+    constructor(width, height) {
+        Object.assign(this, { width, height, n: 0 });
+        const across = width / 16;
+        const down = height / 16;
+        const sps = new Bits().u(8, 66).u(8, 0xc0).u(8, 40).ue(0).ue(0).ue(2).ue(1).u(1, 0).ue(across - 1).ue(down - 1).u(4, 0b1100);
+        const pps = new Bits().ue(0).ue(0).u(2, 0).ue(0).ue(0).ue(0).u(3, 0).ue(0).ue(0).ue(0).u(3, 0);
+        const [first, second] = [Buffer.concat([Buffer.from([0x67]), sps.bytes(true)]), Buffer.concat([Buffer.from([0x68]), pps.bytes(true)])];
+        this.avcc = Buffer.concat([
+            Buffer.from([1, first[1], first[2], first[3], 0xff, 0xe1, 0, first.length]), first, Buffer.from([1, 0, second.length]), second,
+        ]);
+    }
+
+    /** The next frame, with its length in front. */
+    frame(isKey) {
+        const { width, height } = this;
+        this.n = isKey ? 0 : this.n + 1;
+        const slice = new Bits().ue(0).ue(7).ue(0).u(4, this.n % 16);
+        if (isKey) slice.ue(this.keys = ((this.keys ?? 0) + 1) % 2).u(2, 0);
+        else slice.u(1, 0);
+        // (the first block follows its type in the same bits)
+        const head = slice.ue(0).ue(25).bytes(false);
+        const parts = [Buffer.from([isKey ? 0x65 : 0x61]), head];
+        // brightness, Cb, Cr: white, yellow, cyan, green, magenta, red, blue, black
+        const bars = [[235, 128, 128], [210, 16, 146], [170, 166, 16], [145, 54, 34], [106, 202, 222], [81, 90, 240], [41, 240, 110], [16, 128, 128]];
+        const at = (this.shown = (this.shown ?? -1) + 1) * 4 % (width - 64);
+        for (let y = 0; y < height; y += 16) {
+            for (let x = 0; x < width; x += 16) {
+                if (x || y) parts.push(Buffer.from([0x0d, 0x00]));
+                const isSquare = x + 16 > at && x < at + 64 && y >= height / 2 && y < height / 2 + 64;
+                const [light, blue, red] = isSquare ? [235, 128, 128] : bars[Math.floor((x * 8) / width)];
+                const block = Buffer.alloc(384, light);
+                block.fill(blue, 256, 320);
+                block.fill(red, 320);
+                parts.push(block);
+            }
+        }
+        parts.push(Buffer.from([0x80]));
+        const unit = Buffer.concat(parts);
+        const length = Buffer.alloc(4);
+        length.writeUInt32BE(unit.length);
+        return Buffer.concat([length, unit]);
+    }
+}
+
 /** Sends frames for some seconds. `encrypt(header, frame, n)` */
 async function sendScreen(port, size, encrypt) {
     const data = await connect(port);
     data.on("error", () => {});
     const send = (header, payload) => data.write(Buffer.concat([header, payload]));
-    send(screenHeader(AVCC.length, 1, 0, 0x16), AVCC);
     const count = SECONDS * 30;
+    const begin = performance.now();
+    let picture;
     for (let n = 0; n < count; n++) {
-        const isKey = n % 60 === 0;
-        const unit = randomBytes(isKey ? 100_000 : 5000);
-        unit[0] = isKey ? 0x65 : 0x41;
-        const length = Buffer.alloc(4);
-        length.writeUInt32BE(unit.length);
-        const header = screenHeader(unit.length + 4 + size, 0, isKey ? 0x10 : 0, 0);
-        send(header, encrypt(header, Buffer.concat([length, unit]), n));
+        const isNew = n === 0 || n === Math.floor(count / 2);
+        if (isNew) {
+            picture = n ? new Picture(640, 320) : new Picture(320, 640);
+            send(screenHeader(picture.avcc.length, 1, 0, 0x16), picture.avcc);
+        }
+        const isKey = isNew || n % 60 === 0;
+        const frame = picture.frame(isKey);
+        if (has("--broken") && n % 10 === 9) randomBytes(3000).copy(frame, 5);
+        const header = screenHeader(frame.length + size, 0, isKey ? 0x10 : 0, 0);
+        send(header, encrypt(header, frame, n));
         if (n % 30 === 0) send(screenHeader(0, 2, 0, 0x1e), Buffer.alloc(0));
-        await sleep(1000 / 30);
+        if (!has("--burst") || n % 30 === 29) await sleep(Math.max(0, (n * 1000) / 30 - (performance.now() - begin)));
     }
     return { data, count };
 }

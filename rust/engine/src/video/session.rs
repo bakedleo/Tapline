@@ -4,10 +4,11 @@ use super::fairplay::{KEY_MESSAGE_LEN, unwrap_key};
 use super::log::Reporter;
 use super::ntp::NtpClient;
 use super::ports::{CountingPort, TcpPort};
-use super::screen::{self, Cipher, session_key};
+use super::screen::{self, Cipher, ScreenHost, session_key};
 use crate::airplay2::plist::Plist;
 use std::io;
 use std::net::IpAddr;
+use std::sync::Arc;
 
 pub const SCREEN_STREAM: i64 = 110;
 pub const AUDIO_STREAM: i64 = 96;
@@ -21,6 +22,7 @@ enum Ports {
 
 pub struct ScreenSession {
     reporter: Reporter,
+    host: Option<Arc<dyn ScreenHost>>,
     key_message: Option<[u8; KEY_MESSAGE_LEN]>,
     /// from "ekey"
     aes_key: Option<[u8; 16]>,
@@ -36,9 +38,11 @@ fn failed(reporter: &Reporter, e: &io::Error) -> u16 {
 }
 
 impl ScreenSession {
-    pub fn new(reporter: Reporter) -> Self {
+    /// `host`: shows the screen; None: it's only checked.
+    pub fn new(reporter: Reporter, host: Option<Arc<dyn ScreenHost>>) -> Self {
         Self {
             reporter,
+            host,
             key_message: None,
             aes_key: None,
             clock: None,
@@ -126,8 +130,8 @@ impl ScreenSession {
         let names = ciphers.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ");
         self.reporter
             .say(format!("a screen stream; keys to try: {}", if names.is_empty() { "none" } else { &names }));
-        let port =
-            screen::open(client, ciphers, self.reporter.clone()).map_err(|e| failed(&self.reporter, &e))?;
+        let port = screen::open(client, ciphers, self.reporter.clone(), self.host.clone())
+            .map_err(|e| failed(&self.reporter, &e))?;
         let answer = Plist::dict([("type", SCREEN_STREAM.into()), ("dataPort", port.port().into())]);
         self.add(SCREEN_STREAM, Ports::Screen { _data: port });
         Ok(answer)

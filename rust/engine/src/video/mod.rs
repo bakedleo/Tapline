@@ -1,6 +1,6 @@
 //! An experiment: does an iPhone take one receiver for AirPlay 2 music, for its screen and for the video
-//! of apps? Nothing is shown or played: the streams are taken, decrypted, checked and counted, and a log
-//! tells what the sender asked for. Without a [`VideoConfig`] a receiver is what it was before.
+//! of apps? The streams are taken, decrypted, checked and counted, and a log tells what the sender asked for;
+//! only the screen can be shown, by somebody else ([`ScreenHost`]). Without a [`VideoConfig`] a receiver is what it was before.
 
 pub mod app;
 pub mod describe;
@@ -15,6 +15,7 @@ pub mod screen;
 pub mod session;
 
 use self::log::TestLog;
+use self::screen::ScreenHost;
 use crate::airplay2::handler::FEATURES;
 use crate::airplay2::plist::Plist;
 use std::sync::Arc;
@@ -75,6 +76,8 @@ pub struct VideoConfig {
     pub features: u64,
     pub legacy: bool,
     pub log: Arc<TestLog>,
+    /// shows the screen
+    pub screen: Option<Arc<dyn ScreenHost>>,
 }
 
 /// The formats of the sound which goes with a screen: what Apple TVs and HomePods announce.

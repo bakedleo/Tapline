@@ -1,5 +1,6 @@
 //! The video experiment (`--video-test`): three receivers side by side which announce different things, and a
-//! log of what a sender does with each. Music plays on the default device. It uses none of the files of the
+//! log of what a sender does with each. Music plays on the default device, the screen of a phone is shown in a
+//! window (with the feature "screen-window"). It uses none of the files of the
 //! installed Tapline: everything is in the folder it is given.
 
 use crate::receiver::{identity_from_text, identity_to_text, maker_and_model};
@@ -21,6 +22,7 @@ use tapline_engine::receiver::{Cover, Identity, Receiver, ReceiverConfig, Receiv
 use tapline_engine::session::AudioHost;
 use tapline_engine::video::describe::safe_text;
 use tapline_engine::video::log::TestLog;
+use tapline_engine::video::screen::ScreenHost;
 use tapline_engine::video::{PROFILES, VideoConfig};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
@@ -120,6 +122,60 @@ impl Write for Both {
     }
 }
 
+/// The window for the screen of a phone.
+#[cfg(feature = "screen-window")]
+mod shown {
+    use std::sync::Arc;
+    use std::time::Instant;
+    use tapline_engine::video::log::Reporter;
+    use tapline_engine::video::screen::{ScreenHost, ScreenSink};
+    use tapline_screen::Screen;
+
+    pub struct Windows {
+        pub title: String,
+    }
+
+    struct Shown(Screen, Reporter);
+
+    impl ScreenHost for Windows {
+        fn open(&self, reporter: &Reporter) -> Option<Box<dyn ScreenSink>> {
+            let log = {
+                let reporter = reporter.clone();
+                Arc::new(move |text: String| reporter.say(format!("PICTURE: {text}")))
+            };
+            match Screen::open(self.title.clone(), log) {
+                Ok(screen) => Some(Box::new(Shown(screen, reporter.clone()))),
+                Err(e) => {
+                    reporter.say(format!("PROBLEM: no thread for the picture: {e}"));
+                    None
+                }
+            }
+        }
+    }
+
+    impl ScreenSink for Shown {
+        fn format(&mut self, data: &[u8]) {
+            if !self.0.set_format(data) {
+                self.1.say("PICTURE: a format that can't be shown");
+            }
+        }
+
+        fn frame(&mut self, data: Vec<u8>, arrived: Instant) {
+            self.0.frame(data, arrived);
+        }
+    }
+}
+
+fn screen_host(title: &str) -> Option<Arc<dyn ScreenHost>> {
+    #[cfg(feature = "screen-window")]
+    return Some(Arc::new(shown::Windows { title: title.into() }));
+    #[cfg(not(feature = "screen-window"))]
+    {
+        let _ = title;
+        None
+    }
+}
+
 /// The same receivers at each run: a phone knows them again.
 fn identities(folder: &Path) -> io::Result<Vec<Identity>> {
     let path = folder.join(IDENTITIES);
@@ -186,7 +242,12 @@ pub fn run(folder: &Path, for_time: Option<Duration>) -> io::Result<()> {
             password: String::new(),
             home: profile.home.then(Vec::new),
             relay: false,
-            video: Some(VideoConfig { features: profile.features, legacy: profile.legacy, log: log.clone() }),
+            video: Some(VideoConfig {
+                features: profile.features,
+                legacy: profile.legacy,
+                log: log.clone(),
+                screen: screen_host(profile.name),
+            }),
         };
         let receiver = Receiver::start(config, player, START_VOLUME)?;
         // (as Receiver::start announces it: with a home there is one more)

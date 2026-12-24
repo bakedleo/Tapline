@@ -1,25 +1,29 @@
-Tapline video test
-==================
+Tapline video test 2
+====================
 
 An experiment, not a new version. Your installed Tapline stays as it is: its service is stopped while the
-test runs and started again at the end. No picture appears on the PC. Please don't mirror anything private:
-the picture is checked and thrown away, but it does go to the PC.
+test runs and started again at the end.
 
-1. Extract the whole zip into a folder and open "Start test.cmd". Windows asks for administrator rights.
-2. Four receivers appear: Tapline Test 1, 2, 3 and 4.
-3. For each of them on the iPhone:
-   a) Music: Control Center, AirPlay button, choose the test receiver. Play 20 seconds. For Tests 1, 2 and 3
-      also add a HomePod mini or WiiM, and listen whether both play together.
-   b) Screen: Control Center, Screen Mirroring, choose the test receiver, wait 15 seconds, stop.
-   c) YouTube: play a video, tap the AirPlay button in the video, choose the test receiver, wait
-      15 seconds, disconnect.
-   Note what is missing from a list or shows an error.
-4. Press Enter in the black window. A folder with the log opens.
+1. Extract the whole zip into a new folder and open "Start test.cmd". Windows asks for administrator rights.
+2. Three receivers appear: Tapline Video 1, 2 and 3.
+3. For each of the three, on the iPhone:
+   a) Music with a second speaker: Control Center, AirPlay button, choose the test receiver AND a HomePod
+      mini or WiiM. Play 20 seconds. Are both in sync?
+   b) Screen: play a video with sound from Photos while you mirror. Control Center, Screen Mirroring, choose
+      the test receiver, wait 15 seconds, turn the phone once, stop. A window with the phone's screen should
+      open on the PC by itself and close at the end. You will NOT hear the video's sound on the PC yet.
+      Please don't mirror anything private.
+   c) YouTube: play a video, tap the AirPlay button in the video, choose the test receiver. Wait 20 seconds,
+      pause and play once, disconnect. You will NOT see or hear the video on the PC: this only shows
+      whether the iPhone accepts the receiver. Does it stay connected, or does it show an error?
+   Note what is missing from a list, shows an error or looks wrong.
+4. Press Enter in the black window. A folder with the log opens. Send the log and your notes.
 
 If the window was closed some other way, open "Back to normal.cmd".
 To remove the test, delete the folder.
 
-The log has no names, addresses, ids or keys in it, and nothing about what was played.
+The log has no names, addresses, ids or keys in it, and nothing you mirror or play is saved. It does
+say which app sent a video.
 
 Tapline is free software under the GPL 3 (LICENSE.txt). Source of this test: branch "video-experiment" of
 https://git.szehner.com/claude/tapline. Parts come from UxPlay, playfair and RustPlay (GPL 3) and
