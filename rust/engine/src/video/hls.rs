@@ -500,6 +500,12 @@ impl Media {
         self.is_complete.then(|| self.segments.iter().map(|segment| segment.seconds).sum())
     }
 
+    /// When a part is needed for the first time, in seconds from the beginning of the list.
+    pub fn begin(&self, part: usize) -> f64 {
+        let is_other = |segment: &&Segment| segment.url != part && segment.map != Some(part);
+        self.segments.iter().take_while(is_other).map(|segment| segment.seconds).sum()
+    }
+
     pub fn segments(&self) -> usize {
         self.segments.len()
     }

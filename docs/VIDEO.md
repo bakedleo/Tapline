@@ -23,7 +23,9 @@ gets an address of either: `video/hls.rs` reads the playlists, keeps H.264 and A
 addresses of ours (`http://tapline.invalid/…`). Every request of the player comes to us (`IHttpFilter`):
 playlists are asked for on the event channel of the phone (`video/queue.rs`), parts are fetched by
 `video/fetch.rs`: https only, public addresses only, checked after DNS, after connecting and after each
-redirect, without cookies, sign-ins or a proxy. Nothing is written to the disk. Videos with copy protection
+redirect, without cookies, sign-ins or a proxy. The player would load the
+whole video at once, so a part that is more than a minute ahead waits, but at most 20 seconds: in a pause the
+player slowly loads on, into memory. Nothing is written to the disk. Videos with copy protection
 (`EXT-X-KEY`) are refused, and so is a single file (mp4).
 
 ## Which process does what

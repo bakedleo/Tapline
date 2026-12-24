@@ -44,6 +44,9 @@ pub trait Source: Send + Sync {
     /// What is at an address of the playlists. It may take its time; None: there is nothing.
     fn get(&self, address: &str) -> Option<Vec<u8>>;
 
+    /// The playback is there, in seconds: often while it goes on, and at once after a jump.
+    fn at(&self, _seconds: f64) {}
+
     /// Nothing is needed any more: [`Self::get`] has to come back.
     fn end(&self);
 }
@@ -135,6 +138,7 @@ impl Player {
             has_ended: AtomicBool::new(false),
             failure: Mutex::default(),
         });
+        source.at(start.position);
         let turn = stage.ask();
         let thread = std::thread::Builder::new().name("video player".into()).spawn({
             let (control, source) = (control.clone(), source.clone());
@@ -171,6 +175,8 @@ impl Player {
         if status.phase == Phase::Ended {
             status.phase = Phase::Ready;
         }
+        drop(status);
+        self.source.at(seconds);
     }
 
     /// 0 to 1.
@@ -471,6 +477,7 @@ fn play(control: &Arc<Control>, source: &Arc<dyn Source>, turn: Turn, log: &Log)
         // (a jump that isn't done yet is where it is already)
         let ahead = lock(&control.wishes).seek;
         let position = session.Position()?.duration as f64 / TICKS;
+        source.at(ahead.unwrap_or(position));
         let mut status = lock(&control.status);
         status.position = ahead.unwrap_or(position);
         status.duration = Some(duration).filter(|duration| *duration > 0. && !is_live);

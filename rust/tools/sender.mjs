@@ -25,7 +25,7 @@
 //   With `--queue` it's really played, as YouTube's are: the playlists on the phone, the parts from a small server
 //   here (`--serve`: its port), so the receiver needs it as its last argument:
 //   TaplineService --video-test FOLDER SECONDS http://127.0.0.1:5099
-//   (`--location URL`: another one, from the internet)
+//   (`--location URL`: another one, from the internet; `--watch SECONDS` and `--pause SECONDS`: longer)
 //   With `--screen` its sound (frames.aac) goes with the picture; without it that is silence.
 
 import {
@@ -372,7 +372,8 @@ class Events {
     }
 
     async next() {
-        for (let i = 0; i < 100 && !this.commands.length; i++) await sleep(50);
+        const tries = 100 + 20 * (Number(option("--watch", 0)) + Number(option("--pause", 0)));
+        for (let i = 0; i < tries && !this.commands.length; i++) await sleep(50);
         check(this.commands.length, "the receiver sent nothing on the event channel");
         return this.commands.shift();
     }
@@ -1125,13 +1126,13 @@ async function playStream({ command, heard, seconds, time }) {
     await state("playing");
     const first = await position();
     check(first.length > 50 && first.at >= 4 && first.at < 9, "the wrong place");
-    await sleep(3000);
+    await sleep(1000 * Number(option("--watch", 3)));
     check((await position()).at > first.at + 2, "the video doesn't go on");
     await command({ type: "setRate", rate: 0.0 });
     await state("paused");
     await sleep(500);
     const paused = await position();
-    await sleep(1000);
+    await sleep(1000 * Number(option("--pause", 1)));
     check(Math.abs((await position()).at - paused.at) < 0.1, "it goes on in a pause");
     await command({ type: "seek", kind: "request", messageID: ++number, time: time(40) });
     await sleep(1500);

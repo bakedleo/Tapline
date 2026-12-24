@@ -169,6 +169,10 @@ mod shown {
             self.0.get(address)
         }
 
+        fn at(&self, seconds: f64) {
+            self.0.at(seconds);
+        }
+
         fn end(&self) {
             self.0.end();
         }

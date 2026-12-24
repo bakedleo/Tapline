@@ -6,8 +6,16 @@ use super::fetch::Fetcher;
 use super::hls::{self, BASE, MAX_PLAYLIST, Media, Part, Playlist, Wanted};
 use super::log::Reporter;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+/// So many seconds are loaded in advance: the player of Windows would load the whole video at once.
+const AHEAD: f64 = 60.;
+/// But a part comes after this time at the latest: after some 40 seconds without an answer the player takes
+/// the video for over there, in a long pause.
+const LONGEST_WAIT: Duration = Duration::from_secs(20);
+/// More between two reports of the place is a jump.
+const JUMP: f64 = 3.;
 
 /// Who shows the videos of apps. It gets what the sender wants to have played: not for a process with more
 /// rights than those of the user.
@@ -64,6 +72,13 @@ struct Lists {
     told: Vec<bool>,
 }
 
+/// Where the playback is.
+#[derive(Default)]
+struct Place {
+    seconds: f64,
+    jumps: u32,
+}
+
 pub struct Stream {
     location: String,
     /// those which are wanted, the best one first
@@ -72,6 +87,8 @@ pub struct Stream {
     fetcher: Arc<Fetcher>,
     reporter: Reporter,
     lists: Mutex<Lists>,
+    place: Mutex<Place>,
+    moved: Condvar,
     is_over: AtomicBool,
     parts: AtomicU64,
     bytes: AtomicU64,
@@ -103,6 +120,8 @@ impl Stream {
             fetcher,
             reporter,
             lists: Mutex::default(),
+            place: Mutex::default(),
+            moved: Condvar::new(),
             is_over: AtomicBool::new(false),
             parts: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
@@ -181,12 +200,44 @@ impl Stream {
         Ok(text)
     }
 
+    /// The playback has come to this place.
+    pub fn at(&self, seconds: f64) {
+        let mut place = lock(&self.place);
+        if (seconds - place.seconds).abs() > JUMP {
+            place.jumps += 1;
+        }
+        place.seconds = seconds;
+        drop(place);
+        self.moved.notify_all();
+    }
+
+    /// Waits until the playback is near enough. After a jump nobody waits any longer for the old place: the
+    /// player may have given up its request, but it doesn't tell.
+    fn wait_for(&self, begin: f64) {
+        let mut place = lock(&self.place);
+        let (jumps, start) = (place.jumps, Instant::now());
+        while !self.is_over()
+            && place.jumps == jumps
+            && begin > place.seconds + AHEAD
+            && start.elapsed() < LONGEST_WAIT
+        {
+            let result = self.moved.wait_timeout(place, Duration::from_millis(500));
+            place = result.unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+
     fn part(&self, playlist: usize, number: usize) -> Result<Vec<u8>, String> {
-        let part = {
+        let (part, begin) = {
             let lists = lock(&self.lists);
             let media = lists.known.get(playlist).cloned().flatten();
-            media.and_then(|media| media.parts().get(number).cloned()).ok_or("a part we don't have")?
+            let media = media.ok_or("a part we don't have")?;
+            let part = media.parts().get(number).cloned().ok_or("a part we don't have")?;
+            // (a live one has no beginning)
+            (part, media.duration().map(|_| media.begin(number)))
         };
+        if let Some(begin) = begin {
+            self.wait_for(begin);
+        }
         let start = Instant::now();
         let get = || self.fetcher.get(&part, super::fetch::MAX_PART, &|| self.is_over());
         // (once more: a server may have closed the connection meanwhile)
@@ -225,6 +276,7 @@ impl Stream {
 
     pub fn end(&self) {
         if !self.is_over.swap(true, AcqRel) {
+            self.moved.notify_all();
             let count = |counter: &AtomicU64| counter.load(Relaxed);
             self.reporter.say(format!(
                 "VIDEO: {} parts with {} KB came, {} problems",
@@ -283,6 +335,32 @@ mod tests {
         let log = written.text();
         assert!(log.contains("1 x av01") && log.contains("2 parts, 8 seconds"), "{log}");
         assert!(!log.contains("secret") && !log.contains("192.168"), "{log}");
+    }
+
+    #[test]
+    fn waits_until_a_part_is_near() {
+        let stream = Arc::new(stream("mlhls://localhost/m", ANSWERS, &Written::default()));
+        stream.at(10.);
+        // near enough
+        let start = Instant::now();
+        stream.wait_for(10. + AHEAD);
+        assert!(start.elapsed() < Duration::from_secs(1));
+        // the playback comes near, a jump back, the end
+        let moves: [fn(&Stream); 3] = [|stream| stream.at(12.), |stream| stream.at(0.), Stream::end];
+        for (begin, change) in [11.5, 500., 500.].into_iter().zip(moves) {
+            let waiting = std::thread::spawn({
+                let stream = stream.clone();
+                move || stream.wait_for(begin + AHEAD)
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!waiting.is_finished());
+            change(&stream);
+            let end = Instant::now() + Duration::from_secs(5);
+            while !waiting.is_finished() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(waiting.is_finished());
+        }
     }
 
     #[test]
