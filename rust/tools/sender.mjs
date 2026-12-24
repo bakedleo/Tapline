@@ -188,6 +188,7 @@ class Rtsp {
     #sent = 0;
     #received = 0;
     #wake = () => {};
+    #last = Promise.resolve();
     keys;
 
     static async open() {
@@ -215,7 +216,20 @@ class Rtsp {
         }
     }
 
-    async request(method, path, { body = Buffer.alloc(0), type, headers = {}, expect = 200 } = {}) {
+    /** One request at a time. */
+    request(...args) {
+        const answer = this.#last.then(() => this.#request(...args));
+        this.#last = answer.catch(() => {});
+        return answer;
+    }
+
+    /** What an iPhone sends every 2 s as long as it's connected. */
+    signsOfLife() {
+        const timer = setInterval(() => this.request("POST", "/feedback").catch(() => clearInterval(timer)), 2000);
+        this.socket.on("close", () => clearInterval(timer));
+    }
+
+    async #request(method, path, { body = Buffer.alloc(0), type, headers = {}, expect = 200 } = {}) {
         const lines = [
             `${method} ${path} RTSP/1.0`,
             `CSeq: ${++this.#cseq}`,
@@ -574,6 +588,7 @@ async function airplay2(connected = pair) {
     const data = await connect(streams[0].dataPort);
     data.on("error", () => {});
     await rtsp.request("RECORD", "rtsp://127.0.0.1/1");
+    rtsp.signsOfLife();
     const play = (rate, rtpTime = 0) =>
         rtsp.plist("SETRATEANCHORTIME", rate ? { rate, rtpTime, ...clock.anchor(PAUSE ? 0.4 : 0) } : { rate });
     clock.run();
