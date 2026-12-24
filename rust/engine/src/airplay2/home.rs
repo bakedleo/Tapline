@@ -4,13 +4,12 @@
 //! pair-setup. The first controller is an administrator; from then on only administrators, whose
 //! signature pair-verify has checked, can change the list. Who may play doesn't depend on it.
 //!
-//! Without a password every device in the network can do a transient pairing. So that nobody else takes
-//! the receiver first, it is then only added within a few minutes after its owner has asked for it.
+//! Without a password every device in the network can do a transient pairing, so the first home which asks
+//! gets the receiver, as with other makers' speakers. With one it has to know the password.
 
 use super::tlv8::{Tlv8, TlvError, TlvType};
 use std::sync::atomic::{AtomicBool, Ordering::*};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
 
 const MAX_CONTROLLERS: usize = 32;
 const MAX_ID: usize = 64;
@@ -27,8 +26,6 @@ pub struct Controller {
 pub struct Home {
     controllers: Mutex<Vec<Controller>>,
     changed: AtomicBool,
-    has_password: bool,
-    open_until: Mutex<Option<Instant>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,19 +58,8 @@ fn read_id(request: &Tlv8) -> Option<String> {
 }
 
 impl Home {
-    pub fn new(controllers: Vec<Controller>, has_password: bool) -> Self {
-        Self { controllers: Mutex::new(controllers), has_password, ..Self::default() }
-    }
-
-    /// The owner of the receiver wants to add it to a home now.
-    pub fn open(&self, time: Duration) {
-        *self.open_until.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now().checked_add(time);
-    }
-
-    /// Whether a home may take the receiver, which is in none. (Who knows the password may.)
-    pub fn is_open(&self) -> bool {
-        let until = *self.open_until.lock().unwrap_or_else(PoisonError::into_inner);
-        self.has_password || until.is_some_and(|until| Instant::now() < until)
+    pub fn new(controllers: Vec<Controller>) -> Self {
+        Self { controllers: Mutex::new(controllers), ..Self::default() }
     }
 
     fn lock(&self) -> MutexGuard<'_, Vec<Controller>> {
@@ -100,7 +86,7 @@ impl Home {
     /// The first controller, an administrator. False if there is one already.
     pub fn add_first(&self, id: &str, key: [u8; 32]) -> bool {
         let mut list = self.lock();
-        let is_first = self.is_open() && list.is_empty() && !id.is_empty() && id.len() <= MAX_ID;
+        let is_first = list.is_empty() && !id.is_empty() && id.len() <= MAX_ID;
         if is_first {
             list.push(Controller { id: id.to_owned(), key, admin: true });
             self.changed.store(true, Release);
@@ -121,21 +107,28 @@ impl Home {
         matches!(requester, Requester::Controller(id) if self.find(id).is_some_and(|c| c.admin))
     }
 
-    /// The answer to a request about the list.
-    pub fn handle(&self, request: Request, body: &Tlv8, requester: Requester) -> Vec<u8> {
+    /// The answer to a request about the list, and the administrator who is at the other end from now on:
+    /// who has added itself goes on with other requests (the list, for example) on the same connection.
+    pub fn handle(&self, request: Request, body: &Tlv8, requester: Requester) -> (Vec<u8>, Option<String>) {
         let answer = Tlv8::new().with_byte(TlvType::State, 2);
         let is_admin = self.is_admin(requester);
         let result = match request {
             Request::Add => self.add(body, requester, is_admin),
             _ if !is_admin => Err(TlvError::Authentication),
             Request::Remove => self.remove(body),
-            Request::List => return self.list(answer).encode(),
+            Request::List => {
+                log::info!("AirPlay2: Apple Home: the list of its devices was asked for");
+                return (self.list(answer).encode(), None);
+            }
         };
         match result {
-            Ok(()) => answer.encode(),
+            Ok(()) => {
+                let has_joined = request == Request::Add && requester == Requester::Paired;
+                (answer.encode(), read_id(body).filter(|_| has_joined))
+            }
             Err(error) => {
                 log::warn!("AirPlay2: Apple Home: {request:?} refused ({error:?})");
-                answer.with_byte(TlvType::Error, error as u8).encode()
+                (answer.with_byte(TlvType::Error, error as u8).encode(), None)
             }
         }
     }
@@ -145,15 +138,11 @@ impl Home {
         let mut list = self.lock();
         let known = list.iter_mut().find(|controller| controller.id == new.id);
         if !is_admin {
-            // (asked again because our answer got lost: it changes nothing)
+            // (asked again because our answer got lost, or the home gave up halfway: it changes nothing)
             if requester != Requester::Unknown && known.is_some_and(|c| c.admin && c.key == new.key) {
                 return Ok(());
             }
             if requester != Requester::Paired || !list.is_empty() {
-                return Err(TlvError::Authentication);
-            }
-            if !self.is_open() {
-                log::warn!("AirPlay2: Apple Home: not asked for in Tapline");
                 return Err(TlvError::Authentication);
             }
             list.push(Controller { admin: true, ..new });
@@ -215,7 +204,7 @@ mod tests {
     }
 
     fn ask(home: &Home, request: Request, body: &Tlv8, requester: Requester) -> Option<u8> {
-        let answer = Tlv8::decode(&home.handle(request, body, requester)).unwrap();
+        let answer = Tlv8::decode(&home.handle(request, body, requester).0).unwrap();
         assert_eq!(answer.byte(TlvType::State), Some(2));
         answer.byte(TlvType::Error)
     }
@@ -225,12 +214,6 @@ mod tests {
         use {Request::*, Requester::*};
         let refused = Some(TlvError::Authentication as u8);
         let home = Home::default();
-        // the owner of the receiver has to ask for it
-        assert_eq!(ask(&home, Add, &body("a", 1, false), Paired), refused);
-        assert!(!home.add_first("a", [1; 32]));
-        home.open(Duration::ZERO);
-        assert_eq!(ask(&home, Add, &body("a", 1, false), Paired), refused);
-        home.open(Duration::from_secs(60));
         assert_eq!(ask(&home, Add, &body("a", 1, false), Unknown), refused);
         assert_eq!(ask(&home, List, &Tlv8::new(), Paired), refused);
         assert!(!home.take_changed());
@@ -251,7 +234,7 @@ mod tests {
         assert_eq!(home.controllers().len(), 2);
         assert!(!home.add_first("d", [4; 32]));
 
-        let list = home.handle(List, &Tlv8::new(), Controller("a"));
+        let (list, _) = home.handle(List, &Tlv8::new(), Controller("a"));
         let expected = [
             b"\x06\x01\x02".as_slice(),
             b"\x01\x01a\x03\x20",
@@ -268,10 +251,27 @@ mod tests {
         assert_eq!(ask(&home, List, &Tlv8::new(), Controller("a")), refused);
     }
 
+    /// The Home app adds itself and asks for the list on the same connection, without a pair-verify.
+    #[test]
+    fn who_adds_itself_is_known_from_then_on() {
+        use {Request::*, Requester::*};
+        let home = Home::default();
+        let joined = |request, id, key, requester| home.handle(request, &body(id, key, true), requester).1;
+        assert_eq!(joined(Add, "a", 1, Paired).as_deref(), Some("a"));
+        // it lost our answer and tries again
+        assert_eq!(joined(Add, "a", 1, Paired).as_deref(), Some("a"));
+        // others don't get in that way
+        assert_eq!(joined(Add, "a", 2, Paired), None);
+        assert_eq!(joined(Add, "b", 2, Paired), None);
+        assert_eq!(joined(Add, "a", 1, Unknown), None);
+        assert_eq!(joined(List, "a", 1, Paired), None);
+        // the administrator adds somebody else, and stays who it is
+        assert_eq!(joined(Add, "b", 2, Controller("a")), None);
+    }
+
     #[test]
     fn a_home_has_a_limit() {
-        // (the password is enough)
-        let home = Home::new(Vec::new(), true);
+        let home = Home::default();
         assert!(home.add_first("a", [1; 32]));
         for i in 1..MAX_CONTROLLERS {
             let new = body(&format!("c{i}"), 1, false);

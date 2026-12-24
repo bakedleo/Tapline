@@ -520,17 +520,6 @@ impl Receiver {
         }
     }
 
-    /// An Apple Home may take the receiver for a while.
-    pub fn open_home(&self) {
-        if let Some(engine) = self.engine() {
-            engine.open_home(Duration::from_secs(600));
-        }
-    }
-
-    pub fn is_home_open(&self) -> bool {
-        self.engine().is_some_and(|engine| engine.is_home_open())
-    }
-
     /// Also ends the session. It happens in the next tick.
     pub fn request_restart(&self) {
         self.restart.store(true, Relaxed);

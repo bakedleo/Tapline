@@ -1,8 +1,9 @@
 //! Announces services in the network (multicast DNS), with the DNS client of Windows.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{DNS_REQUEST_PENDING, ERROR_CANCELLED, ERROR_SUCCESS};
 use windows::Win32::NetworkManagement::Dns::*;
 use windows::Win32::System::SystemInformation::{ComputerNameNetBIOS, GetComputerNameExW};
@@ -108,7 +109,15 @@ fn computer_name() -> io::Result<String> {
 /// A service which is announced as long as this exists.
 pub struct Announcement {
     instance: Option<Instance>,
-    port: u16,
+}
+
+/// When the services of this process said goodbye, by name.
+static WITHDRAWN: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+
+/// How long ago the last service with this name said goodbye.
+pub fn since_goodbye(name: &str) -> Option<Duration> {
+    let withdrawn = WITHDRAWN.lock().unwrap_or_else(PoisonError::into_inner);
+    withdrawn.get(&name.to_lowercase()).map(Instant::elapsed)
 }
 
 fn host_name() -> io::Result<String> {
@@ -151,18 +160,20 @@ impl Announcement {
         match context.wait(REGISTER_TIMEOUT) {
             // (the name has been changed if there is another service with it)
             (Some(0), registered) => {
-                let service = Self { instance: Some(registered.unwrap_or(instance)), port };
-                if let Some(given) = service.name().filter(|given| !given.eq_ignore_ascii_case(name)) {
-                    log::warn!("the name {name} is taken in the network, announced as {given}");
-                }
-                Ok(service)
+                Ok(Self { instance: Some(registered.unwrap_or(instance)) })
             }
             (Some(status), _) => Err(error(status)),
             (None, _) => {
                 log::warn!("no answer to the registration of {name} yet");
-                Ok(Self { instance: Some(instance), port })
+                Ok(Self { instance: Some(instance) })
             }
         }
+    }
+
+    /// The other name Windows has given it if `name` was taken.
+    pub fn renamed_from(&self, name: &str) -> Option<String> {
+        let plain = |name: &str| name.replace('\\', "").to_lowercase();
+        self.name().filter(|given| plain(given) != plain(name))
     }
 
     /// The name, which isn't the one asked for if that was taken.
@@ -171,14 +182,8 @@ impl Announcement {
         self.instance.as_ref().and_then(|instance| unsafe { (*instance.0).pszInstanceName.to_string() }.ok())
     }
 
-    /// Announces other records: Windows can't change a service, it has to say goodbye and announce it again.
-    /// `name` is the one it is to have, not the one it got if that was taken.
-    pub fn update(mut self, name: &str, records: &[(&str, String)]) -> io::Result<Self> {
-        self.deregister();
-        Self::register(name, self.port, records)
-    }
-
     fn deregister(&mut self) {
+        let name = self.name();
         let Some(instance) = self.instance.take() else { return };
         let context = Context::leaked();
         let request = request(&instance, on_deregistered, context);
@@ -187,6 +192,11 @@ impl Announcement {
         if status == DNS_REQUEST_PENDING as u32 && context.wait(DEREGISTER_TIMEOUT).0.is_none() {
             // still in use
             std::mem::forget(instance);
+        }
+        if let Some(name) = name {
+            let mut withdrawn = WITHDRAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            withdrawn.retain(|_, when| when.elapsed() < Duration::from_secs(60));
+            withdrawn.insert(name.to_lowercase(), Instant::now());
         }
     }
 }
@@ -259,8 +269,13 @@ mod tests {
             Err(e) => return eprintln!("skipped: this PC can't announce services ({e})"),
         };
         assert_eq!(resolve_port(&name, Duration::from_secs(5)).unwrap(), 5123);
-        let service = service.update(&name, &[("a", "2".into())]).unwrap();
-        assert_eq!(service.name().as_deref(), Some(&*name));
+        assert_eq!(service.renamed_from(&name), None);
+        assert_eq!(service.renamed_from(&name.to_uppercase()), None);
+        assert_eq!(service.renamed_from("Other._tapline-test._tcp.local").as_deref(), Some(&*name));
+        assert!(since_goodbye(&name).is_none());
+        drop(service);
+        assert!(since_goodbye(&name).unwrap() < Duration::from_secs(5));
+        let service = Announcement::register(&name, 5123, &[("a", "2".into())]).unwrap();
         assert_eq!(resolve_port(&name, Duration::from_secs(5)).unwrap(), 5123);
         drop(service);
         let missing = format!("Missing {id}._tapline-test._tcp.local");

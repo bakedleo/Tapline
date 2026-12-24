@@ -443,6 +443,7 @@ async function appleHome() {
     await pair(first);
     const receiver = await first.plist("POST", { ConfigurationDictionary: {} }, "/configure");
     check(!(await ask(first, "/pair-add", ...entry(owner, 1)))[7], "the receiver refused to be added");
+    check(!(await ask(first, "/pair-list"))[7], "who has just added itself can't see the home");
     check(await inHome(first), "the receiver doesn't say that it's in a home");
 
     const stranger = await Rtsp.open();

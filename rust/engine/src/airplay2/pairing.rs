@@ -35,6 +35,8 @@ pub struct Pairing {
     home: Option<Arc<Home>>,
     /// the controller of the home at the other end
     controller: Option<String>,
+    /// it has added itself on this connection, without a pair-verify
+    has_joined: bool,
     pin: String,
     /// a wrong PIN or password was tried
     failed: bool,
@@ -63,6 +65,7 @@ impl Pairing {
             our_id,
             home,
             controller: None,
+            has_joined: false,
             pin: if password.is_empty() { SETUP_PIN } else { password }.into(),
             failed: false,
             srp: None,
@@ -81,6 +84,16 @@ impl Pairing {
             None if self.secret.is_some() => Requester::Paired,
             None => Requester::Unknown,
         }
+    }
+
+    /// The other end has added itself to the home.
+    pub fn set_joined(&mut self, id: String) {
+        self.controller = Some(id);
+        self.has_joined = true;
+    }
+
+    pub fn has_joined(&self) -> bool {
+        self.has_joined
     }
 
     fn encrypt_with(&mut self, secret: &[u8]) {
@@ -443,7 +456,7 @@ mod tests {
     #[test]
     fn devices_of_the_home_are_known() {
         let controller = Ed25519Key::generate();
-        let home = Arc::new(Home::new(Vec::new(), true));
+        let home = Arc::new(Home::new(Vec::new()));
         assert!(home.add_first("phone", controller.public_key()));
         let verify = |id: &str, signer: &Ed25519Key| {
             let mut pairing =

@@ -13,7 +13,7 @@ use crate::airplay2::home::Controller;
 use crate::airplay2::secure_channel::{SecureChannel, Side};
 use crate::airplay2::session::Ap2Session;
 use crate::dmap::TrackInfo;
-use crate::dnssd::{Announcement, resolve_port};
+use crate::dnssd::{Announcement, resolve_port, since_goodbye};
 use crate::net::{peer_address, remember_scope, wake_and_join};
 use crate::rtsp::{ReadError, Request, Response, RtspStream};
 use crate::session::{AudioHost, AudioSession};
@@ -696,9 +696,44 @@ impl Shared {
         services
     }
 
+    /// Sleeps in the thread of the announcement. False: the receiver stops.
+    fn sleep(&self, time: Duration) -> bool {
+        let end = Instant::now() + time;
+        while !self.stop.load(Acquire) && Instant::now() < end {
+            std::thread::park_timeout(end - Instant::now());
+        }
+        !self.stop.load(Acquire)
+    }
+
+    /// Announces a service with its own name. Right after a goodbye others in the network (a router which
+    /// repeats the announcements for its other networks, for example) still answer for the name. Windows takes
+    /// that for another device and adds a "(1)".
+    fn announce_service(&self, name: &str, port: u16, records: &TxtRecords) -> io::Result<Announcement> {
+        const QUIET: Duration = Duration::from_secs(3);
+        const RETRIES: [Duration; 3] = [Duration::from_secs(5), Duration::from_secs(10), Duration::from_secs(20)];
+        if let Some(rest) = since_goodbye(name).and_then(|since| QUIET.checked_sub(since)) {
+            self.sleep(rest);
+        }
+        let mut retries = RETRIES.into_iter();
+        loop {
+            if self.stop.load(Acquire) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let service = Announcement::register(name, port, records)?;
+            let Some(given) = service.renamed_from(name) else { return Ok(service) };
+            let Some(wait) = retries.next() else {
+                log::warn!("the name {name} is taken in the network, announced as {given}");
+                return Ok(service);
+            };
+            log::info!("the name {name} isn't free yet, trying again in {} s", wait.as_secs());
+            drop(service);
+            self.sleep(wait);
+        }
+    }
+
     fn publish(&self, port: u16) -> io::Result<Vec<Published>> {
         let register = |(name, records): (String, TxtRecords)| {
-            let service = Announcement::register(&name, port, &records)?;
+            let service = self.announce_service(&name, port, &records)?;
             Ok(Published { name, records, service: Some(service) })
         };
         self.services().into_iter().map(register).collect()
@@ -710,16 +745,15 @@ impl Shared {
             if published.service.is_some() && published.records == records {
                 continue;
             }
-            let result = match published.service.take() {
-                Some(service) => service.update(&published.name, &records),
-                None => Announcement::register(&published.name, port, &records),
-            };
-            match result {
+            // (Windows can't change a service: it has to say goodbye and to be announced again)
+            drop(published.service.take());
+            match self.announce_service(&published.name, port, &records) {
                 Ok(service) => {
-                    log::debug!("announced again: {}", published.name);
+                    log::info!("announced again: {}", published.name);
                     published.service = Some(service);
                     published.records = records;
                 }
+                Err(_) if self.stop.load(Acquire) => return,
                 Err(e) => log::warn!("can't announce \"{}\" again: {e}", self.config.name),
             }
         }
@@ -727,8 +761,8 @@ impl Shared {
 
     /// Announces the receiver until it's stopped.
     fn run_publisher(&self, port: u16) {
-        /// A sender which starts or stops changes several things in a row.
-        const SETTLE_TIME: Duration = Duration::from_secs(1);
+        /// The Home app asks several things in a row, and must not lose the receiver from its list meanwhile.
+        const SETTLE_TIME: Duration = Duration::from_secs(10);
         const INTERVAL: Duration = Duration::from_secs(5);
         let _ = self.publisher.set(std::thread::current());
         let mut result = self.publish(port);
@@ -737,8 +771,11 @@ impl Shared {
                 break;
             }
             // the DNS service of Windows may not be up yet
-            std::thread::park_timeout(Duration::from_millis(500));
+            self.sleep(Duration::from_millis(500));
             result = self.publish(port);
+        }
+        if self.stop.load(Acquire) {
+            return;
         }
         match &result {
             Ok(_) => log::info!("announced \"{}\" on port {port}", self.config.name),
@@ -749,22 +786,14 @@ impl Shared {
             Err(e) => (Vec::new(), Err(e)),
         };
         self.events.published(result);
-        let sleep = |time: Duration| {
-            let end = Instant::now() + time;
-            while !self.stop.load(Acquire) && Instant::now() < end {
-                std::thread::park_timeout(end - Instant::now());
-            }
-        };
         while !self.stop.load(Acquire) {
             if services.iter().all(|published| published.service.is_some()) {
                 std::thread::park();
             }
-            sleep(SETTLE_TIME);
-            if !self.stop.load(Acquire) {
+            if self.sleep(SETTLE_TIME) {
                 self.publish_changes(port, &mut services);
-                sleep(INTERVAL);
                 // (what has changed meanwhile, whose wake-ups are gone)
-                if !self.stop.load(Acquire) {
+                if self.sleep(INTERVAL) {
                     self.publish_changes(port, &mut services);
                 }
             }
@@ -967,17 +996,6 @@ impl Receiver {
 
     pub fn set_volume(&self, milli_db: i64) {
         self.shared.volume.store(milli_db.clamp(-144_000, 0), Relaxed);
-    }
-
-    /// Lets an Apple Home take the receiver for a while.
-    pub fn open_home(&self, time: Duration) {
-        if let Some(home) = self.shared.airplay2.home() {
-            home.open(time);
-        }
-    }
-
-    pub fn is_home_open(&self) -> bool {
-        self.shared.airplay2.home().is_some_and(|home| home.is_open())
     }
 
     // --- remote control ---

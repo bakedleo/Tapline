@@ -339,7 +339,6 @@ impl Receivers {
     fn public_list(&self) -> Value {
         let entry = |receiver: &Arc<Receiver>| {
             let mut entry = public_entry(receiver.entry());
-            entry["homeOpen"] = receiver.is_home_open().into();
             let mut status = receiver.status();
             for key in ["running", "receiving", "sender"] {
                 entry[key] = status[key].take();
@@ -483,10 +482,6 @@ impl Receivers {
                 Ok(json!({ "ok": true }))
             });
         }
-        register("receiver.openHome", |this, p| {
-            this.find(p)?.open_home();
-            Ok(json!({ "ok": true }))
-        });
         register("obs.testChime", |this, p| {
             this.find(p)?.play_chime();
             Ok(json!({ "ok": true }))

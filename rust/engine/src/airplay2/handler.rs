@@ -292,7 +292,7 @@ impl Ap2Service {
         let home = config
             .home
             .clone()
-            .map(|controllers| Arc::new(Home::new(controllers, !config.password.is_empty())));
+            .map(|controllers| Arc::new(Home::new(controllers)));
         Self {
             home,
             config,
@@ -494,8 +494,12 @@ impl Ap2Service {
             return Err(470);
         }
         let request = Plist::from_binary(body).unwrap_or(Plist::Null);
-        let access = request.get("ConfigurationDictionary").get("Enable_HK_Access_Control").as_bool();
-        if access == Some(false) && home.is_admin(connection.pairing.requester()) {
+        let wanted = request.get("ConfigurationDictionary");
+        let access = wanted.get("Enable_HK_Access_Control").as_bool();
+        let level = wanted.get("Access_Control_Level").as_int();
+        log::info!("AirPlay2: Apple Home: /configure, access control {access:?}, level {level:?}");
+        let is_leaving = access == Some(false) && !connection.pairing.has_joined();
+        if is_leaving && home.is_admin(connection.pairing.requester()) {
             // the last thing a home does when it removes the receiver
             home.clear();
         }
@@ -674,7 +678,13 @@ impl Ap2Service {
                     "/pair-remove" => home::Request::Remove,
                     _ => home::Request::List,
                 };
-                Tlv8::decode(body).map(|body| home.handle(request, &body, connection.pairing.requester()))
+                Tlv8::decode(body).map(|body| {
+                    let (answer, joined) = home.handle(request, &body, connection.pairing.requester());
+                    if let Some(id) = joined {
+                        connection.pairing.set_joined(id);
+                    }
+                    answer
+                })
             }
             // feedback, audioMode: nothing to do; pair-pin-start: the sender asks for the
             // password then

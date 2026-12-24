@@ -298,23 +298,26 @@ fn a_home_adds_and_removes_the_receiver() {
     assert!(ask(&mut connection, "/pair-add").is_some());
     assert_eq!(send(&service, &mut connection, &request("POST", "/configure", None)).0, 470);
     assert_eq!(pair(&service, &mut connection, "3939"), Ok(()));
-    // not without the owner of the receiver
-    assert!(ask(&mut connection, "/pair-add").is_some());
+    assert!(ask(&mut connection, "/pair-list").is_some());
     assert!(lock(&host.homes).is_empty());
-    service.home().unwrap().open(std::time::Duration::from_secs(60));
     assert_eq!(ask(&mut connection, "/pair-add"), None);
+    // as the Home app does it, on the same connection
+    assert_eq!(ask(&mut connection, "/pair-list"), None);
     assert_eq!(*lock(&host.homes), [[Controller { id: "phone".into(), key: [1; 32], admin: true }]]);
     assert_eq!(record(&service.airplay_records(), "flags"), "0x404");
     let configure =
         Plist::dict([("ConfigurationDictionary", Plist::dict([("Enable_HK_Access_Control", false.into())]))]);
-    // only a device of the home can end it
+    // that isn't the end of it on the connection which has just added the receiver
     let (status, answer) = send(&service, &mut connection, &request("POST", "/configure", Some(&configure)));
     assert_eq!((status, answer.get("Enable_HK_Access_Control").as_bool()), (200, Some(true)));
     assert_eq!(answer.get("Identifier").as_str(), service.config.identity.pi);
     assert_eq!(answer.get("PublicKey").as_data().len(), 32);
-    assert!(ask(&mut connection, "/pair-remove").is_some());
 
-    // everybody can still play
+    // everybody can still play, but not change the home
+    let mut connection = service.connection(2);
+    assert_eq!(pair(&service, &mut connection, "3939"), Ok(()));
+    assert!(ask(&mut connection, "/pair-list").is_some());
+    assert!(ask(&mut connection, "/pair-remove").is_some());
     let phase1 = setup(&Plist::dict([("timingProtocol", "PTP".into())]));
     assert_eq!(send(&service, &mut connection, &phase1).0, 200);
     assert_eq!(lock(&host.homes).len(), 1);
