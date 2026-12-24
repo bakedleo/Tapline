@@ -5,6 +5,8 @@
 pub mod app;
 pub mod describe;
 pub mod fairplay;
+pub mod fetch;
+pub mod hls;
 pub mod legacy;
 pub mod log;
 pub mod ntp;
@@ -13,9 +15,12 @@ pub mod queue;
 pub mod requests;
 pub mod screen;
 pub mod session;
+pub mod sound;
+pub mod stream;
 
 use self::log::TestLog;
 use self::screen::ScreenHost;
+use self::stream::VideoHost;
 use crate::airplay2::handler::FEATURES;
 use crate::airplay2::plist::Plist;
 use std::sync::Arc;
@@ -45,25 +50,12 @@ const SCREEN: u64 = bits([7]);
 const VIDEO: u64 = bits([0, 4]);
 /// The play queue and the second version of video, see [`queue`].
 const QUEUE: u64 = bits([33, 49]);
-const MEDIA_CONTROL: u64 = bits([38]);
 
-pub const PROFILES: [Profile; 3] = [
-    // what 0.3.0 announces, the screen, and the video of apps with the play queue
-    Profile {
-        name: "Tapline Video 1",
-        features: FEATURES | SCREEN | VIDEO | QUEUE,
-        legacy: false,
-        home: false,
-    },
-    // without the play queue: do apps take the old /play then?
-    Profile { name: "Tapline Video 2", features: FEATURES | SCREEN | VIDEO, legacy: false, home: false },
-    // ... and without the unified media control
-    Profile {
-        name: "Tapline Video 3",
-        features: (FEATURES | SCREEN | VIDEO) & !MEDIA_CONTROL,
-        legacy: false,
-        home: false,
-    },
+pub const PROFILES: [Profile; 1] = [
+    // what 0.3.0 announces with its Apple Home, the screen, and the video of apps with the play queue. An
+    // iPhone with iOS 27 takes it for all three. (Without the bits 33 and 49 it asks for a stream of the type
+    // 120 for the videos of apps, without 38 as well for the old pairing: we have neither.)
+    Profile { name: "Tapline Video", features: FEATURES | SCREEN | VIDEO | QUEUE, legacy: false, home: true },
 ];
 
 /// The old way (Test 4 of the first test): it is known to work, without AirPlay 2 music.
@@ -78,6 +70,10 @@ pub struct VideoConfig {
     pub log: Arc<TestLog>,
     /// shows the screen
     pub screen: Option<Arc<dyn ScreenHost>>,
+    /// plays the videos of apps; None: only a clock runs
+    pub player: Option<Arc<dyn VideoHost>>,
+    /// only for tests: a place without https in this PC which counts as the internet, "http://127.0.0.1:1234"
+    pub test_server: Option<String>,
 }
 
 /// The formats of the sound which goes with a screen: what Apple TVs and HomePods announce.
@@ -115,15 +111,9 @@ mod tests {
 
     #[test]
     fn the_masks_of_the_table() {
-        let masks = PROFILES.map(|profile| profile.features);
-        // music as before: every bit of 0.3.0 is still there in 1 and 2
-        assert_eq!(masks[0] & FEATURES, FEATURES);
-        assert_eq!(masks[0] ^ FEATURES, 0x0002_0002_0000_0091);
-        assert_eq!(masks[1] ^ FEATURES, 0x91);
-        assert_eq!(masks[1] ^ masks[2], 1 << 38);
+        // music as before: every bit of 0.3.0 is still there
+        assert_eq!(PROFILES[0].features ^ FEATURES, 0x0002_0002_0000_0091);
+        assert_eq!(PROFILES[0].features & FEATURES, FEATURES);
         assert_eq!(OLD_RECEIVER.features, 0x527F_FEF7);
-        for (i, mask) in masks.iter().enumerate() {
-            assert!(masks[..i].iter().all(|other| other != mask));
-        }
     }
 }

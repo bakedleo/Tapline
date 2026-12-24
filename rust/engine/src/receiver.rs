@@ -906,6 +906,10 @@ impl Ap2Host for Shared {
     fn has_session(&self) -> bool {
         self.state().current.is_some()
     }
+
+    fn video_started(&self) {
+        self.replace_session(None);
+    }
 }
 
 /// A running receiver; it stops when it's dropped.

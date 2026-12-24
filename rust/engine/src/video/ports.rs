@@ -1,8 +1,7 @@
-//! A TCP port which the sender connects to, served by a thread of its own; and a UDP port which counts.
+//! A TCP port which the sender connects to, served by a thread of its own.
 
 use super::log::Reporter;
-use crate::airplay2::session::decrypt_packet;
-use crate::net::{BoundPort, UdpEndpoint, any_address, is_same_peer};
+use crate::net::{any_address, is_same_peer};
 use std::io::{self, Read};
 use std::net::{IpAddr, TcpListener, TcpStream};
 use std::sync::Arc;
@@ -116,94 +115,4 @@ pub fn read_exactly(
         }
     }
     Ok(())
-}
-
-/// Whether the packets of a sound can be decrypted with the key of its SETUP.
-#[derive(Default)]
-struct Sound {
-    key: Option<[u8; 32]>,
-    good: u64,
-    bad: u64,
-    /// packets which are missing or came late
-    gaps: u64,
-    last: Option<u16>,
-}
-
-impl Sound {
-    /// Gives a line for the log after the first packet.
-    fn take(&mut self, data: &[u8]) -> Option<String> {
-        let key = self.key.as_ref()?;
-        let payload = decrypt_packet(data, key).map(|packet| packet.payload);
-        let sequence = u16::from_be_bytes([data[2], data[3]]);
-        self.gaps += u64::from(self.last.is_some_and(|last| last.wrapping_add(1) != sequence));
-        self.last = Some(sequence);
-        let is_first = self.good + self.bad == 0;
-        if payload.is_some() {
-            self.good += 1;
-        } else {
-            self.bad += 1;
-        }
-        is_first.then(|| match payload {
-            Some(payload) => format!("decrypted with its key, {} bytes of sound", payload.len()),
-            None => "NOT decrypted with its key".into(),
-        })
-    }
-}
-
-/// Counts the packets, and tells at the end how many there were.
-pub struct CountingPort(UdpEndpoint);
-
-impl CountingPort {
-    /// `key`: that of the sound ("shk").
-    pub fn open(
-        client: IpAddr,
-        reporter: Reporter,
-        name: &'static str,
-        key: Option<[u8; 32]>,
-    ) -> io::Result<Self> {
-        struct Count {
-            sound: Sound,
-            reporter: Reporter,
-            name: &'static str,
-            packets: u64,
-            bytes: u64,
-        }
-        impl Drop for Count {
-            fn drop(&mut self) {
-                let Sound { key, good, bad, gaps, .. } = &self.sound;
-                let sound = match key {
-                    Some(_) => format!(", {good} decrypted, {bad} not, {gaps} gaps"),
-                    None => String::new(),
-                };
-                self.reporter.say(format!(
-                    "{}: {} packets, {} bytes in all{sound}",
-                    self.name, self.packets, self.bytes
-                ));
-            }
-        }
-        let mut count =
-            Count { sound: Sound { key, ..Sound::default() }, reporter, name, packets: 0, bytes: 0 };
-        let endpoint = BoundPort::new(client)?.receive("video test audio", move |data| {
-            // (the byte which wakes the thread at the end isn't one)
-            if data.len() < 4 {
-                return;
-            }
-            count.packets += 1;
-            count.bytes += data.len() as u64;
-            if let Some(result) = count.sound.take(data) {
-                count.reporter.say(format!("{name}: the first packet is {result}"));
-            }
-            if count.packets == 1 {
-                let kind = data[1] & 0x7F;
-                count
-                    .reporter
-                    .say(format!("{name}: the first packet, {} bytes, RTP type {kind}", data.len()));
-            }
-        })?;
-        Ok(Self(endpoint))
-    }
-
-    pub fn port(&self) -> u16 {
-        self.0.port()
-    }
 }

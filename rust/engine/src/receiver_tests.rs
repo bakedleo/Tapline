@@ -571,7 +571,14 @@ fn any_connection_to(config: ReceiverConfig) {
 /// One of the test receivers, and what it writes.
 fn video_config(profile: &Profile) -> (ReceiverConfig, Written) {
     let (log, written) = test_log();
-    let video = VideoConfig { features: profile.features, legacy: profile.legacy, log, screen: None };
+    let video = VideoConfig {
+        features: profile.features,
+        legacy: profile.legacy,
+        log,
+        screen: None,
+        player: None,
+        test_server: None,
+    };
     let home = profile.home.then(Vec::new);
     (ReceiverConfig { name: profile.name.into(), home, video: Some(video), ..config() }, written)
 }
@@ -589,7 +596,7 @@ fn read_until(stream: &mut TcpStream, end: &str) -> String {
 /// What YouTube does: a reverse connection, /play with an address on the phone, and the playlist.
 #[test]
 fn an_app_offers_a_video() {
-    for profile in [&PROFILES[1], &OLD_RECEIVER] {
+    for profile in [&PROFILES[0], &OLD_RECEIVER] {
         let (config, written) = video_config(profile);
         let (receiver, _) = start(config);
         let open = || Sender::connect(&receiver).0;

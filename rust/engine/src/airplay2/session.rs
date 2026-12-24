@@ -40,6 +40,8 @@ const ANCHOR_TOLERANCE_NS: i64 = 20_000_000;
 pub const REALTIME_LATENCY_FUDGE: u32 = 11025;
 /// The playback waits at most this long for the clock of its anchor.
 const CLOCK_WAIT_NS: i64 = NS_PER_SECOND;
+/// [`Shared::lead_ns`] before the output is known.
+const FIRST_LEAD_NS: i64 = 100_000_000;
 /// And goes on at most this long with the anchor before.
 const NEXT_ANCHOR_WAIT_NS: i64 = 5 * NS_PER_SECOND;
 
@@ -118,7 +120,7 @@ impl AudioFrame {
 
 pub(crate) struct Packet {
     seq: u32,
-    timestamp: u32,
+    pub(crate) timestamp: u32,
     ssrc: u32,
     pub(crate) payload: Vec<u8>,
 }
@@ -193,6 +195,8 @@ pub(super) struct Shared {
     pub progress_frames: AtomicI64,
     /// timing error of the playback, i64::MIN: not playing in sync
     pub sync_error_ns: AtomicI64,
+    /// how long before its time a frame has to be there
+    pub lead_ns: AtomicI64,
     bitrate_kbps: AtomicU32,
 }
 
@@ -603,17 +607,12 @@ pub struct Ap2Session {
     workers: Mutex<Workers>,
 }
 
-impl Ap2Session {
-    pub fn start(
-        params: SessionParams,
-        host: Arc<dyn AudioHost>,
-        clock: Option<Arc<dyn NetworkClock>>,
-    ) -> io::Result<Self> {
-        let (kind, client) = (params.kind, params.client);
-        let shared = Arc::new(Shared {
+impl Shared {
+    fn new(params: SessionParams, host: Arc<dyn AudioHost>, clock: Option<Arc<dyn NetworkClock>>) -> Self {
+        Self {
             state: Mutex::new(State {
                 // realtime audio doesn't wait for SETRATEANCHORTIME
-                rate: if kind == StreamType::Realtime { 1. } else { 0. },
+                rate: if params.kind == StreamType::Realtime { 1. } else { 0. },
                 ..Default::default()
             }),
             rtp_rate: AtomicU32::new(output_format(&params.format).sample_rate),
@@ -626,8 +625,57 @@ impl Ap2Session {
             output_active: AtomicBool::new(false),
             progress_frames: AtomicI64::new(0),
             sync_error_ns: AtomicI64::new(i64::MIN),
+            lead_ns: AtomicI64::new(FIRST_LEAD_NS),
             bitrate_kbps: AtomicU32::new(0),
-        });
+        }
+    }
+}
+
+impl Ap2Session {
+    /// Without ports: somebody else receives and decrypts, see [`Self::feed`] and [`Self::anchor_at`].
+    pub(crate) fn fed(format: AudioFormat, client: IpAddr, host: Arc<dyn AudioHost>) -> io::Result<Self> {
+        let kind = StreamType::Realtime;
+        let params = SessionParams { kind, format, key: [0; 32], client, remote_control_port: 0 };
+        let shared = Arc::new(Shared::new(params, host, None));
+        let this = Self { shared: shared.clone(), data_port: 0, control_port: 0, workers: Mutex::default() };
+        this.start_player(shared)?;
+        Ok(this)
+    }
+
+    pub(crate) fn feed(&self, packet: Packet) {
+        let Packet { seq, timestamp, payload, .. } = packet;
+        let format = self.shared.params.format;
+        let frame = AudioFrame { seq: seq & 0xffff, timestamp, ssrc: u32::MAX, format, payload };
+        self.shared.enqueue(frame, false);
+    }
+
+    /// The frame with this timestamp is to be heard at this local time.
+    pub(crate) fn anchor_at(&self, rtp: u32, local_ns: i64) {
+        let anchor = Anchor { rtp, network: None, local_ns: Some(local_ns), from_sender: true };
+        self.shared.set_anchor(&mut self.shared.lock(), anchor, true);
+        self.shared.wake.notify_all();
+    }
+
+    /// So long before its time a frame has to be there, with the output as it is.
+    pub(crate) fn lead_ns(&self) -> i64 {
+        self.shared.lead_ns.load(Relaxed)
+    }
+
+    fn start_player(&self, shared: Arc<Shared>) -> io::Result<()> {
+        let mut player = Player::new(shared);
+        let thread =
+            std::thread::Builder::new().name("airplay2 player".into()).spawn(move || player.run())?;
+        self.workers().threads.push(thread);
+        Ok(())
+    }
+
+    pub fn start(
+        params: SessionParams,
+        host: Arc<dyn AudioHost>,
+        clock: Option<Arc<dyn NetworkClock>>,
+    ) -> io::Result<Self> {
+        let (kind, client) = (params.kind, params.client);
+        let shared = Arc::new(Shared::new(params, host, clock));
         let control = BoundPort::new(client)?;
         let mut this = Self {
             shared: shared.clone(),
@@ -660,10 +708,7 @@ impl Ap2Session {
                 .spawn(move || receiver.run_buffered(&listener))?;
             this.workers().threads.push(thread);
         }
-        let mut player = Player::new(shared);
-        let thread =
-            std::thread::Builder::new().name("airplay2 player".into()).spawn(move || player.run())?;
-        this.workers().threads.push(thread);
+        this.start_player(shared)?;
 
         log::info!("AirPlay2: {kind:?} audio session for {client} on data port {}", this.data_port);
         Ok(this)

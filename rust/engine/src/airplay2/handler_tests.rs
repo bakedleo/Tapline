@@ -627,7 +627,7 @@ fn any_requests() {
     let of_screen = [("SETUP", "/1", &first), ("SETUP", "/1", &both), ("TEARDOWN", "/1", &both)];
     let known = [&of_screen[..], &known].concat();
     let (log, _) = test_log();
-    let video = VideoConfig { features: PROFILES[0].features, legacy: false, log, screen: None };
+    let video = video_config(log);
     any_requests_to(&service_of("", Some(Vec::new()), Some(video)), &known);
 }
 
@@ -666,7 +666,7 @@ fn any_requests_to((service, host): &(Ap2Service, Arc<Host>), known: &[(&str, &s
 #[test]
 fn takes_a_screen_and_music() {
     let (log, written) = test_log();
-    let video = VideoConfig { features: PROFILES[0].features, legacy: false, log, screen: None };
+    let video = video_config(log);
     let (service, host) = service_of("", None, Some(video));
     let mut connection = service.connection(1);
     pair(&service, &mut connection, "3939").unwrap();
@@ -737,7 +737,7 @@ fn takes_a_screen_and_music() {
 #[test]
 fn takes_a_video_queue_beside_music() {
     let (log, written) = test_log();
-    let video = VideoConfig { features: PROFILES[0].features, legacy: false, log, screen: None };
+    let video = video_config(log);
     let (service, host) = service_of("", None, Some(video));
     let mut connection = service.connection(1);
     pair(&service, &mut connection, "3939").unwrap();
@@ -773,4 +773,9 @@ fn takes_a_video_queue_beside_music() {
     assert_eq!(send(&service, &mut connection, &end).0, 200);
     assert!(host.has_session() && connection.queue.is_none());
     service.connection_closed(&mut connection);
+}
+
+fn video_config(log: Arc<crate::video::log::TestLog>) -> VideoConfig {
+    let features = PROFILES[0].features;
+    VideoConfig { features, legacy: false, log, screen: None, player: None, test_server: None }
 }

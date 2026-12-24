@@ -7,6 +7,7 @@
 
 use super::log::Reporter;
 use super::ports::{TcpPort, read_exactly};
+use super::sound::Timeline;
 use crate::airplay2::crypto::{TAG_LEN, chacha_decrypt, counter_nonce, hkdf_sha512, sha512};
 use aes::Aes128;
 use aes::cipher::{BlockCipherEncrypt, KeyInit};
@@ -89,9 +90,7 @@ pub enum Cipher {
 
 impl Cipher {
     pub fn chacha(secret: &[u8], stream_id: u64, with_header: bool) -> Self {
-        let salt = format!("DataStream-Salt{stream_id}");
-        let key = hkdf_sha512(secret, &salt, "DataStream-Output-Encryption-Key");
-        Self::ChaCha { key, counter: 0, with_header }
+        Self::ChaCha { key: stream_key(secret, stream_id), counter: 0, with_header }
     }
 
     pub fn aes(session_key: &[u8; 16], stream_id: u64) -> Self {
@@ -234,6 +233,8 @@ pub struct Analyzer {
     /// for the log
     lines: Vec<String>,
     sink: Option<Box<dyn ScreenSink>>,
+    /// for the sound
+    timeline: Option<Arc<Timeline>>,
 }
 
 fn payload_len(header: &[u8; HEADER_LEN]) -> Option<usize> {
@@ -252,7 +253,12 @@ impl Analyzer {
             counts: Counts::default(),
             lines: Vec::new(),
             sink: None,
+            timeline: None,
         }
+    }
+
+    pub fn set_timeline(&mut self, timeline: Arc<Timeline>) {
+        self.timeline = Some(timeline);
     }
 
     pub fn set_sink(&mut self, sink: Option<Box<dyn ScreenSink>>) {
@@ -316,6 +322,9 @@ impl Analyzer {
         };
         self.counts.decrypted += 1;
         self.counts.frames += u64::from(units.is_some());
+        if let Some(timeline) = &self.timeline {
+            timeline.picture_arrived(u64::from_le_bytes(std::array::from_fn(|i| header[8 + i])));
+        }
         if let Some(sink) = self.sink.as_mut().filter(|_| units.is_some()) {
             sink.frame(data, arrived);
         }
@@ -378,18 +387,25 @@ fn read_packet(stream: &mut TcpStream, stop: &AtomicBool) -> io::Result<([u8; HE
     Ok((header, payload))
 }
 
+/// The key of a stream from the secret of the pairing. Picture and sound have one of their own each.
+pub fn stream_key(secret: &[u8], stream_id: u64) -> [u8; 32] {
+    hkdf_sha512(secret, &format!("DataStream-Salt{stream_id}"), "DataStream-Output-Encryption-Key")
+}
+
 /// The port for the stream.
 pub fn open(
     client: IpAddr,
     ciphers: Vec<(&'static str, Cipher)>,
     reporter: Reporter,
     host: Option<Arc<dyn ScreenHost>>,
+    timeline: Arc<Timeline>,
 ) -> io::Result<TcpPort> {
     const FIRST_REPORT: Duration = Duration::from_secs(10);
     const NEXT_REPORTS: Duration = Duration::from_secs(60);
     TcpPort::open(client, "video test screen", move |mut stream, stop| {
         reporter.say("the sender has connected to the screen port");
         let mut analyzer = Analyzer::new(ciphers.clone());
+        analyzer.set_timeline(timeline.clone());
         analyzer.set_sink(host.as_ref().and_then(|host| host.open(&reporter)));
         let mut next_report = Instant::now() + FIRST_REPORT;
         let end = loop {

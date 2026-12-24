@@ -3,9 +3,13 @@
 use super::fairplay::{KEY_MESSAGE_LEN, unwrap_key};
 use super::log::Reporter;
 use super::ntp::NtpClient;
-use super::ports::{CountingPort, TcpPort};
-use super::screen::{self, Cipher, ScreenHost, session_key};
+use super::ports::TcpPort;
+use super::screen::{self, Cipher, ScreenHost, session_key, stream_key};
+use super::sound::{ScreenSound, Timeline};
+use crate::airplay2::decoder::AudioFormat;
 use crate::airplay2::plist::Plist;
+use crate::airplay2::session::Ap2Session;
+use crate::session::AudioHost;
 use std::io;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -17,7 +21,7 @@ const MAX_STREAMS: usize = 4;
 
 enum Ports {
     Screen { _data: TcpPort },
-    Audio { _data: CountingPort, _control: CountingPort },
+    Audio { _sound: ScreenSound, session: Option<Arc<Ap2Session>> },
 }
 
 pub struct ScreenSession {
@@ -27,6 +31,9 @@ pub struct ScreenSession {
     /// from "ekey"
     aes_key: Option<[u8; 16]>,
     clock: Option<NtpClient>,
+    timeline: Arc<Timeline>,
+    /// that of the last picture, for the key of its sound
+    screen_id: Option<u64>,
     streams: Vec<(i64, Ports)>,
     /// the sender has said that it's about its screen
     is_mirroring: bool,
@@ -46,6 +53,8 @@ impl ScreenSession {
             key_message: None,
             aes_key: None,
             clock: None,
+            timeline: Arc::default(),
+            screen_id: None,
             streams: Vec::new(),
             is_mirroring: false,
         }
@@ -86,7 +95,10 @@ impl ScreenSession {
             return 0;
         }
         match NtpClient::start(client, port, self.reporter.clone()) {
-            Ok(clock) => self.clock.insert(clock).port(),
+            Ok(clock) => {
+                self.timeline = Arc::new(Timeline::new(clock.time()));
+                self.clock.insert(clock).port()
+            }
             Err(e) => {
                 failed(&self.reporter, &e);
                 0
@@ -130,19 +142,36 @@ impl ScreenSession {
         let names = ciphers.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ");
         self.reporter
             .say(format!("a screen stream; keys to try: {}", if names.is_empty() { "none" } else { &names }));
-        let port = screen::open(client, ciphers, self.reporter.clone(), self.host.clone())
-            .map_err(|e| failed(&self.reporter, &e))?;
+        let port =
+            screen::open(client, ciphers, self.reporter.clone(), self.host.clone(), self.timeline.clone())
+                .map_err(|e| failed(&self.reporter, &e))?;
         let answer = Plist::dict([("type", SCREEN_STREAM.into()), ("dataPort", port.port().into())]);
+        self.screen_id = Some(id);
         self.add(SCREEN_STREAM, Ports::Screen { _data: port });
         Ok(answer)
     }
 
-    /// The sound of the screen: it's decrypted and counted, not played.
-    pub fn add_audio(&mut self, stream: &Plist, client: IpAddr) -> Result<Plist, u16> {
-        let key = <[u8; 32]>::try_from(stream.get("shk").as_data()).ok();
+    /// The sound of the screen. `play`: None if there is no decoder for it, then it's only counted. The
+    /// session which plays it is that of the receiver from now on; it has to be stopped with the stream.
+    pub fn add_audio(
+        &mut self,
+        stream: &Plist,
+        client: IpAddr,
+        secret: Option<&[u8]>,
+        play: Option<(AudioFormat, &Arc<dyn AudioHost>)>,
+    ) -> Result<(Plist, Option<Arc<Ap2Session>>), u16> {
+        let shared_key = <[u8; 32]>::try_from(stream.get("shk").as_data()).ok();
         let number = |name| stream.get(name).as_uint().map_or("?".into(), |value| value.to_string());
+        let mut keys = Vec::new();
+        keys.extend(shared_key.map(|key| ("the key of its SETUP", key)));
+        if let Some(secret) = secret {
+            let id = stream.get("streamConnectionID").as_uint();
+            keys.extend(id.map(|id| ("the key of its stream", stream_key(secret, id))));
+            keys.extend(self.screen_id.map(|id| ("the key of the picture", stream_key(secret, id))));
+            keys.extend(secret.first_chunk().map(|key| ("the secret of the pairing", *key)));
+        }
         self.reporter.say(format!(
-            "the sound of the screen: {} (ct {}, audioFormat {}), {} Hz, {} frames per packet, {}",
+            "the sound of the screen: {} (ct {}, audioFormat {}), {} Hz, {} frames per packet, {}; keys to try: {}",
             match stream.get("ct").as_int() {
                 Some(1) => "PCM",
                 Some(2) => "ALAC",
@@ -154,12 +183,18 @@ impl ScreenSession {
             number("audioFormat"),
             number("sr"),
             number("spf"),
-            if key.is_some() { "with a key" } else { "without a key" }
+            if play.is_some() { "it will be played" } else { "it can't be played" },
+            keys.len()
         ));
-        let open = |name, key| CountingPort::open(client, self.reporter.clone(), name, key);
-        let ports =
-            open("sound of the screen", key).and_then(|data| Ok((data, open("control of the sound", None)?)));
-        let (data, control) = ports.map_err(|e| failed(&self.reporter, &e))?;
+        let format = play.map(|(format, _)| format);
+        let session = play
+            .map(|(format, audio)| Ap2Session::fed(format, client, audio.clone()).map(Arc::new))
+            .transpose()
+            .map_err(|e| failed(&self.reporter, &e))?;
+        let (timeline, reporter) = (self.timeline.clone(), self.reporter.clone());
+        let sound = ScreenSound::open(client, keys, format, session.clone(), timeline, reporter)
+            .map_err(|e| failed(&self.reporter, &e))?;
+        let (data, control) = (sound.data_port(), sound.control_port());
         let mut answer = Plist::dict([("type", AUDIO_STREAM.into())]);
         if stream.has("streamConnections") {
             let port = |port: u16| Plist::dict([("streamConnectionKeyPort", port.into())]);
@@ -167,16 +202,24 @@ impl ScreenSession {
             answer.set(
                 "streamConnections",
                 Plist::dict([
-                    ("streamConnectionTypeRTP", port(data.port())),
-                    ("streamConnectionTypeRTCP", port(control.port())),
+                    ("streamConnectionTypeRTP", port(data)),
+                    ("streamConnectionTypeRTCP", port(control)),
                 ]),
             );
         } else {
-            answer.set("dataPort", data.port());
-            answer.set("controlPort", control.port());
+            answer.set("dataPort", data);
+            answer.set("controlPort", control);
         }
-        self.add(AUDIO_STREAM, Ports::Audio { _data: data, _control: control });
-        Ok(answer)
+        self.add(AUDIO_STREAM, Ports::Audio { _sound: sound, session: session.clone() });
+        Ok((answer, session))
+    }
+
+    /// Who plays the sound.
+    pub fn sound(&self) -> Option<Arc<Ap2Session>> {
+        self.streams.iter().find_map(|(_, ports)| match ports {
+            Ports::Audio { session, .. } => session.clone(),
+            Ports::Screen { .. } => None,
+        })
     }
 
     /// Ends the streams of a TEARDOWN; no kinds: all of them. True: it was only about streams of the screen.

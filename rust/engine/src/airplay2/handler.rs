@@ -18,12 +18,13 @@ use crate::receiver::ReceiverConfig;
 use crate::rtsp::{Request, Response};
 use crate::session::{AudioHost, AudioSession};
 use crate::video::describe::safe_text;
+use crate::video::fetch::Fetcher;
 use crate::video::log::Reporter;
-use crate::video::queue::{VIDEO_CONTROL, VideoQueue};
+use crate::video::queue::{Playing, VIDEO_CONTROL, VideoQueue};
 use crate::video::session::{AUDIO_STREAM, SCREEN_STREAM, ScreenSession, stream_kinds};
 use crate::video::{SCREEN_AUDIO_FORMATS, displays};
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -79,6 +80,8 @@ pub trait Ap2Host: Send + Sync {
     fn home_changed(&self, controllers: Vec<Controller>);
     /// Somebody is playing, with AirPlay 1 or 2.
     fn has_session(&self) -> bool;
+    /// The video of an app begins: the audio session ends.
+    fn video_started(&self) {}
 }
 
 /// Commands to the sender (MediaRemote).
@@ -199,6 +202,7 @@ pub struct Ap2Connection {
     /// for the video experiment only
     screen: Option<ScreenSession>,
     queue: Option<VideoQueue>,
+    playing: Option<Playing>,
     closing: Arc<AtomicBool>,
 }
 
@@ -220,7 +224,9 @@ impl Ap2Connection {
     pub fn play_old(&mut self, url: String) {
         let Some(screen) = self.screen.as_ref().filter(|_| self.events.is_some()) else { return };
         if self.queue.is_none() {
-            self.queue = VideoQueue::start(0, self.channel.clone(), screen.reporter().clone()).ok();
+            self.queue =
+                VideoQueue::start(0, self.channel.clone(), screen.reporter().clone(), self.playing.clone())
+                    .ok();
         }
         if let Some(queue) = &self.queue {
             queue.play_old(url);
@@ -242,6 +248,8 @@ pub struct Ap2Service {
     host: Weak<dyn Ap2Host>,
     audio: Arc<dyn AudioHost>,
     clock: Mutex<Option<Arc<PtpClock>>>,
+    /// for the videos of apps
+    playing: Option<Playing>,
     control: Arc<Mutex<Control>>,
     active_sessions: AtomicI32,
     wrong_passwords: Mutex<Vec<(IpAddr, u32, Instant)>>,
@@ -325,7 +333,26 @@ impl Ap2Service {
             .home
             .clone()
             .map(|controllers| Arc::new(Home::new(controllers)));
+        let playing = config.video.as_ref().and_then(|video| {
+            let fetcher = Fetcher::new(video.test_server.clone()).ok()?;
+            let audio = audio.clone();
+            Some(Playing {
+                host: video.player.clone()?,
+                fetcher: Arc::new(fetcher),
+                volume: Arc::new(move || f64::from(audio.speaker_gain())),
+                turn: Arc::<AtomicU64>::default(),
+                take_over: {
+                    let host = host.clone();
+                    Arc::new(move || {
+                        if let Some(host) = host.upgrade() {
+                            host.video_started();
+                        }
+                    })
+                },
+            })
+        });
         Self {
+            playing,
             home,
             config,
             host,
@@ -360,6 +387,7 @@ impl Ap2Service {
                 ScreenSession::new(reporter, video.screen.clone())
             }),
             queue: None,
+            playing: self.playing.clone(),
             closing: Arc::default(),
         }
     }
@@ -659,7 +687,7 @@ impl Ap2Service {
                 self.relay.end_stream(connection.id, id);
                 Ok(())
             }
-            "TEARDOWN" if Self::end_screen(connection, request) => Ok(()),
+            "TEARDOWN" if self.end_screen(connection, request) => Ok(()),
             "TEARDOWN" => {
                 self.end_session(connection);
                 // (with "streams" only the stream is removed, the connection stays in place)
@@ -815,7 +843,8 @@ impl Ap2Service {
         connection.details =
             parts.iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join(", ");
         let timing = setup.get("timingProtocol").as_str();
-        if !matches!(timing, "" | "PTP") {
+        // (a mirrored screen has NTP)
+        if !matches!(timing, "" | "PTP") && !(timing == "NTP" && self.config.video.is_some()) {
             log::warn!(
                 "AirPlay2: unsupported timing protocol {:?}",
                 timing.chars().take(32).collect::<String>()
@@ -966,6 +995,7 @@ impl Ap2Service {
             stream.get("controlPort").as_uint().and_then(|port| port.try_into().ok()).unwrap_or(0);
 
         self.end_session(connection);
+        self.end_videos();
         let params = SessionParams { kind, format, key, client, remote_control_port: control_port };
         let clock: Arc<dyn NetworkClock> = self.clock();
         let session = Ap2Session::start(params, self.audio.clone(), Some(clock)).map_err(|e| {
@@ -973,13 +1003,7 @@ impl Ap2Service {
             500u16
         })?;
         let session = Arc::new(session);
-        connection.session = Some(session.clone());
-        self.take_control(connection, client);
-        self.active_sessions.fetch_add(1, Relaxed);
-        if let Some(host) = self.host.upgrade() {
-            host.session_started(connection.id, session.clone());
-            host.announcement_changed();
-        }
+        self.begin_session(connection, client, &session);
         let mut answer = Plist::dict([
             ("type", stream_type.into()),
             ("dataPort", session.data_port().into()),
@@ -994,6 +1018,16 @@ impl Ap2Service {
             format.sample_rate
         );
         Ok(answer)
+    }
+
+    fn begin_session(&self, connection: &mut Ap2Connection, client: IpAddr, session: &Arc<Ap2Session>) {
+        connection.session = Some(session.clone());
+        self.take_control(connection, client);
+        self.active_sessions.fetch_add(1, Relaxed);
+        if let Some(host) = self.host.upgrade() {
+            host.session_started(connection.id, session.clone());
+            host.announcement_changed();
+        }
     }
 
     /// The video experiment: the streams of a screen, and music as usual. Those we don't know are left out.
@@ -1021,7 +1055,16 @@ impl Ap2Service {
                 Some(screen)
                     if kind == AUDIO_STREAM && (screen.is_active() || stream_format(stream).is_none()) =>
                 {
-                    screen.add_audio(stream, client)
+                    let play = stream_format(stream).map(|format| (format, &self.audio));
+                    let added = screen.add_audio(stream, client, secret, play);
+                    added.map(|(answer, session)| {
+                        if let Some(session) = session {
+                            self.end_session(connection);
+                            self.end_videos();
+                            self.begin_session(connection, client, &session);
+                        }
+                        answer
+                    })
                 }
                 _ => self.setup_stream(connection, client, stream),
             };
@@ -1053,13 +1096,18 @@ impl Ap2Service {
             channel.chars().count(),
             if ending.is_empty() { String::new() } else { format!(", ends with {}", safe_text(ending, 12)) }
         ));
-        let queue = VideoQueue::start(id, connection.channel.clone(), screen.reporter().clone());
+        let queue = VideoQueue::start(
+            id,
+            connection.channel.clone(),
+            screen.reporter().clone(),
+            connection.playing.clone(),
+        );
         connection.queue = Some(queue.map_err(|_| 500u16)?);
         Ok(Plist::dict([("type", REMOTE_CONTROL_STREAM.into()), ("streamID", id.into())]))
     }
 
     /// True: the TEARDOWN was only about the streams of a screen, or of videos.
-    fn end_screen(connection: &mut Ap2Connection, request: &Request) -> bool {
+    fn end_screen(&self, connection: &mut Ap2Connection, request: &Request) -> bool {
         let Some(screen) = &mut connection.screen else { return false };
         let mut kinds = read_dict(request).map(|teardown| stream_kinds(&teardown)).unwrap_or_default();
         let is_all = kinds.is_empty();
@@ -1068,7 +1116,16 @@ impl Ap2Service {
         if had_queue {
             kinds.retain(|kind| *kind != REMOTE_CONTROL_STREAM);
         }
-        (had_queue && !is_all && kinds.is_empty()) || screen.end(&kinds)
+        let sound = screen.sound();
+        let is_ours = (had_queue && !is_all && kinds.is_empty()) || screen.end(&kinds);
+        // (meanwhile the connection may have music again)
+        let is_playing = sound
+            .zip(connection.session.as_ref())
+            .is_some_and(|(sound, session)| Arc::ptr_eq(&sound, session));
+        if is_ours && is_playing && kinds.contains(&AUDIO_STREAM) {
+            self.end_session(connection);
+        }
+        is_ours
     }
 
     fn set_rate_anchor(connection: &Ap2Connection, request: &Request) -> Result<(), u16> {
@@ -1101,6 +1158,13 @@ impl Ap2Service {
                 host.session_ended(&session);
                 host.announcement_changed();
             }
+        }
+    }
+
+    /// The video of an app ends when something else is played.
+    fn end_videos(&self) {
+        if let Some(playing) = &self.playing {
+            playing.turn.fetch_add(1, AcqRel);
         }
     }
 

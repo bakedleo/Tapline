@@ -9,12 +9,22 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# pictures and tones for the tests
+test-media = []
+
+[[example]]
+name = "test-stream"
+required-features = ["test-media"]
+
 [dependencies]
 windows-core = "0.101"
 
 [dependencies.windows]
 version = "0.101"
 features = [
+    "Foundation", "Graphics_DirectX_Direct3D11", "Media_Core", "Media_Playback", "Media_Streaming_Adaptive",
+    "Storage_Streams", "Web_Http", "Web_Http_Filters", "Web_Http_Headers", "Win32_System_WinRT_Direct3D11",
     "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D_Fxc",
     "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Media_MediaFoundation",
     "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_LibraryLoader", "Win32_System_Variant",

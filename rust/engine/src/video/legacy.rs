@@ -281,7 +281,7 @@ impl LegacyConnection {
                     let secret = self.pairing.secret;
                     self.screen.add_screen(stream, client, secret.as_ref().map(<[u8; 32]>::as_slice))?
                 }
-                Some(AUDIO_STREAM) => self.screen.add_audio(stream, client)?,
+                Some(AUDIO_STREAM) => self.screen.add_audio(stream, client, None, None)?.0,
                 _ => {
                     self.screen.reporter().say(format!("an unknown kind of stream: {}", describe(stream)));
                     return Err(501);

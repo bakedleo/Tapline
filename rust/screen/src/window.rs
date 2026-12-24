@@ -20,6 +20,7 @@ use windows_core::{Error, Result, w};
 /// The size of the picture has changed: the size in the parameters.
 const PICTURE_SIZE: u32 = WM_APP + 1;
 const END: u32 = WM_APP + 2;
+const HIDE: u32 = WM_APP + 3;
 /// The part of the screen a new window takes at most.
 const PART: f64 = 0.7;
 
@@ -27,7 +28,9 @@ const PART: f64 = 0.7;
 struct Shared {
     /// of the inside: the width in the upper half
     size: AtomicU64,
+    /// by somebody at the PC; it's only hidden
     is_closed: AtomicBool,
+    is_gone: AtomicBool,
     /// something was uncovered or resized
     is_dirty: AtomicBool,
 }
@@ -120,14 +123,20 @@ extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -
                 let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
                 LRESULT(0)
             }
-            (WM_CLOSE | END, _) => {
+            (WM_CLOSE, Some(shared)) => {
+                shared.is_closed.store(true, Release);
+                let _ = ShowWindow(window, SW_HIDE);
+                LRESULT(0)
+            }
+            (HIDE, _) => {
+                let _ = ShowWindow(window, SW_HIDE);
+                LRESULT(0)
+            }
+            (END, _) => {
                 let _ = DestroyWindow(window);
                 LRESULT(0)
             }
             (WM_DESTROY, _) => {
-                if let Some(shared) = shared {
-                    shared.is_closed.store(true, Release);
-                }
                 PostQuitMessage(0);
                 LRESULT(0)
             }
@@ -195,7 +204,7 @@ impl Window {
                         DispatchMessageW(&message);
                     }
                 }
-                shared.is_closed.store(true, Release);
+                shared.is_gone.store(true, Release);
             }
         });
         let thread = thread.map_err(Error::from)?;
@@ -208,7 +217,7 @@ impl Window {
     }
 
     fn post(&self, message: u32, w: usize, l: isize) {
-        if !self.is_closed() {
+        if !self.shared.is_gone.load(Acquire) {
             // SAFETY: at worst the window is gone, and the call fails
             unsafe {
                 let _ = PostMessageW(Some(self.handle()), message, WPARAM(w), LPARAM(l));
@@ -226,7 +235,16 @@ impl Window {
     }
 
     pub fn is_closed(&self) -> bool {
-        self.shared.is_closed.load(Acquire)
+        self.shared.is_closed.load(Acquire) || self.shared.is_gone.load(Acquire)
+    }
+
+    /// For the next picture, after somebody has closed it.
+    pub fn reopen(&self) {
+        self.shared.is_closed.store(false, Release);
+    }
+
+    pub fn hide(&self) {
+        self.post(HIDE, 0, 0);
     }
 
     /// Whether it has to be drawn again (once).

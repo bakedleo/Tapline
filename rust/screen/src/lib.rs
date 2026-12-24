@@ -5,12 +5,16 @@
 
 pub mod bitstream;
 pub mod decoder;
+pub mod player;
 pub mod render;
+pub mod stage;
+#[cfg(any(test, feature = "test-media"))]
+pub mod test_media;
 pub mod window;
 
+use self::bitstream::Order;
 use self::decoder::{Decoder, Picture};
-use self::render::Renderer;
-use self::window::Window;
+use self::stage::{Stage, Turn};
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -94,23 +98,26 @@ impl Queue {
     }
 }
 
-/// The window for one stream. It opens with the first picture and closes when this is dropped.
+/// One stream in the window of the [`Stage`]. It opens with the first picture and closes when this is dropped.
 pub struct Screen {
     queue: Arc<Queue>,
     last_parameters: Vec<u8>,
+    last_order: Option<Order>,
+    log: Log,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Screen {
-    pub fn open(title: String, log: Log) -> std::io::Result<Self> {
+    pub fn open(stage: &Stage, log: Log) -> std::io::Result<Self> {
         let start = Instant::now();
+        let turn = stage.ask();
         let queue = Arc::new(Queue::default());
         // (nothing can be decoded before the first key frame)
         queue.lock().needs_key = true;
         let thread = std::thread::Builder::new().name("screen decoder".into()).spawn({
-            let queue = queue.clone();
+            let (queue, log) = (queue.clone(), log.clone());
             move || {
-                if let Err(e) = show(&queue, start, &title, &log) {
+                if let Err(e) = show(&queue, start, turn, &log) {
                     log(format!("PROBLEM: the picture can't be shown: {e}"));
                 }
                 // whatever comes now has nobody to wait for
@@ -119,13 +126,21 @@ impl Screen {
                 waiting.frames.clear();
             }
         })?;
-        Ok(Self { queue, last_parameters: Vec::new(), thread: Some(thread) })
+        Ok(Self { queue, last_parameters: Vec::new(), last_order: None, log, thread: Some(thread) })
     }
 
     /// The parameter sets, as an avcC: with the first frame, and when the picture changes its size. False:
     /// it's something else.
     pub fn set_format(&mut self, avcc: &[u8]) -> bool {
-        let Some(parameters) = bitstream::parameters(avcc) else { return false };
+        let Some((parameters, order)) = bitstream::parameters(avcc) else { return false };
+        if self.last_order.replace(order) != Some(order) {
+            (self.log)(match order {
+                Order::Told(0) => "the stream says that its pictures come in order".into(),
+                Order::Told(count) => format!("the stream lets {count} pictures wait for others: we don't"),
+                Order::Untold => "the stream doesn't say that its pictures come in order: we add it".into(),
+                Order::Unknown => "the stream's parameters can't be read: pictures may have to wait".into(),
+            });
+        }
         self.last_parameters.clone_from(&parameters);
         self.queue.lock().parameters = Some(parameters);
         true
@@ -157,10 +172,10 @@ impl Drop for Screen {
 }
 
 /// COM and Media Foundation for this thread.
-struct Libraries;
+pub struct Libraries;
 
 impl Libraries {
-    fn start() -> Result<Self> {
+    pub fn start() -> Result<Self> {
         // SAFETY: both are ended by the same thread
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
@@ -183,50 +198,92 @@ impl Drop for Libraries {
     }
 }
 
+/// How long a picture takes, in parts.
+#[derive(Clone, Copy, Default)]
+struct Times {
+    /// from its arrival until the decoder gets it
+    waiting: Duration,
+    /// it stays in the decoder until another frame comes
+    held: Duration,
+    decoding: Duration,
+    drawing: Duration,
+}
+
+impl Times {
+    fn total(&self) -> Duration {
+        self.waiting + self.held + self.decoding + self.drawing
+    }
+}
+
 #[derive(Default)]
 struct Statistics {
     decoded: u64,
     shown: u64,
-    /// from the arrival to the display, of those shown
-    total: Duration,
-    longest: Duration,
+    /// of those shown
+    sum: Times,
+    longest: Times,
+    /// so many pictures weren't those of the frame just given to the decoder
+    held: u64,
     skipped: u64,
 }
 
 impl Statistics {
-    fn text(&self, dropped: u64) -> String {
-        let Self { decoded, shown, total, longest, skipped } = self;
-        let ms = |time: Duration| time.as_secs_f64() * 1000.;
-        let mean = ms(*total) / (*shown).max(1) as f64;
+    fn add(&mut self, times: Times) {
+        self.shown += 1;
+        self.held += u64::from(times.held > Duration::ZERO);
+        self.sum.waiting += times.waiting;
+        self.sum.held += times.held;
+        self.sum.decoding += times.decoding;
+        self.sum.drawing += times.drawing;
+        if times.total() > self.longest.total() {
+            self.longest = times;
+        }
+    }
+
+    fn times(&self) -> String {
+        let Self { shown, sum, longest, held, .. } = self;
+        let parts = |times: &Times, count: f64| {
+            let ms = |time: Duration| time.as_secs_f64() * 1000. / count;
+            format!(
+                "{:.1} ms (waiting {:.1}, held back by the decoder {:.1}, decoding {:.1}, drawing {:.1})",
+                ms(times.total()),
+                ms(times.waiting),
+                ms(times.held),
+                ms(times.decoding),
+                ms(times.drawing)
+            )
+        };
         format!(
-            "{decoded} frames decoded, {shown} shown, {skipped} skipped for a newer one, {dropped} dropped; from the arrival to the display {mean:.1} ms on average, {:.1} ms at most",
-            ms(*longest)
+            "{held} of them held back; from the arrival to the display {} on average, {} at most",
+            parts(sum, (*shown).max(1) as f64),
+            parts(longest, 1.)
+        )
+    }
+
+    fn text(&self, dropped: u64) -> String {
+        let Self { decoded, shown, skipped, .. } = self;
+        format!(
+            "{decoded} frames decoded, {skipped} skipped for a newer one, {dropped} dropped, {shown} shown, {}",
+            self.times()
         )
     }
 }
 
+fn next_decoder(stage: &mut stage::Taken) -> Result<Decoder> {
+    stage.decoder.take().map_or_else(|| Decoder::new(None), Ok)
+}
+
 /// `start`: before the first frame.
-fn show(queue: &Queue, start: Instant, title: &str, log: &Log) -> Result<()> {
+fn show(queue: &Queue, start: Instant, turn: Turn, log: &Log) -> Result<()> {
     // (declared first: it goes last)
     let _libraries = Libraries::start()?;
-    let (device, has_video) = render::create_device()?;
-    let mut decoder = None;
-    if has_video {
-        match Decoder::new(Some(&device)) {
-            Ok(on_card) => decoder = Some(on_card),
-            Err(e) => log(format!("the graphics card doesn't decode ({e})")),
-        }
-    }
-    let mut is_on_card = decoder.is_some();
-    let mut decoder = match decoder {
-        Some(decoder) => decoder,
-        None => Decoder::new(None)?,
-    };
-    let place = |is_on_card| if is_on_card { "the graphics card" } else { "the processor" };
-    log(format!("shown with {}, decoded by {}", render::device_name(&device), place(is_on_card)));
-    let window = Window::open(title.into())?;
-    let mut renderer = Renderer::new(&device, window.handle())?;
+    let mut stage = turn.take()?;
+    let mut decoder = next_decoder(&mut stage)?;
+    let mut is_on_card = decoder.is_on_card();
+    log(format!("the window was free after {} ms", start.elapsed().as_millis()));
 
+    // the beginning by itself: a phone sends its first pictures at once
+    let mut beginning = Some(Statistics::default());
     let mut statistics = Statistics::default();
     let (mut size, mut failures) = ((0, 0), 0);
     let mut last_shown = start;
@@ -245,17 +302,21 @@ fn show(queue: &Queue, start: Instant, title: &str, log: &Log) -> Result<()> {
             }
             (waiting.pop(), !waiting.frames.is_empty())
         };
-        if window.is_closed() {
+        if !stage.is_mine() {
+            break "something else is shown";
+        }
+        if stage.window.is_closed() {
             break "the window was closed";
         }
         let mut is_new = false;
         if let Some(frame) = frame {
             let time = (frame.arrived.saturating_duration_since(start).as_nanos() / 100) as i64;
+            let begin = Instant::now();
             let mut result = decoder.decode(&frame.data, time, &mut pictures);
             if result.is_err() && is_on_card && frame.is_key {
                 // the processor may do better, and it begins with this frame
                 is_on_card = false;
-                log(format!("the graphics card can't decode this: {result:?}; from now on {}", place(false)));
+                log(format!("the graphics card can't decode this: {result:?}; from now on the processor"));
                 pictures.clear();
                 decoder = Decoder::new(None)?;
                 result = decoder.decode(&frame.data, time, &mut pictures);
@@ -286,26 +347,46 @@ fn show(queue: &Queue, start: Instant, title: &str, log: &Log) -> Result<()> {
                 if more && last_shown.elapsed() < MAX_SKIPPED {
                     statistics.skipped += 1;
                 } else {
+                    let decoded = Instant::now();
                     let new_size = picture.layout.size();
                     if new_size != size {
                         size = new_size;
-                        window.set_picture_size(size);
+                        stage.window.set_picture_size(size);
                         log(format!("the picture has {} x {} pixels", size.0, size.1));
                     }
-                    renderer.load(&picture)?;
+                    stage.renderer.load(&picture)?;
                     is_new = true;
-                    renderer.draw(window.size())?;
+                    let size = stage.window.size();
+                    stage.renderer.draw(size)?;
                     last_shown = Instant::now();
                     let arrived = start + Duration::from_nanos(picture.time.max(0) as u64 * 100);
-                    let delay = last_shown.saturating_duration_since(arrived);
-                    statistics.shown += 1;
-                    statistics.total += delay;
-                    statistics.longest = statistics.longest.max(delay);
+                    // (the frame it belongs to may have been given to the decoder long ago)
+                    let is_held = picture.time < time;
+                    let before = begin.saturating_duration_since(arrived);
+                    let newest = begin.saturating_duration_since(frame.arrived);
+                    let times = Times {
+                        waiting: if is_held { newest } else { before },
+                        held: if is_held { before.saturating_sub(newest) } else { Duration::ZERO },
+                        decoding: decoded.saturating_duration_since(begin),
+                        drawing: last_shown.saturating_duration_since(decoded),
+                    };
+                    if statistics.shown == 0 {
+                        let since = last_shown.saturating_duration_since(start).as_millis();
+                        log(format!("the first picture, {since} ms after the beginning of the stream"));
+                    }
+                    statistics.add(times);
+                    if let Some(first) = &mut beginning {
+                        first.add(times);
+                    }
                 }
             }
         }
-        if !is_new && window.take_dirty() {
-            renderer.draw(window.size())?;
+        if !is_new && stage.window.take_dirty() {
+            let size = stage.window.size();
+            stage.renderer.draw(size)?;
+        }
+        if let Some(first) = beginning.take_if(|first| first.shown >= 60) {
+            log(format!("the first pictures: {}", first.times()));
         }
         if Instant::now() >= next_report {
             next_report = Instant::now() + NEXT_REPORTS;

@@ -30,6 +30,8 @@ float4 pixel(Corner corner) : SV_Target {
     float3 rgb = float3(y + colours.x * c.y, y - colours.y * c.x - colours.z * c.y, y + colours.w * c.x);
     return float4(saturate(rgb), 1);
 }
+Texture2D<float4> picture : register(t0);
+float4 plain(Corner corner) : SV_Target { return float4(picture.Sample(smooth_sampler, corner.at).rgb, 1); }
 ";
 
 /// The constants of the shader.
@@ -97,10 +99,20 @@ fn compile(entry: PCSTR, target: PCSTR) -> Result<Vec<u8>> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    /// NV12 of the graphics card
+    OnCard,
+    /// NV12 in two parts
+    InMemory,
+    /// RGB, which somebody else draws
+    Plain,
+}
+
 /// The textures the shader reads.
 struct Source {
     layout: Layout,
-    is_on_card: bool,
+    kind: Kind,
     textures: Vec<ID3D11Texture2D>,
     views: [Option<ID3D11ShaderResourceView>; 2],
 }
@@ -111,6 +123,7 @@ pub struct Renderer {
     chain: IDXGISwapChain1,
     vertex: ID3D11VertexShader,
     pixel: ID3D11PixelShader,
+    plain: ID3D11PixelShader,
     sampler: ID3D11SamplerState,
     constants: ID3D11Buffer,
     target: Option<ID3D11RenderTargetView>,
@@ -151,6 +164,11 @@ pub fn create_device() -> Result<(ID3D11Device, bool)> {
                         let _ = lock.SetMultithreadProtected(true);
                     }
                 }
+                // (three pictures may wait for the screen otherwise)
+                if let Ok(queue) = device.cast::<IDXGIDevice1>() {
+                    // SAFETY: a call without requirements
+                    let _ = unsafe { queue.SetMaximumFrameLatency(1) };
+                }
                 return Ok((device, has_video));
             }
             (Err(e), _) => last = e,
@@ -180,8 +198,9 @@ pub fn device_name(device: &ID3D11Device) -> String {
 
 impl Renderer {
     pub fn new(device: &ID3D11Device, window: HWND) -> Result<Self> {
-        let (vertex_code, pixel_code) =
-            (compile(s!("vertex"), s!("vs_5_0"))?, compile(s!("pixel"), s!("ps_5_0"))?);
+        let vertex_code = compile(s!("vertex"), s!("vs_5_0"))?;
+        let (pixel_code, plain_code) =
+            (compile(s!("pixel"), s!("ps_5_0"))?, compile(s!("plain"), s!("ps_5_0"))?);
         // SAFETY: COM calls with valid arguments; the window belongs to this process
         unsafe {
             let context = device.GetImmediateContext()?;
@@ -197,9 +216,11 @@ impl Renderer {
             };
             let chain = factory.CreateSwapChainForHwnd(device, window, &description, None, None)?;
             factory.MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER)?;
-            let (mut vertex, mut pixel, mut sampler, mut constants) = (None, None, None, None);
+            let (mut vertex, mut pixel, mut plain) = (None, None, None);
+            let (mut sampler, mut constants) = (None, None);
             device.CreateVertexShader(&vertex_code, None, Some(&mut vertex))?;
             device.CreatePixelShader(&pixel_code, None, Some(&mut pixel))?;
+            device.CreatePixelShader(&plain_code, None, Some(&mut plain))?;
             let sampling = D3D11_SAMPLER_DESC {
                 Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
                 AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
@@ -221,6 +242,7 @@ impl Renderer {
                 chain,
                 vertex: vertex.ok_or_else(missing)?,
                 pixel: pixel.ok_or_else(missing)?,
+                plain: plain.ok_or_else(missing)?,
                 sampler: sampler.ok_or_else(missing)?,
                 constants: constants.ok_or_else(missing)?,
                 target: None,
@@ -231,6 +253,16 @@ impl Renderer {
     }
 
     fn texture(&self, width: u32, height: u32, format: DXGI_FORMAT) -> Result<ID3D11Texture2D> {
+        self.texture_for(D3D11_BIND_SHADER_RESOURCE, width, height, format)
+    }
+
+    fn texture_for(
+        &self,
+        use_for: D3D11_BIND_FLAG,
+        width: u32,
+        height: u32,
+        format: DXGI_FORMAT,
+    ) -> Result<ID3D11Texture2D> {
         let description = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,
@@ -239,7 +271,7 @@ impl Renderer {
             Format: format,
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            BindFlags: use_for.0 as u32,
             ..Default::default()
         };
         let mut texture = None;
@@ -266,9 +298,32 @@ impl Renderer {
         Ok(view)
     }
 
+    /// A picture in RGB, which somebody else draws into: the next [`Self::draw`] shows it.
+    pub fn canvas(&mut self, (width, height): (u32, u32)) -> Result<ID3D11Texture2D> {
+        let visible = RECT { left: 0, top: 0, right: width as i32, bottom: height as i32 };
+        let layout = Layout { width, height, visible, ..Layout::default() };
+        if let Some(source) = self.source.as_ref().filter(|s| s.layout == layout && s.kind == Kind::Plain) {
+            return Ok(source.textures[0].clone());
+        }
+        self.source = None;
+        let format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        let use_for = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        let texture = self.texture_for(use_for, width, height, format)?;
+        let views = [self.view(&texture, format)?, None];
+        self.source = Some(Source { layout, kind: Kind::Plain, textures: vec![texture.clone()], views });
+        Ok(texture)
+    }
+
+    /// The last picture isn't shown again. The window becomes black.
+    pub fn forget(&mut self) {
+        self.source = None;
+        let _ = self.draw(self.size);
+    }
+
     /// Textures for pictures of this kind.
     fn prepare(&mut self, layout: Layout, is_on_card: bool) -> Result<()> {
-        if self.source.as_ref().is_some_and(|s| s.layout == layout && s.is_on_card == is_on_card) {
+        let kind = if is_on_card { Kind::OnCard } else { Kind::InMemory };
+        if self.source.as_ref().is_some_and(|s| s.layout == layout && s.kind == kind) {
             return Ok(());
         }
         self.source = None;
@@ -290,7 +345,7 @@ impl Renderer {
             let look = Look::new(&layout);
             self.context.UpdateSubresource(&self.constants, 0, None, (&raw const look).cast(), 0, 0);
         }
-        self.source = Some(Source { layout, is_on_card, textures, views });
+        self.source = Some(Source { layout, kind, textures, views });
         Ok(())
     }
 
@@ -391,7 +446,7 @@ impl Renderer {
                 context.RSSetViewports(Some(&[port]));
                 context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 context.VSSetShader(&self.vertex, None);
-                context.PSSetShader(&self.pixel, None);
+                context.PSSetShader(if source.kind == Kind::Plain { &self.plain } else { &self.pixel }, None);
                 context.PSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
                 context.PSSetShaderResources(0, Some(&source.views));
                 context.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
@@ -421,5 +476,6 @@ mod tests {
     fn the_shader_compiles() {
         assert!(!compile(s!("vertex"), s!("vs_5_0")).unwrap().is_empty());
         assert!(!compile(s!("pixel"), s!("ps_5_0")).unwrap().is_empty());
+        assert!(!compile(s!("plain"), s!("ps_5_0")).unwrap().is_empty());
     }
 }

@@ -137,6 +137,11 @@ impl Output {
         }
     }
 
+    /// How long before its time a frame has to be there, with a little for the threads.
+    fn lead_ns(&self, timing: &Timing) -> i64 {
+        self.target_ns() + timing.latency_ns + 10 * MS
+    }
+
     /// Feeds the filter of [`Self::next_heard_ns`].
     fn track_delay(&mut self, timing: &Timing, now: i64) {
         if !self.pipe.is_being_read() {
@@ -457,6 +462,7 @@ impl Player {
         // the output has to run and its delay has to be known, otherwise the start can't be in sync
         // (without a usable latency report it starts after a while anyway)
         output.track_delay(&timing, now);
+        shared.lead_ns.store(output.lead_ns(&timing), Relaxed);
         let timing_known = output.delay.error_ns().is_some()
             || (output.pipe.is_being_read() && now - output.timing_reset_ns > TIMING_TIMEOUT_NS);
 

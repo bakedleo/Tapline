@@ -3,7 +3,7 @@
 //
 //   node sender.mjs [--host 127.0.0.1] [--port 5000] [--airplay1] [--seconds 10] [--lose 0] [--password X] [--pause 40 [--still | --leave]]
 //                   [--no-skip] [--fast] [--quiet] [--home] [--relay] [--screen] [--old-screen] [--app-video]
-//                   [--queue [--form 1]]
+//                   [--queue [--form 1]] [--stream FOLDER [--serve 5099]]
 //
 // AirPlay 2: transient pairing, encrypted control channel, a buffered ALAC stream, a song with a
 // cover, a pause, a skip to another song (new timeline) and the end. AirPlay 1: RTP over UDP, with
@@ -21,12 +21,21 @@
 // `--app-video`: what YouTube is known to do: a reverse connection, /play and the playlists.
 // `--queue`: the same with the play queue: a stream of type 130, the commands of iOS on the encrypted
 // connection, and the playlists on the event channel. `--form N`: answers only the Nth way to ask for them.
+// `--stream FOLDER`: a video made by the example "test-stream" of tapline-screen.
+//   With `--queue` it's really played, as YouTube's are: the playlists on the phone, the parts from a small server
+//   here (`--serve`: its port), so the receiver needs it as its last argument:
+//   TaplineService --video-test FOLDER SECONDS http://127.0.0.1:5099
+//   (`--location URL`: another one, from the internet)
+//   With `--screen` its sound (frames.aac) goes with the picture; without it that is silence.
 
 import {
     createCipheriv, createDecipheriv, createHash, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes, sign, verify,
 } from "node:crypto";
 import { createSocket } from "node:dgram";
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { createConnection } from "node:net";
+import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const args = process.argv.slice(2);
@@ -38,6 +47,7 @@ const PAUSE = Number(option("--pause", "0"));
 const PORT = Number(option("--port", 5000));
 const SECONDS = Number(option("--seconds", 10));
 const LOSE = Number(option("--lose", 0));
+const STREAM = option("--stream");
 const print = has("--quiet") ? () => {} : console.log;
 const FRAMES = 352;
 const RATE = 44100;
@@ -752,6 +762,7 @@ async function airplay1() {
 function screenHeader(size, kind, flags, option) {
     const header = Buffer.alloc(128);
     header.writeUInt32LE(size, 0);
+    if (kind === 0) header.writeBigUInt64LE(phoneTime(false), 8);
     header.set([kind, flags, option], 4);
     for (const at of [16, 40, 56]) {
         header.writeFloatLE(1920, at);
@@ -819,6 +830,65 @@ class Picture {
     }
 }
 
+/** The time of an iPhone: since its start, and with the years from 1900 to 1970 in some of its packets. */
+const phoneTime = (from1900) =>
+    (process.hrtime.bigint() << 32n) / 1_000_000_000n + (from1900 ? 2_208_988_800n << 32n : 0n);
+
+/** Answers the receiver's questions for the time. */
+async function clockPort() {
+    const socket = createSocket("udp4");
+    socket.answers = 0;
+    socket.on("message", (request, { address, port }) => {
+        if (request.length !== 32 || (request[1] & 0x7f) !== 0x52) return;
+        const reply = Buffer.alloc(32);
+        reply.set([0x80, 0xd3, 0, 7]);
+        request.copy(reply, 8, 24, 32);
+        reply.writeBigUInt64BE(phoneTime(true), 16);
+        reply.writeBigUInt64BE(phoneTime(true), 24);
+        socket.answers++;
+        socket.send(reply, port, address);
+    });
+    await new Promise((resolve) => socket.bind(0, HOST, resolve));
+    return socket;
+}
+
+/** The sound of a screen as iOS 27 sends it: AAC, no key in the SETUP, every packet three times. */
+async function sendSound({ dataPort, controlPort }, key, isOver) {
+    const socket = createSocket("udp4");
+    const frames = [];
+    const file = STREAM ? await readFile(join(STREAM, "frames.aac")) : Buffer.alloc(0);
+    for (let at = 0; at + 4 <= file.length; ) {
+        const size = file.readUInt32BE(at);
+        frames.push(file.subarray(at + 4, at + 4 + size));
+        at += 4 + size;
+    }
+    // (silence, in stereo)
+    if (!frames.length) frames.push(Buffer.from([0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c]));
+    const start = randomBytes(4).readUInt32BE();
+    const begin = performance.now();
+    let n = 0;
+    for (; !isOver(); n++) {
+        const timestamp = (start + n * 1024) >>> 0;
+        if (n % 43 === 0) {
+            // the sample which is due now: the sender is 7497 ahead
+            const sync = Buffer.alloc(20);
+            sync.set([0x90, 0xd4, 0, 4]);
+            sync.writeUInt32BE((timestamp - 7497) >>> 0, 4);
+            sync.writeBigUInt64BE(phoneTime(true), 8);
+            sync.writeUInt32BE(timestamp, 16);
+            socket.send(sync, controlPort, HOST);
+        }
+        const header = Buffer.from([0x80, 0x60, (n >> 8) & 255, n & 255, 0, 0, 0, 0, 1, 2, 3, 4]);
+        header.writeUInt32BE(timestamp, 4);
+        const nonce = counterNonce(n);
+        const packet = Buffer.concat([header, seal(key, nonce, frames[n % frames.length], header.subarray(4)), nonce.subarray(4)]);
+        for (let copy = 0; copy < 3; copy++) socket.send(packet, dataPort, HOST);
+        await sleep(Math.max(0, ((n + 1) * 1024000) / RATE - (performance.now() - begin)));
+    }
+    print(`  ${n} packets of sound sent, each three times`);
+    socket.close();
+}
+
 /** Sends frames for some seconds. `encrypt(header, frame, n)` */
 async function sendScreen(port, size, encrypt) {
     const data = await connect(port);
@@ -847,8 +917,9 @@ async function sendScreen(port, size, encrypt) {
 async function screen() {
     const rtsp = await Rtsp.open();
     await pair(rtsp);
+    const clock = await clockPort();
     const answer = await rtsp.plist("SETUP", {
-        timingProtocol: "PTP", isScreenMirroringSession: true, combinedGetInfoWithControlSetup: true,
+        timingProtocol: "NTP", timingPort: clock.address().port, isScreenMirroringSession: true, combinedGetInfoWithControlSetup: true,
         deviceID: "AA:BB:CC:DD:EE:FF", sessionUUID: "S-1", timingPeerInfo: { Addresses: ["127.0.0.1"], ID: "x" },
     });
     check((BigInt(answer.info.features) >> 7n) & 1n, "the receiver doesn't take a screen");
@@ -859,24 +930,25 @@ async function screen() {
     // (an iPhone writes it as a signed number)
     const id = randomBytes(8).readBigUInt64BE() | (1n << 63n);
     const { streams } = await rtsp.plist("SETUP", { streams: [{ type: 110, streamConnectionID: id }] });
-    const key = Buffer.from(hkdfSync("sha512", rtsp.secret, `DataStream-Salt${id}`, "DataStream-Output-Encryption-Key", 32));
-    const soundKey = randomBytes(32);
+    const streamKey = (id) => Buffer.from(hkdfSync("sha512", rtsp.secret, `DataStream-Salt${id}`, "DataStream-Output-Encryption-Key", 32));
+    const key = streamKey(id);
+    const soundId = randomBytes(8).readBigUInt64BE() | (1n << 63n);
     const sound = await rtsp.plist("SETUP", {
-        streams: [{ type: 96, ct: 8, audioFormat: 0x1000000, spf: 480, sr: RATE, shk: soundKey, controlPort: 9 }],
+        streams: [{
+            type: 96, ct: 4, audioFormat: 0x400000, spf: 1024, sr: RATE, streamConnectionID: soundId, controlPort: 9,
+            redundantAudio: 2, usingScreen: true, latencyMin: 0, latencyMax: 7497,
+        }],
     });
-    const audio = createSocket("udp4");
-    for (let n = 0; n < 20; n++) {
-        const header = Buffer.from([0x80, 0x60, 0, n, 0, 0, n, 0, 1, 2, 3, 4]);
-        const nonce = counterNonce(n);
-        const packet = Buffer.concat([header, seal(soundKey, nonce, randomBytes(200), header.subarray(4)), nonce.subarray(4)]);
-        audio.send(packet, sound.streams[0].dataPort, HOST);
-        await sleep(5);
-    }
+    let isOver = false;
+    const sending = sendSound(sound.streams[0], streamKey(soundId), () => isOver);
     const { data, count } = await sendScreen(streams[0].dataPort, 16, (header, frame, n) => seal(key, counterNonce(n), frame, header));
+    isOver = true;
+    await sending;
     print(`  ${count} frames sent`);
+    check(clock.answers > 5, "the receiver doesn't ask for the time");
     await rtsp.plist("TEARDOWN", { streams: [{ type: 110 }, { type: 96 }] });
     await rtsp.request("TEARDOWN", "rtsp://127.0.0.1/1");
-    audio.close();
+    clock.close();
     for (const socket of [data, events.socket, rtsp.socket]) socket.destroy();
 }
 
@@ -985,6 +1057,109 @@ async function appVideo() {
     for (const { socket } of [control, reverse]) socket.destroy();
 }
 
+/** Plays the video in the folder, with a pause, a jump and another video. */
+async function playStream({ command, heard, seconds, time }) {
+    const port = Number(option("--serve", 5099));
+    let served = 0;
+    const server = createServer(async (request, response) => {
+        const [, list, part] = /\/itag\/(\d+)\/sq\/(\d+)$/.exec(request.url) ?? [];
+        const data = list && await readFile(join(STREAM, `${list}-${part}`)).catch(() => null);
+        served += data ? 1 : 0;
+        response.writeHead(data ? 200 : 404, { "Content-Length": data?.length ?? 0 }).end(data);
+    });
+    await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
+    const states = [];
+    const infos = [];
+    let isOver = false;
+    const questions = [];
+    const listen = async () => {
+        while (!isOver) {
+            const message = await heard();
+            if (message.url) {
+                questions.push(message.url);
+                const list = message.url.split("/").at(-2);
+                const name = message.url.endsWith("master.m3u8") ? "master.m3u8" : `${basename(list)}.m3u8`;
+                const text = await readFile(join(STREAM, name), "utf8").catch(() => "");
+                const data = Buffer.from(text.replaceAll("HOST", `http://127.0.0.1:${port}`));
+                // (as iOS 27 answers)
+                await command({
+                    type: "unhandledURL", kind: "response",
+                    response: { FCUP_Response_URL: message.url, FCUP_Response_RequestID: message.id, FCUP_Response_StatusCode: 0, FCUP_Response_Data: data },
+                });
+            } else if (message.type === "playbackInfo") infos.push(message.info);
+            else {
+                const name = message.name ?? message.kind;
+                print(`  the receiver says ${message.type}/${name}`);
+                states.push(`${message.type}/${name}`);
+            }
+        }
+    };
+    const listening = listen().catch((e) => { if (!isOver) throw e; });
+    const until = async (is, what) => {
+        const end = performance.now() + 30_000;
+        while (!is()) {
+            check(performance.now() < end, `waited in vain: ${what}`);
+            await sleep(20);
+        }
+    };
+    const state = async (name) => {
+        await until(() => states.includes(`playbackState/${name}`), name);
+        states.length = 0;
+    };
+    let number = 100;
+    const position = async () => {
+        infos.length = 0;
+        await command({ type: "playbackInfo", kind: "request", messageID: ++number });
+        await until(() => infos.length, "the position");
+        const { position, duration, playbackState } = infos[0];
+        const now = { at: seconds(position), length: duration && seconds(duration), state: playbackState };
+        print(`  ${now.at.toFixed(2)} s of ${now.length} s, ${now.state}`);
+        return now;
+    };
+    const insert = async (uuid, start) => {
+        const item = { uuid, mediaType: "streaming", "Content-Location": option("--location", "mlhls://localhost/master.m3u8"), "Start-Position": time(start), clientProcName: "YouTube" };
+        await command({ type: "insertPlayQueueItem", item });
+        await command({ type: "setRate", rate: 1.0 });
+    };
+    await insert("0F1E2D3C-AAAA-BBBB-CCCC-001122334457", 5);
+    await state("playing");
+    const first = await position();
+    check(first.length > 50 && first.at >= 4 && first.at < 9, "the wrong place");
+    await sleep(3000);
+    check((await position()).at > first.at + 2, "the video doesn't go on");
+    await command({ type: "setRate", rate: 0.0 });
+    await state("paused");
+    await sleep(500);
+    const paused = await position();
+    await sleep(1000);
+    check(Math.abs((await position()).at - paused.at) < 0.1, "it goes on in a pause");
+    await command({ type: "seek", kind: "request", messageID: ++number, time: time(40) });
+    await sleep(1500);
+    const later = await position();
+    check(Math.abs(later.at - 40) < 0.5 && later.state === "paused", "the wrong place after a jump");
+    await command({ type: "setRate", rate: 1.0 });
+    await state("playing");
+    await sleep(2000);
+    check((await position()).at > 41, "it doesn't go on after the jump");
+    // another video
+    await command({ type: "stop" });
+    await state("stopped");
+    const before = questions.length;
+    await insert("0F1E2D3C-AAAA-BBBB-CCCC-001122334458", 0);
+    await state("playing");
+    check(has("--location") || questions.length > before, "the second video didn't ask for its playlists");
+    // to its end
+    await command({ type: "seek", kind: "request", messageID: ++number, time: time(first.length - 4) });
+    await until(() => states.includes("notification/itemPlayedToEnd"), "the end");
+    await command({ type: "stop" });
+    await sleep(500);
+    print(`  ${served} parts and ${questions.length} playlists were fetched`);
+    isOver = true;
+    server.close();
+    server.closeAllConnections();
+    void listening;
+}
+
 /** The video of an app with the play queue, as iOS 27 begins it. */
 async function videoQueue() {
     const rtsp = await Rtsp.open();
@@ -1035,6 +1210,13 @@ async function videoQueue() {
     const time = (seconds) => ({ value: Math.round(seconds * 1000), timescale: 1000, flags: 1, epoch: 0 });
     const seconds = ({ value, timescale }) => Number(value) / Number(timescale);
     const master = "mlhls://localhost/master.m3u8";
+    if (STREAM) {
+        await playStream({ command, heard, seconds, time });
+        await rtsp.plist("TEARDOWN", { streams: [{ type: 130 }] });
+        await rtsp.request("TEARDOWN", "rtsp://127.0.0.1/1");
+        for (const socket of [events.socket, rtsp.socket]) socket.destroy();
+        return;
+    }
     await command({
         type: "insertPlayQueueItem",
         item: { uuid, mediaType: "streaming", "Content-Location": master, "Start-Position": time(30), clientProcName: "YouTube" },

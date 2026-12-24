@@ -99,6 +99,10 @@ impl Decoder {
         }
     }
 
+    pub fn is_on_card(&self) -> bool {
+        self.is_on_card
+    }
+
     /// Takes NV12, and reads what the pictures look like. Again after each change.
     fn choose_output(&mut self) -> Result<()> {
         // SAFETY: COM calls with valid arguments; the blob gets as many bytes as it has room for
@@ -253,5 +257,64 @@ impl Decoder {
             pictures.push(picture);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Libraries, test_media};
+
+    /// How many frames wait in the decoder.
+    fn held(frames: &[Vec<u8>], change: impl Fn(&mut Vec<u8>)) -> usize {
+        let mut decoder = Decoder::new(None).unwrap();
+        let mut most = 0;
+        let (mut given, mut got) = (0, 0);
+        for frame in frames {
+            let mut frame = frame.clone();
+            change(&mut frame);
+            let mut pictures = Vec::new();
+            decoder.decode(&frame, given, &mut pictures).unwrap();
+            given += 1;
+            got += pictures.len();
+            most = most.max(given as usize - got);
+        }
+        most
+    }
+
+    #[test]
+    fn holds_nothing_back() {
+        let _libraries = Libraries::start().unwrap();
+        for (profile, before) in [(66, 0), (77, 1), (100, 1)] {
+            let frames = test_media::video_with(320, 180, 60, 500_000, profile).unwrap();
+            assert_eq!(held(&frames, |_| {}), before, "profile {profile}");
+            // as an avcC has them
+            let units = |frame: &[u8]| -> Vec<Vec<u8>> {
+                let starts: Vec<usize> =
+                    (0..frame.len().min(400)).filter(|i| frame[*i..].starts_with(&[0, 0, 0, 1])).collect();
+                let ends = starts.iter().skip(1).copied().chain([frame.len()]);
+                starts.iter().zip(ends).map(|(from, to)| frame[from + 4..to].to_vec()).collect()
+            };
+            let change = |frame: &mut Vec<u8>| {
+                let mut out = Vec::new();
+                let units = units(frame);
+                let find = |kind: u8| units.iter().find(|unit| unit[0] & 0x1F == kind);
+                if let (Some(sps), Some(pps)) = (find(7), find(8)) {
+                    let mut avcc = vec![1, 0, 0, 0, 0xFF, 0xE1];
+                    avcc.extend((sps.len() as u16).to_be_bytes());
+                    avcc.extend(sps);
+                    avcc.push(1);
+                    avcc.extend((pps.len() as u16).to_be_bytes());
+                    avcc.extend(pps);
+                    out = crate::bitstream::parameters(&avcc).unwrap().0;
+                }
+                for unit in units.iter().filter(|unit| !matches!(unit[0] & 0x1F, 7..=9)) {
+                    out.extend([0, 0, 0, 1]);
+                    out.extend(unit);
+                }
+                *frame = out;
+            };
+            assert_eq!(held(&frames, change), 0, "profile {profile}");
+        }
     }
 }

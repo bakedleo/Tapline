@@ -1,7 +1,7 @@
-//! The video experiment (`--video-test`): three receivers side by side which announce different things, and a
-//! log of what a sender does with each. Music plays on the default device, the screen of a phone is shown in a
-//! window (with the feature "screen-window"). It uses none of the files of the
-//! installed Tapline: everything is in the folder it is given.
+//! The video experiment (`--video-test`): one receiver for music, the screen of a phone and the videos of apps, and a
+//! log of what a sender does. The sound plays on the default device, the pictures are shown in one window (with
+//! the feature "screen-window"). It uses none of the files of the installed Tapline: everything is in the
+//! folder it is given.
 
 use crate::receiver::{identity_from_text, identity_to_text, maker_and_model};
 use serde_json::Value;
@@ -23,6 +23,7 @@ use tapline_engine::session::AudioHost;
 use tapline_engine::video::describe::safe_text;
 use tapline_engine::video::log::TestLog;
 use tapline_engine::video::screen::ScreenHost;
+use tapline_engine::video::stream::VideoHost;
 use tapline_engine::video::{PROFILES, VideoConfig};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
@@ -87,7 +88,16 @@ fn engine_message(level: log::Level, text: &str) -> Option<String> {
     if level > log::Level::Warn && !(level == log::Level::Info && is_open) {
         return None;
     }
-    let parts = text.split('\'').enumerate().map(|(i, part)| if i % 2 == 0 { part } else { "(name)" });
+    // (not the apostrophe in "can't")
+    let letters: Vec<char> = text.chars().collect();
+    let is_letter = |at: Option<usize>| at.and_then(|at| letters.get(at)).is_some_and(|c| c.is_alphabetic());
+    let marked = letters.iter().enumerate().map(|(i, c)| match c {
+        '\'' if is_letter(i.checked_sub(1)) && is_letter(Some(i + 1)) => '\'',
+        '\'' => '\0',
+        c => *c,
+    });
+    let text: String = marked.collect();
+    let parts = text.split('\0').enumerate().map(|(i, part)| if i % 2 == 0 { part } else { "(name)" });
     let mark = if level <= log::Level::Warn { "PROBLEM: " } else { "" };
     Some(format!("{mark}{}", safe_text(&parts.collect::<String>(), 600)))
 }
@@ -122,28 +132,103 @@ impl Write for Both {
     }
 }
 
-/// The window for the screen of a phone.
+/// The window for the screen of a phone and the videos of apps.
 #[cfg(feature = "screen-window")]
 mod shown {
     use std::sync::Arc;
     use std::time::Instant;
     use tapline_engine::video::log::Reporter;
+    use tapline_engine::video::log::TestLog;
     use tapline_engine::video::screen::{ScreenHost, ScreenSink};
-    use tapline_screen::Screen;
+    use tapline_engine::video::stream::{self, Stream, VideoHost, VideoPlayer};
+    use tapline_screen::player::{self, Player, Source};
+    use tapline_screen::stage::Stage;
+    use tapline_screen::{Log, Screen};
 
-    pub struct Windows {
-        pub title: String,
+    pub struct Windows(Stage);
+
+    impl Windows {
+        pub fn new(title: &str, log: Arc<TestLog>) -> std::io::Result<Self> {
+            Stage::new(title.into(), Arc::new(move |text| log.line("window", &text))).map(Self)
+        }
+    }
+
+    fn log_to(reporter: &Reporter, kind: &'static str) -> Log {
+        let reporter = reporter.clone();
+        Arc::new(move |text: String| reporter.say(format!("{kind}: {text}")))
+    }
+
+    struct Parts(Arc<Stream>);
+
+    impl Source for Parts {
+        fn first(&self) -> Result<(String, Vec<u8>), String> {
+            self.0.first()
+        }
+
+        fn get(&self, address: &str) -> Option<Vec<u8>> {
+            self.0.get(address)
+        }
+
+        fn end(&self) {
+            self.0.end();
+        }
+    }
+
+    struct Played(Player);
+
+    impl VideoPlayer for Played {
+        fn set_rate(&self, rate: f64) {
+            self.0.set_rate(rate);
+        }
+
+        fn seek(&self, seconds: f64) {
+            self.0.seek(seconds);
+        }
+
+        fn set_volume(&self, volume: f64) {
+            self.0.set_volume(volume);
+        }
+
+        fn status(&self) -> stream::Status {
+            let status = self.0.status();
+            stream::Status {
+                phase: match status.phase {
+                    player::Phase::Opening => stream::Phase::Opening,
+                    player::Phase::Ready => stream::Phase::Ready,
+                    player::Phase::Ended => stream::Phase::Ended,
+                    player::Phase::Failed(_) => stream::Phase::Failed,
+                    player::Phase::Closed => stream::Phase::Closed,
+                },
+                position: status.position,
+                duration: status.duration,
+                is_waiting: status.is_waiting,
+            }
+        }
+    }
+
+    impl VideoHost for Windows {
+        fn open(
+            &self,
+            reporter: &Reporter,
+            stream: Arc<Stream>,
+            start: stream::Start,
+        ) -> Option<Box<dyn VideoPlayer>> {
+            let start = player::Start { position: start.position, rate: start.rate, volume: start.volume };
+            match Player::open(&self.0, Arc::new(Parts(stream)), &start, log_to(reporter, "VIDEO")) {
+                Ok(player) => Some(Box::new(Played(player))),
+                Err(e) => {
+                    reporter.say(format!("PROBLEM: no thread for the video: {e}"));
+                    None
+                }
+            }
+        }
     }
 
     struct Shown(Screen, Reporter);
 
     impl ScreenHost for Windows {
         fn open(&self, reporter: &Reporter) -> Option<Box<dyn ScreenSink>> {
-            let log = {
-                let reporter = reporter.clone();
-                Arc::new(move |text: String| reporter.say(format!("PICTURE: {text}")))
-            };
-            match Screen::open(self.title.clone(), log) {
+            match Screen::open(&self.0, log_to(reporter, "PICTURE")) {
                 Ok(screen) => Some(Box::new(Shown(screen, reporter.clone()))),
                 Err(e) => {
                     reporter.say(format!("PROBLEM: no thread for the picture: {e}"));
@@ -166,13 +251,18 @@ mod shown {
     }
 }
 
-fn screen_host(title: &str) -> Option<Arc<dyn ScreenHost>> {
+type Hosts = (Option<Arc<dyn ScreenHost>>, Option<Arc<dyn VideoHost>>);
+
+fn hosts(title: &str, log: &Arc<TestLog>) -> io::Result<Hosts> {
     #[cfg(feature = "screen-window")]
-    return Some(Arc::new(shown::Windows { title: title.into() }));
+    {
+        let windows = Arc::new(shown::Windows::new(title, log.clone())?);
+        Ok((Some(windows.clone()), Some(windows)))
+    }
     #[cfg(not(feature = "screen-window"))]
     {
-        let _ = title;
-        None
+        let _ = (title, log);
+        Ok((None, None))
     }
 }
 
@@ -196,7 +286,8 @@ fn set_bits(mask: u64) -> String {
 }
 
 /// Runs until Enter, Ctrl+C or the end of the time.
-pub fn run(folder: &Path, for_time: Option<Duration>) -> io::Result<()> {
+/// `test_server`: see [`VideoConfig`].
+pub fn run(folder: &Path, for_time: Option<Duration>, test_server: Option<String>) -> io::Result<()> {
     // (the identities have keys: not next to the log, which is for others)
     let logs = folder.join("log");
     std::fs::create_dir_all(&logs)?;
@@ -231,6 +322,7 @@ pub fn run(folder: &Path, for_time: Option<Duration>) -> io::Result<()> {
             volume: AtomicI64::new(START_VOLUME),
             refused: Arc::default(),
         });
+        let (screen, video_player) = hosts(profile.name, &log)?;
         let config = ReceiverConfig {
             name: profile.name.into(),
             identity,
@@ -246,7 +338,9 @@ pub fn run(folder: &Path, for_time: Option<Duration>) -> io::Result<()> {
                 features: profile.features,
                 legacy: profile.legacy,
                 log: log.clone(),
-                screen: screen_host(profile.name),
+                screen,
+                player: video_player,
+                test_server: test_server.clone(),
             }),
         };
         let receiver = Receiver::start(config, player, START_VOLUME)?;
@@ -257,7 +351,7 @@ pub fn run(folder: &Path, for_time: Option<Duration>) -> io::Result<()> {
         log.line(profile.name, &text);
         receivers.push(receiver);
     }
-    println!("\r\nThe three receivers are running. PRESS ENTER HERE to end the test.\r\n");
+    println!("\r\nThe receiver \"Tapline Video\" is running. PRESS ENTER HERE to end the test.\r\n");
     std::thread::spawn(move || {
         // (0: there is no console to type in)
         if matches!(io::stdin().lock().read_line(&mut String::new()), Ok(1..)) {
@@ -297,6 +391,8 @@ mod tests {
         );
         let text = engine_message(Level::Warn, "Audio: 'Kitchen (USB)' failed (x), reopening");
         assert_eq!(text.unwrap(), "PROBLEM: Audio: (name) failed (x), reopening");
+        let text = engine_message(Level::Warn, "Audio: can't open 'Anna's speaker'");
+        assert_eq!(text.unwrap(), "PROBLEM: Audio: can't open (name)");
         assert_eq!(engine_message(Level::Info, "RTSP: SETUP on connection 1"), None);
         assert_eq!(engine_message(Level::Debug, "AirPlay2: x"), None);
         assert_eq!(set_bits(0x81), "0,7");

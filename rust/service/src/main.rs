@@ -61,9 +61,14 @@ fn run(args: &[&str]) -> Result<ExitCode, Box<dyn Error>> {
                 return Ok(ExitCode::FAILURE);
             }
         }
-        ["--video-test", folder] => video_test::run(folder.as_ref(), None)?,
+        ["--video-test", folder] => video_test::run(folder.as_ref(), None, None)?,
         ["--video-test", folder, seconds] => {
-            video_test::run(folder.as_ref(), Some(Duration::from_secs(seconds.parse()?)))?;
+            video_test::run(folder.as_ref(), Some(Duration::from_secs(seconds.parse()?)), None)?;
+        }
+        // (for the simulated phone, tools/sender.mjs: a place in this PC which counts as the internet)
+        ["--video-test", folder, seconds, server] => {
+            let time = Duration::from_secs(seconds.parse()?);
+            video_test::run(folder.as_ref(), Some(time), Some((*server).into()))?;
         }
         ["--call", method] => call(method, None)?,
         ["--call", method, params] => call(method, Some(params))?,
