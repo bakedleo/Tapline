@@ -175,7 +175,7 @@ fn maker_and_model(appear_as: &Value) -> (&'static str, &'static str) {
     match appear_as.as_str() {
         Some("homepod") => ("", "AudioAccessory1,1"),
         Some("homepodmini") => ("", "AudioAccessory5,1"),
-        _ => ("Tapline", "Tapline"),
+        _ => ("Zehner Software", "Tapline"),
     }
 }
 

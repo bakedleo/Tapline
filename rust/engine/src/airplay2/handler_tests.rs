@@ -68,7 +68,7 @@ fn service_in(password: &str, home: Option<Vec<Controller>>) -> (Ap2Service, Arc
     let config = ReceiverConfig {
         name: "Test".into(),
         identity: Identity { hw_address: [0x00, 0x11, 0x22, 0xaa, 0xbb, 0xcc], ..Identity::generate() },
-        manufacturer: "Tapline".into(),
+        manufacturer: "Zehner Software".into(),
         model: "Tapline".into(),
         airplay1: true,
         airplay2: true,
@@ -117,7 +117,7 @@ fn describes_itself() {
     let records = service.airplay_records();
     assert_eq!(record(&records, "features"), "0x405FCA00,0x18340");
     assert_eq!(record(&records, "deviceid"), "00:11:22:AA:BB:CC");
-    assert_eq!(record(&records, "manufacturer"), "Tapline");
+    assert_eq!(record(&records, "manufacturer"), "Zehner Software");
     let pk = record(&records, "pk");
     assert!(pk.len() == 64 && !pk.contains(char::is_uppercase));
 

@@ -46,7 +46,7 @@ fn config() -> ReceiverConfig {
     ReceiverConfig {
         name: "Test".into(),
         identity: Identity::generate(),
-        manufacturer: "Tapline".into(),
+        manufacturer: "Zehner Software".into(),
         model: "Tapline".into(),
         airplay1: true,
         airplay2: true,
