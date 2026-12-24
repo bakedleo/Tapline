@@ -550,8 +550,8 @@ impl Ap2Service {
             }
         };
         let secret = connection.pairing.shared_secret().copied();
-        let events =
-            EventPort::open(client, secret, connection.channel.clone(), Box::new(on_change)).map_err(|e| {
+        let events = EventPort::open(client, secret, connection.channel.clone(), Box::new(on_change))
+            .map_err(|e| {
                 log::error!("AirPlay2: can't open the event port: {e}");
                 500u16
             })?;
@@ -691,8 +691,12 @@ impl Ap2Service {
             let leader = if group.contains_leader { " (with a leader)" } else { "" };
             log::info!("AirPlay2: in the group {}{leader}", group.id);
         }
-        let control =
-            Control { owner: connection.id, client: Some(client), group, channel: connection.channel.clone() };
+        let control = Control {
+            owner: connection.id,
+            client: Some(client),
+            group,
+            channel: connection.channel.clone(),
+        };
         let before = std::mem::replace(&mut *lock(&self.control), control);
         let Some(host) = self.host.upgrade() else { return };
         if !connection.details.is_empty() {

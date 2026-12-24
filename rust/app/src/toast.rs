@@ -14,7 +14,7 @@ fn escape(text: &str) -> String {
 
 /// Windows shows notifications only of apps it knows by name.
 fn register() {
-    let name: Vec<u16> = "Tapline (Rust test version)".encode_utf16().chain([0]).collect();
+    let name: Vec<u16> = "Tapline".encode_utf16().chain([0]).collect();
     let key = HSTRING::from(format!(r"Software\Classes\AppUserModelId\{APP}"));
     let size = (name.len() * 2) as u32;
     // SAFETY: the size is that of the data.
@@ -35,7 +35,7 @@ fn register() {
 
 pub fn show(title: &str, artist: &str, picture: Option<&[u8]>) -> Result<()> {
     register();
-    let file = std::env::temp_dir().join("TaplineRust-artwork.jpg");
+    let file = std::env::temp_dir().join("Tapline-artwork.jpg");
     let image = picture.filter(|picture| std::fs::write(&file, picture).is_ok()).map(|_| image(&file));
     let artist = if artist.is_empty() { "Now playing via AirPlay" } else { artist };
     let xml = format!(

@@ -330,7 +330,7 @@ pub fn find_obs() -> Option<PathBuf> {
 pub fn is_first_copy(shows: bool, on_show: impl Fn() + Send + 'static) -> io::Result<bool> {
     // SAFETY: the handle lives as long as the process: in the thread, or closed at its end.
     unsafe {
-        let event = CreateEventW(None, false, false, w!(r"Local\TaplineRust.App.Show"))?;
+        let event = CreateEventW(None, false, false, w!(r"Local\Tapline.App.Show"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             if shows {
                 SetEvent(event)?;

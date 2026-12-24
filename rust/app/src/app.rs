@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use tapline_ipc::edition::{PRODUCT, RELEASED_PRODUCT, VERSION};
+use tapline_ipc::edition::{PRODUCT, VERSION};
 use ui::{Do, State, Theme};
 use winit::platform::windows::WindowAttributesExtWindows;
 
@@ -139,7 +139,7 @@ fn show(window: &impl ComponentHandle) {
 impl App {
     fn new() -> Result<Self, Box<dyn Error>> {
         let dir = |product| data_dir(product).join("app.json");
-        let settings = AppSettings::load(dir(PRODUCT), Some(&dir(RELEASED_PRODUCT)));
+        let settings = AppSettings::load(dir(PRODUCT));
         let app = Self {
             client: Client::start(|event| with(|app| app.on_event(event))),
             main: ui::MainWindow::new()?,
@@ -193,7 +193,7 @@ impl App {
         let state = self.main.global::<State>();
         state.set_version(VERSION.into());
         state.set_update_text(
-            "It doesn't look for updates or install any. The released Tapline on this PC keeps its own"
+            "It doesn't look for updates or install any. To go back, run the installer of the earlier version"
                 .into(),
         );
         state.set_log_dir(Self::log_dir().into());

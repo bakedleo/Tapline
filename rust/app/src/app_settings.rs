@@ -1,4 +1,4 @@
-//! The app's own settings, per user (`%LOCALAPPDATA%\TaplineRust\app.json`): mini player, song popup,
+//! The app's own settings, per user (`%LOCALAPPDATA%\Tapline\app.json`): mini player, song popup,
 //! keys. Those of the receivers are the service's.
 
 use serde_json::{Map, Value};
@@ -21,10 +21,11 @@ fn read(file: &Path) -> Option<Map<String, Value>> {
 }
 
 impl AppSettings {
-    /// `earlier` is read at the first start, and never written.
-    pub fn load(file: PathBuf, earlier: Option<&Path>) -> Self {
-        let values = read(&file).or_else(|| if file.exists() { None } else { read(earlier?) });
-        Self { file, values: values.unwrap_or_default(), is_saved: true }
+    pub fn load(file: PathBuf) -> Self {
+        if let Err(e) = tapline_ipc::edition::back_up(&file) {
+            log::warn!("can't make a copy of the app's settings: {e}");
+        }
+        Self { values: read(&file).unwrap_or_default(), file, is_saved: true }
     }
 
     pub fn is_on(&self, key: &str) -> bool {
@@ -129,23 +130,20 @@ mod tests {
     }
 
     #[test]
-    fn keeps_values_and_leaves_the_earlier_file_alone() {
+    fn keeps_values_and_a_copy_of_the_earlier_file() {
         let dir = std::env::temp_dir().join(format!("tapline-app-{}", std::process::id()));
-        let (file, earlier) = (dir.join("new/app.json"), dir.join("app.json"));
+        let (file, earlier) = (dir.join("app.json"), dir.join("app.json.before-rust"));
         fs::create_dir_all(&dir).unwrap();
-        fs::write(
-            &earlier,
-            r#"{"miniPlayer":true,"outline_text_width":1.5,"miniPlayerX":-20,"miniPlayerY":7}"#,
-        )
-        .unwrap();
-        let mut settings = AppSettings::load(file.clone(), Some(&earlier));
+        fs::write(&file, r#"{"miniPlayer":true,"outline_text_width":1.5,"miniPlayerX":-20,"miniPlayerY":7}"#)
+            .unwrap();
+        let mut settings = AppSettings::load(file.clone());
         assert!(settings.is_on("miniPlayer") && settings.is_on("hotkeys") && !settings.is_on("volumeKeys"));
         assert_eq!(settings.number("outline_text_width"), 1.5);
         assert_eq!(settings.position(), Some((-20, 7)));
         assert!(settings.set("popup", "tapline") && !settings.set("popup", "tapline"));
         settings.reset_look();
         settings.save();
-        let again = AppSettings::load(file, Some(&earlier));
+        let again = AppSettings::load(file);
         assert_eq!(again.text("popup"), "tapline");
         assert_eq!(again.number("outline_text_width"), 0.0);
         assert!(fs::read_to_string(&earlier).unwrap().contains("outline_text_width"));

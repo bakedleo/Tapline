@@ -1,10 +1,10 @@
-//! TaplineRust.exe: the tray icon, the settings and the players of the Tapline service. It runs per
+//! Tapline.exe: the tray icon, the settings and the players of the Tapline service. It runs per
 //! user; the service receives without it, too.
 //!
 //! ```text
-//! TaplineRust                opens the settings window (of the running copy, if there is one)
-//! TaplineRust --tray         starts in the tray only
-//! TaplineRust --page NAME    opens on this page; --flyout and --mini-player open those
+//! Tapline                opens the settings window (of the running copy, if there is one)
+//! Tapline --tray         starts in the tray only
+//! Tapline --page NAME    opens on this page; --flyout and --mini-player open those
 //! ```
 
 #![windows_subsystem = "windows"]

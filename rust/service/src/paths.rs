@@ -1,7 +1,7 @@
 //! Where the service keeps its files.
 
 use std::path::PathBuf;
-use tapline_ipc::edition::{PRODUCT, RELEASED_PRODUCT};
+use tapline_ipc::edition::PRODUCT;
 
 fn program_data() -> PathBuf {
     std::env::var_os("ProgramData").map_or_else(|| r"C:\ProgramData".into(), PathBuf::from)
@@ -24,9 +24,4 @@ pub fn log_dir() -> PathBuf {
 
 pub fn settings_file() -> PathBuf {
     data_dir().join("config.json")
-}
-
-/// The settings of the released version, which are only read. None: this is the released version.
-pub fn released_settings_file() -> Option<PathBuf> {
-    (PRODUCT != RELEASED_PRODUCT).then(|| program_data().join(RELEASED_PRODUCT).join("config.json"))
 }

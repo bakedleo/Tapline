@@ -7,7 +7,7 @@ use crate::{logging, paths, updates};
 use serde_json::{Value, json};
 use std::io;
 use std::sync::Arc;
-use tapline_ipc::edition::VERSION;
+use tapline_ipc::edition::{VERSION, back_up};
 use tapline_ipc::{PIPE_NAME, RpcError, RpcServer};
 
 pub struct Host {
@@ -37,7 +37,12 @@ impl Host {
         };
         let has_feed = directory.is_some();
         let receivers = Receivers::new(settings.clone(), rpc.clone(), directory, scope, console);
-        settings.load(paths::released_settings_file().as_deref());
+        match back_up(&paths::settings_file()) {
+            Ok(true) => log::info!("settings: copied as they were before the Rust version"),
+            Ok(false) => {}
+            Err(e) => log::warn!("settings: can't make a copy: {e}"),
+        }
+        settings.load();
         // (writes the defaults of a first start, and drops unknown values)
         settings.save();
         let apply_log = move |section: &str, value: &Value| {

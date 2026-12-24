@@ -5,7 +5,8 @@ use tapline_ipc::edition::{UPDATES, VERSION};
 use tapline_ipc::{FAILED, RpcError, RpcServer};
 
 const RELEASES: &str = "https://git.szehner.com/claude/tapline/releases";
-const TEXT: &str = "This test version doesn't update itself";
+const TEXT: &str =
+    "This test version doesn't update itself. The old installer brings the earlier version back";
 
 // A build which should update itself needs the updater first.
 const _: () = assert!(!UPDATES);

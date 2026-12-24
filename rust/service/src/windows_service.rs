@@ -112,12 +112,6 @@ pub fn install() -> Result<()> {
         actions: Some(vec![restart(5), restart(10), restart(60)]),
     })?;
 
-    // (the account may not be allowed to read the settings of the released version itself)
-    let settings = paths::settings_file();
-    if let Some(released) = paths::released_settings_file().filter(|file| file.exists() && !settings.exists())
-    {
-        std::fs::copy(released, &settings).map_err(Error::Winapi)?;
-    }
     let grant = Command::new("icacls")
         .arg(paths::data_dir())
         .args(["/grant", &format!("{account}:(OI)(CI)M"), "/T", "/Q"])

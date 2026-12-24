@@ -370,7 +370,7 @@ pub fn plugin_version() -> Option<String> {
     desktop::file_version(&plugin_dll())
 }
 
-/// OBS Studio and the plugin, which is that of the released version: this one leaves it alone.
+/// OBS Studio and the plugin, which the installer puts there.
 pub fn obs() -> ui::ObsState {
     let dir = desktop::find_obs();
     let version = dir.as_ref().and_then(|dir| desktop::file_version(&dir.join(r"bin\64bit\obs64.exe")));
@@ -392,8 +392,8 @@ pub fn obs() -> ui::ObsState {
         pill_kind: pill_kind.into(),
         plugin: format!("Tapline AirPlay plugin {}", plugin.as_deref().unwrap_or_default()).trim_end().into(),
         plugin_note: match plugin {
-            Some(_) => "Installed by the released Tapline. This test version feeds the same plugin",
-            None => "Not installed. It comes with the released Tapline; this test version doesn't install it",
+            Some(_) => "Installed. OBS finds it by itself",
+            None => "Not installed. The Tapline installer can add it",
         }
         .into(),
     }

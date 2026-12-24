@@ -1,4 +1,4 @@
-//! `TaplineRust --pictures FOLDER` (development builds only): pictures of all windows, light and dark, with
+//! `Tapline --pictures FOLDER` (development builds only): pictures of all windows, light and dark, with
 //! an example song. The windows are beside the screen meanwhile, and nothing is changed or saved.
 
 use super::{App, Cover, with};

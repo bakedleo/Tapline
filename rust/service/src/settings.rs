@@ -92,19 +92,9 @@ impl Settings {
         state.defaults.insert(section.into(), defaults);
     }
 
-    /// Reads the file; the first start takes over those of `earlier`.
-    pub fn load(&self, earlier: Option<&Path>) {
-        let sections = match (read(&self.path), earlier) {
-            (Err(e), Some(earlier)) if e.kind() == io::ErrorKind::NotFound => {
-                let sections = read(earlier);
-                if sections.is_ok() {
-                    log::info!("settings: taken over from {}", earlier.display());
-                }
-                sections
-            }
-            (sections, _) => sections,
-        };
-        let sections = match sections {
+    /// Reads the file.
+    pub fn load(&self) {
+        let sections = match read(&self.path) {
             Ok(sections) => sections,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 log::info!("settings: no file yet: the defaults");
@@ -186,6 +176,7 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering::*};
+    use tapline_ipc::edition::back_up;
 
     fn temp(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("tapline-{name}-{}.json", std::process::id()))
@@ -202,7 +193,7 @@ mod tests {
         std::fs::write(&path, text).unwrap();
         let settings = Settings::new(path.clone());
         settings.register_defaults("obs", obs());
-        settings.load(None);
+        settings.load();
         assert_eq!(settings.get("obs"), json!({ "gainDb": -6.0, "limiter": false, "enabled": true }));
         assert_eq!(settings.get("other"), json!([1, 2]));
 
@@ -223,34 +214,40 @@ mod tests {
 
         let again = Settings::new(path.clone());
         again.register_defaults("obs", obs());
-        again.load(None);
+        again.load();
         assert_eq!(again.get("obs")["gainDb"], 3);
         std::fs::remove_file(path).unwrap();
     }
 
     #[test]
-    fn takes_over_earlier_settings_once() {
-        let (path, earlier) = (temp("new"), temp("earlier"));
-        std::fs::write(&earlier, r#"{ "obs": { "gainDb": 1 } }"#).unwrap();
+    fn keeps_the_settings_of_the_earlier_version() {
+        let path = temp("earlier");
+        let backup = path.with_extension("json.before-rust");
+        let _ = std::fs::remove_file(&backup);
+        assert!(!back_up(&path).unwrap());
+        let text = r#"{ "obs": { "gainDb": 1 }, "updates": { "auto": true } }"#;
+        std::fs::write(&path, text).unwrap();
+        assert!(back_up(&path).unwrap());
         let settings = Settings::new(path.clone());
         settings.register_defaults("obs", obs());
-        settings.load(Some(&earlier));
-        assert_eq!(settings.get("obs")["gainDb"], 1);
+        settings.load();
         settings.patch("obs", &json!({ "gainDb": 2 }));
-        let settings = Settings::new(path.clone());
-        settings.load(Some(&earlier));
-        assert_eq!(settings.get("obs")["gainDb"], 2);
-        assert_eq!(std::fs::read_to_string(&earlier).unwrap(), r#"{ "obs": { "gainDb": 1 } }"#);
+        // (only the first time)
+        assert!(!back_up(&path).unwrap());
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), text);
+        // what only the earlier version knows stays for it
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!((&saved["obs"]["gainDb"], &saved["updates"]["auto"]), (&json!(2), &json!(true)));
 
         // a damaged file is kept aside
         std::fs::write(&path, "{ nonsense").unwrap();
         let settings = Settings::new(path.clone());
         settings.register_defaults("obs", obs());
-        settings.load(Some(&earlier));
+        settings.load();
         assert_eq!(settings.get("obs")["gainDb"], -6.0);
         let bad = path.with_extension("json.bad");
         assert_eq!(std::fs::read_to_string(&bad).unwrap(), "{ nonsense");
-        for file in [path, earlier, bad] {
+        for file in [path, backup, bad] {
             std::fs::remove_file(file).unwrap();
         }
     }

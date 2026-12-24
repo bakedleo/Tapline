@@ -32,7 +32,7 @@ fn addresses_name_the_receiver() {
 #[test]
 fn look_of_the_mini_player() {
     let dir = std::env::temp_dir();
-    let mut settings = AppSettings::load(dir.join("tapline-no-such-file.json"), None);
+    let mut settings = AppSettings::load(dir.join("tapline-no-such-file.json"));
     let (look_now, has_blur) = look(&settings, true);
     assert!(look_now.dark && has_blur && look_now.background.alpha() == 0);
     settings.set("miniBackgroundOpacity", 0);

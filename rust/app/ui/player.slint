@@ -376,7 +376,7 @@ export component Tray inherits SystemTrayIcon {
     in property <image> picture;
     callback run(command: string);
     icon: picture;
-    tooltip: "Tapline (Rust test version)";
+    tooltip: "Tapline";
     clicked => { root.run("flyout"); }
     Menu {
         MenuItem { title: "Open Tapline"; activated => { root.run("settings"); } }
