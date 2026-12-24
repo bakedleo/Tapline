@@ -19,3 +19,11 @@ debug = "line-tables-only"
 [profile.release]
 lto = "thin"
 codegen-units = 4
+
+# These decoders rely on wrapping arithmetic for broken input, which would panic otherwise.
+[profile.dev.package.symphonia-codec-alac]
+overflow-checks = false
+opt-level = 3
+[profile.dev.package.symphonia-codec-aac]
+overflow-checks = false
+opt-level = 3

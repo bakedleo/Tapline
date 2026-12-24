@@ -43,7 +43,13 @@ pub fn chacha_encrypt(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [
 
 /// Checks the tag and decrypts in place. The data is only changed if the tag is right.
 #[must_use]
-pub fn chacha_decrypt(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; TAG_LEN]) -> bool {
+pub fn chacha_decrypt(
+    key: &[u8; 32],
+    nonce: &[u8; 12],
+    aad: &[u8],
+    data: &mut [u8],
+    tag: &[u8; TAG_LEN],
+) -> bool {
     ChaCha20Poly1305::new(&Key::from(*key))
         .decrypt_inout_detached(&Nonce::from(*nonce), aad, data.into(), &Tag::from(*tag))
         .is_ok()
@@ -134,10 +140,7 @@ mod tests {
 
     #[test]
     fn sha512_known_answer() {
-        assert_eq!(
-            sha512(&[b"a", b"bc"])[..8],
-            hex::<8>("ddaf35a193617aba"),
-        );
+        assert_eq!(sha512(&[b"a", b"bc"])[..8], hex::<8>("ddaf35a193617aba"),);
     }
 
     #[test]

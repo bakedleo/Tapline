@@ -17,4 +17,8 @@ hkdf = "0.13"
 log = "0.4"
 num-bigint = "0.5"
 sha2 = "0.11"
+symphonia-codec-aac = "0.6"
+symphonia-codec-alac = "0.6"
+symphonia-core = "0.6"
+windows-sys = { version = "0.101", features = ["Win32_System_Performance"] }
 x25519-dalek = "3"

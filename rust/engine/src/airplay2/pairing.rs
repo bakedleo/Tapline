@@ -128,7 +128,8 @@ impl Pairing {
         let encrypted = request.get(TlvType::EncryptedData).ok_or("no data")?;
         let setup_key = self.setup_key.take().ok_or("unexpected")?;
         let key = crypto::hkdf_sha512(&setup_key, "Pair-Setup-Encrypt-Salt", "Pair-Setup-Encrypt-Info");
-        let plain = crypto::open(&key, &crypto::label_nonce(b"PS-Msg05"), encrypted).ok_or("decryption failed")?;
+        let plain =
+            crypto::open(&key, &crypto::label_nonce(b"PS-Msg05"), encrypted).ok_or("decryption failed")?;
         let sub = Tlv8::decode(&plain).ok_or("invalid content")?;
 
         let id = sub.get(TlvType::Identifier).ok_or("no controller identity")?;
@@ -136,15 +137,21 @@ impl Pairing {
             sub.get(TlvType::PublicKey).and_then(|k| k.try_into().ok()).ok_or("no controller key")?;
         let signature: &[u8; 64] =
             sub.get(TlvType::Signature).and_then(|s| s.try_into().ok()).ok_or("no controller signature")?;
-        let controller_x =
-            crypto::hkdf_sha512(&setup_key, "Pair-Setup-Controller-Sign-Salt", "Pair-Setup-Controller-Sign-Info");
+        let controller_x = crypto::hkdf_sha512(
+            &setup_key,
+            "Pair-Setup-Controller-Sign-Salt",
+            "Pair-Setup-Controller-Sign-Info",
+        );
         if !Ed25519Key::verify(public, &[&controller_x[..], id, public].concat(), signature) {
             return Err("signature verification failed");
         }
 
         // M6: our long-term identity, signed and encrypted
-        let accessory_x =
-            crypto::hkdf_sha512(&setup_key, "Pair-Setup-Accessory-Sign-Salt", "Pair-Setup-Accessory-Sign-Info");
+        let accessory_x = crypto::hkdf_sha512(
+            &setup_key,
+            "Pair-Setup-Accessory-Sign-Salt",
+            "Pair-Setup-Accessory-Sign-Info",
+        );
         let our_id = self.device_id.as_bytes();
         let our_key = self.identity.public_key();
         let accessory = Tlv8::new()
@@ -188,7 +195,9 @@ impl Pairing {
 
     fn verify_m3(&mut self, request: &Tlv8) -> Vec<u8> {
         let opened = self.verify_shared.as_ref().zip(request.get(TlvType::EncryptedData)).and_then(
-            |(shared, encrypted)| crypto::open(&verify_key(shared), &crypto::label_nonce(b"PV-Msg03"), encrypted),
+            |(shared, encrypted)| {
+                crypto::open(&verify_key(shared), &crypto::label_nonce(b"PV-Msg03"), encrypted)
+            },
         );
         if opened.is_none() {
             log::warn!("AirPlay2: pair-verify M3 failed");
@@ -253,10 +262,7 @@ mod tests {
     #[test]
     fn wrong_pin_is_rejected() {
         let (mut pairing, _) = pairing();
-        assert_eq!(
-            setup_m1_to_m4(&mut pairing, FLAG_TRANSIENT, "0000"),
-            Err(TlvError::Authentication as u8)
-        );
+        assert_eq!(setup_m1_to_m4(&mut pairing, FLAG_TRANSIENT, "0000"), Err(TlvError::Authentication as u8));
         assert_eq!(pairing.take_encryption_secret(), None);
     }
 
@@ -266,8 +272,11 @@ mod tests {
         let controller = Ed25519Key::generate();
         let m5 = |setup_key: &[u8; 64], signed_key: &[u8; 32]| {
             let key = crypto::hkdf_sha512(setup_key, "Pair-Setup-Encrypt-Salt", "Pair-Setup-Encrypt-Info");
-            let x =
-                crypto::hkdf_sha512(setup_key, "Pair-Setup-Controller-Sign-Salt", "Pair-Setup-Controller-Sign-Info");
+            let x = crypto::hkdf_sha512(
+                setup_key,
+                "Pair-Setup-Controller-Sign-Salt",
+                "Pair-Setup-Controller-Sign-Info",
+            );
             let sub = Tlv8::new()
                 .with(TlvType::Identifier, *b"controller")
                 .with(TlvType::PublicKey, controller.public_key())
@@ -287,11 +296,16 @@ mod tests {
 
         let key = crypto::hkdf_sha512(&setup_key, "Pair-Setup-Encrypt-Salt", "Pair-Setup-Encrypt-Info");
         let plain =
-            crypto::open(&key, &crypto::label_nonce(b"PS-Msg06"), m6.get(TlvType::EncryptedData).unwrap()).unwrap();
+            crypto::open(&key, &crypto::label_nonce(b"PS-Msg06"), m6.get(TlvType::EncryptedData).unwrap())
+                .unwrap();
         let sub = Tlv8::decode(&plain).unwrap();
         assert_eq!(sub.get(TlvType::Identifier), Some(DEVICE_ID.as_bytes()));
         assert_eq!(sub.get(TlvType::PublicKey), Some(&identity.public_key()[..]));
-        let x = crypto::hkdf_sha512(&setup_key, "Pair-Setup-Accessory-Sign-Salt", "Pair-Setup-Accessory-Sign-Info");
+        let x = crypto::hkdf_sha512(
+            &setup_key,
+            "Pair-Setup-Accessory-Sign-Salt",
+            "Pair-Setup-Accessory-Sign-Info",
+        );
         assert!(Ed25519Key::verify(
             &identity.public_key(),
             &[&x[..], DEVICE_ID.as_bytes(), &identity.public_key()].concat(),
@@ -319,7 +333,8 @@ mod tests {
         let server_public: [u8; 32] = m2.get(TlvType::PublicKey).unwrap().try_into().unwrap();
         let key = verify_key(&crypto::x25519_shared(&private, &server_public).unwrap());
         let plain =
-            crypto::open(&key, &crypto::label_nonce(b"PV-Msg02"), m2.get(TlvType::EncryptedData).unwrap()).unwrap();
+            crypto::open(&key, &crypto::label_nonce(b"PV-Msg02"), m2.get(TlvType::EncryptedData).unwrap())
+                .unwrap();
         let sub = Tlv8::decode(&plain).unwrap();
         assert_eq!(sub.get(TlvType::Identifier), Some(DEVICE_ID.as_bytes()));
         assert!(Ed25519Key::verify(

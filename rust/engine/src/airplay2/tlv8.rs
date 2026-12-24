@@ -76,7 +76,9 @@ impl Tlv8 {
             let (chunk, rest) = rest.split_at_checked(usize::from(len))?;
             match items.last_mut() {
                 // a fragment continues the previous item if the type repeats after a full chunk
-                Some((last_kind, value)) if *last_kind == kind && last_chunk == 255 => value.extend_from_slice(chunk),
+                Some((last_kind, value)) if *last_kind == kind && last_chunk == 255 => {
+                    value.extend_from_slice(chunk)
+                }
                 _ => items.push((kind, chunk.to_vec())),
             }
             last_chunk = len;

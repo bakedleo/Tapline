@@ -374,7 +374,9 @@ impl<'a> Reader<'a> {
                 let bytes = rest.get(..count.checked_mul(2)?)?;
                 self.take_bytes(count * 3)?;
                 let units = bytes.as_chunks::<2>().0.iter().map(|b| u16::from_be_bytes(*b));
-                Plist::String(char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect())
+                Plist::String(
+                    char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect(),
+                )
             }
             0x80 => Plist::UInteger(read_be(rest.get(..low + 1).filter(|b| b.len() <= 8)?)),
             0xA0 | 0xC0 => {
