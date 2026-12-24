@@ -1,0 +1,145 @@
+// What the settings window shows, and what it asks for. The program fills in the state; a control
+// never changes it itself.
+
+export struct ReceiverSettings {
+    name: string,
+    appear-as: string,
+    airplay1: bool,
+    airplay2: bool,
+    has-password: bool,
+    devices: [string],
+    device: int,
+    device-note: string,
+    follow-volume: bool,
+    latency: string,
+    exclusive: bool,
+    obs-enabled: bool,
+    obs-gain: float,
+    obs-fader: bool,
+    obs-mute: bool,
+    obs-limiter: bool,
+    obs-timing: string,
+}
+
+export struct ShareSettings {
+    lookup: bool,
+    country: string,
+    text: string,
+    text-no-link: string,
+    not-playing: string,
+    http: bool,
+    http-port: int,
+    udp: bool,
+    udp-port: int,
+    lan: bool,
+    announce: bool,
+    announce-action: string,
+    announce-host: string,
+    announce-port: int,
+    text-url: string,
+    json-url: string,
+}
+
+/// What the selected receiver does now.
+export struct Status {
+    state: string,
+    state-kind: string,
+    track: string,
+    artist: string,
+    connection: string,
+    cover: image,
+    speakers: string,
+    obs: string,
+    obs-sources: string,
+    sender-volume: string,
+    service: string,
+    link: string,
+    link-note: string,
+    chat: string,
+    hidden: bool,
+}
+
+export struct Outline {
+    kind: string,
+    glyph: string,
+    title: string,
+    description: string,
+    width: float,
+    color: color,
+    color-text: string,
+}
+
+/// The app's own settings.
+export struct PlayerSettings {
+    shown: bool,
+    on-top: bool,
+    theme: string,
+    background: color,
+    background-text: string,
+    background-opacity: float,
+    text: color,
+    text-text: string,
+    accent: color,
+    accent-text: string,
+    corners: float,
+    opacity: float,
+    popup: string,
+    popup-position: string,
+    popup-seconds: int,
+    popup-hide-full-screen: bool,
+    popup-hide-with-player: bool,
+    media-keys: bool,
+    hotkeys: bool,
+    volume-keys: bool,
+}
+
+export struct Health {
+    label: string,
+    ok: bool,
+    detail: string,
+    can-make-private: bool,
+}
+
+export struct ObsState {
+    title: string,
+    description: string,
+    pill: string,
+    pill-kind: string,
+    plugin: string,
+    plugin-note: string,
+}
+
+export global State {
+    in property <bool> connected;
+    in property <string> service-note;
+    in property <[string]> receivers;
+    in property <int> selected;
+    in property <bool> can-add;
+    in property <bool> can-remove;
+    in property <ReceiverSettings> receiver;
+    in property <ShareSettings> share;
+    in property <Status> status;
+    in property <float> speaker-level;
+    in property <float> obs-level;
+    in property <PlayerSettings> player;
+    in property <[Outline]> outlines;
+    in property <[Health]> health;
+    in property <ObsState> obs;
+    in property <string> version;
+    in property <string> update-text;
+    in property <string> log-dir;
+    in-out property <string> page: "overview";
+    /// A question or a message over the window: "", "add", "remove" or "message".
+    in-out property <string> dialog;
+    in-out property <string> dialog-text;
+}
+
+/// A setting's path starts with where it is: "receiver", "share" or "app".
+export global Do {
+    callback set-bool(path: string, value: bool);
+    callback set-number(path: string, value: float);
+    callback set-text(path: string, value: string);
+    callback set-color(path: string, value: color);
+    callback select-receiver(int);
+    callback run(command: string, argument: string);
+}

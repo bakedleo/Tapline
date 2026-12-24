@@ -1,0 +1,942 @@
+import { ScrollView, Palette } from "std-widgets.slint";
+import { Theme, Icon, Btn, Toggle, Slide, Meter, Pill, Cover, Card, Section, Row, Choice, Field } from "widgets.slint";
+import { State, Do } from "state.slint";
+
+component Page inherits VerticalLayout {
+    in property <string> title;
+    alignment: start;
+    spacing: 6px;
+    Text {
+        text: root.title;
+        font-size: 24px;
+        font-weight: 600;
+        color: Theme.text;
+        height: 40px;
+        vertical-alignment: top;
+    }
+    @children
+}
+
+component Notice inherits Rectangle {
+    in property <string> title;
+    in property <string> text;
+    in property <string> button;
+    callback clicked();
+    border-radius: 5px;
+    background: Theme.caution;
+    border-width: 1px;
+    border-color: Theme.line;
+    vertical-stretch: 0;
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 12px;
+        Icon { glyph: "\u{E7BA}"; color: Theme.caution-text; }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text { text: root.title; font-weight: 600; color: Theme.text; wrap: word-wrap; }
+            Text { text: root.text; color: Theme.text; wrap: word-wrap; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Btn { text: root.button; clicked => { root.clicked(); } }
+        }
+    }
+}
+
+component Overview inherits Page {
+    title: "Overview";
+    if State.status.hidden: Notice {
+        title: "iPhones and Macs can't see Tapline";
+        text: "Windows treats this network as public and hides AirPlay on it. If it is your own, make it private.";
+        button: "Make private";
+        clicked => { Do.run("make-private", ""); }
+    }
+    Card {
+        HorizontalLayout {
+            padding: 16px;
+            spacing: 16px;
+            VerticalLayout {
+                alignment: start;
+                Cover { width: 86px; height: 86px; picture: State.status.cover; }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+                horizontal-stretch: 1;
+                HorizontalLayout {
+                    alignment: start;
+                    Pill { text: State.status.state; kind: State.status.state-kind; }
+                }
+                Text { text: State.status.track; font-size: 17px; font-weight: 600; color: Theme.text; overflow: elide; }
+                if State.status.artist != "": Text { text: State.status.artist; color: Theme.dim; overflow: elide; }
+                if State.status.connection != "": Text { text: State.status.connection; font-size: 12.5px; color: Theme.dim; wrap: word-wrap; }
+            }
+        }
+    }
+    Card {
+        Row { first: true; glyph: "\u{E767}"; title: "Speakers"; description: State.status.speakers; Meter { width: 180px; value: State.speaker-level; } }
+        Row { glyph: "\u{E714}"; title: "OBS feed"; description: State.status.obs; Meter { width: 180px; value: State.obs-level; } }
+        Row {
+            glyph: "\u{E8D6}";
+            title: "Apple Music link";
+            description: State.status.link != "" ? State.status.link : State.status.link-note;
+            Btn { text: "Copy"; enabled: State.status.link != ""; clicked => { Do.run("copy", State.status.link); } }
+        }
+        Row {
+            glyph: "\u{E8EA}";
+            title: "Sender volume";
+            description: "The volume slider on the iPhone or Mac. OBS sources can follow it, too";
+            Text { text: State.status.sender-volume; color: Theme.text; min-width: self.preferred-width; }
+        }
+    }
+    Card {
+        Row {
+            first: true;
+            glyph: "\u{E9F5}";
+            title: "Service";
+            description: State.status.service;
+            Btn { text: "Restart receiver"; enabled: State.connected; clicked => { Do.run("restart", ""); } }
+        }
+    }
+}
+
+component Routing inherits Page {
+    title: "Audio routing";
+    Section { title: "Speakers"; }
+    Card {
+        Row {
+            first: true;
+            glyph: "\u{E7F5}";
+            title: "Output device";
+            description: State.receiver.device-note;
+            Choice {
+                width: 280px;
+                label: "Output device";
+                options: State.receiver.devices;
+                index: State.receiver.device;
+                enabled: State.connected;
+                selected(index) => { Do.set-number("receiver/device", index); }
+            }
+        }
+        Row {
+            glyph: "\u{E767}";
+            title: "Use AirPlay volume";
+            description: "The sender's slider controls this output";
+            Toggle { label: "Use AirPlay volume"; enabled: State.connected; checked: State.receiver.follow-volume; toggled(on) => { Do.set-bool("receiver/speakers.followVolume", on); } }
+        }
+        Row { glyph: "\u{E9D9}"; title: "Level"; description: "Live meter"; Meter { width: 180px; value: State.speaker-level; } }
+    }
+    Section { title: "OBS feed (Tapline AirPlay source)"; }
+    Card {
+        Row {
+            first: true;
+            glyph: "\u{E714}";
+            title: "Send audio to OBS";
+            description: "Feeds the Tapline AirPlay sources in OBS that use this receiver";
+            Toggle { label: "Send audio to OBS"; enabled: State.connected; checked: State.receiver.obs-enabled; toggled(on) => { Do.set-bool("receiver/obs.enabled", on); } }
+        }
+        Row {
+            glyph: "\u{E9E9}";
+            title: "OBS feed level";
+            description: "Gain before OBS. To follow the AirPlay volume, turn it on in the source's properties in OBS";
+            gain := Slide {
+                width: 180px;
+                label: "OBS feed level";
+                minimum: -30;
+                maximum: 6;
+                enabled: State.connected;
+                value: State.receiver.obs-gain;
+                moved(value) => { Do.set-number("receiver/obs.gainDb", value); }
+            }
+            Text { width: 48px; horizontal-alignment: right; vertical-alignment: center; color: Theme.text; text: (gain.shown > 0 ? "+" : gain.shown < 0 ? "−" : "") + abs(round(gain.shown)) + " dB"; }
+        }
+        Row {
+            glyph: "\u{E8EA}";
+            title: "OBS fader sets the AirPlay volume";
+            description: "Moving the Tapline AirPlay source's fader in OBS moves the volume slider on the phone (AirPlay 2 senders)";
+            Toggle { label: "OBS fader sets the AirPlay volume"; enabled: State.connected; checked: State.receiver.obs-fader; toggled(on) => { Do.set-bool("receiver/obs.faderToSender", on); } }
+        }
+        Row {
+            glyph: "\u{E74F}";
+            title: "Follow sender mute and pause";
+            description: "Silence the OBS feed when the sender mutes";
+            Toggle { label: "Follow sender mute and pause"; enabled: State.connected; checked: State.receiver.obs-mute; toggled(on) => { Do.set-bool("receiver/obs.followMute", on); } }
+        }
+        Row {
+            glyph: "\u{E945}";
+            title: "Peak limiter at −1 dBFS";
+            description: "Avoids clipping when gain is above 0 dB";
+            Toggle { label: "Peak limiter"; enabled: State.connected; checked: State.receiver.obs-limiter; toggled(on) => { Do.set-bool("receiver/obs.limiter", on); } }
+        }
+        Row { glyph: "\u{E9D9}"; title: "Level"; description: "The stream's own rate · 32-bit float · stereo"; Meter { width: 180px; value: State.obs-level; } }
+    }
+}
+
+component Obs inherits Page {
+    title: "OBS Studio";
+    Card {
+        Row {
+            first: true;
+            glyph: "\u{E714}";
+            title: State.obs.title;
+            description: State.obs.description;
+            Pill { text: State.obs.pill; kind: State.obs.pill-kind; }
+        }
+        Row { glyph: "\u{EA86}"; title: State.obs.plugin; description: State.obs.plugin-note; }
+        Row {
+            glyph: "\u{E8FD}";
+            title: "Sources using Tapline";
+            description: "Reported by the plugin when OBS runs";
+            Text { text: State.status.obs-sources; color: Theme.text; }
+        }
+    }
+    Section { title: "How to use it"; }
+    Card {
+        Row {
+            first: true;
+            glyph: "\u{E946}";
+            title: "In OBS: Sources → + → Tapline AirPlay";
+            description: "Then use OBS's own fader, filters and monitoring as usual";
+            Btn { text: "Play test chime"; enabled: State.connected; clicked => { Do.run("chime", ""); } }
+        }
+    }
+}
+
+component Receiver inherits Page {
+    title: "Receiver";
+    /// "Require password" is picked, but there is none yet.
+    property <bool> wants-password;
+    changed selected => { root.wants-password = false; }
+    property <int> selected: State.selected;
+    property <bool> asks: State.receiver.has-password || root.wants-password;
+    property <string> warning: root.asks && !State.receiver.has-password ? "No password is set yet: until you type one and press Enter, anyone on this network can play."
+        : !State.receiver.airplay1 && !State.receiver.airplay2 ? "AirPlay 1 and 2 are both off: iPhones and Macs can't see this receiver."
+        : State.receiver.has-password && !State.receiver.airplay1 ? "A password works with AirPlay 1 only. Turn on AirPlay 1, or iPhones and Macs can't see this receiver."
+        : "";
+    Card {
+        Row {
+            first: true;
+            glyph: "\u{E8AC}";
+            title: "Speaker name";
+            description: "What iPhones and Macs show in the AirPlay list";
+            Field { width: 220px; label: "Speaker name"; enabled: State.connected; text: State.receiver.name; committed(text) => { Do.set-text("receiver/name", text); } }
+        }
+        Row {
+            glyph: "\u{E7F5}";
+            title: "Appear as";
+            description: "The icon iPhones and Macs show next to the name";
+            Choice {
+                width: 220px;
+                label: "Appear as";
+                enabled: State.connected;
+                options: ["Speaker", "HomePod", "HomePod mini"];
+                index: State.receiver.appear-as == "homepod" ? 1 : State.receiver.appear-as == "homepodmini" ? 2 : 0;
+                selected(index) => { Do.set-text("receiver/appearAs", ["speaker", "homepod", "homepodmini"][index]); }
+            }
+        }
+        Row {
+            glyph: "\u{EC15}";
+            title: "AirPlay 2";
+            description: "Buffered audio, multi-room with other AirPlay 2 speakers";
+            Toggle { label: "AirPlay 2"; enabled: State.connected; checked: State.receiver.airplay2; toggled(on) => { Do.set-bool("receiver/airplay2", on); } }
+        }
+        Row {
+            glyph: "\u{E704}";
+            title: "AirPlay 1 (classic)";
+            description: "For older devices and apps";
+            Toggle { label: "AirPlay 1"; enabled: State.connected; checked: State.receiver.airplay1; toggled(on) => { Do.set-bool("receiver/airplay1", on); } }
+        }
+    }
+    Section { title: "Access"; }
+    Card {
+        Row {
+            first: true;
+            glyph: "\u{E716}";
+            title: "Who can play";
+            description: "With a password, this receiver works with AirPlay 1 only";
+            Choice {
+                width: 270px;
+                label: "Who can play";
+                enabled: State.connected;
+                options: ["Anyone on this network", "Require password (AirPlay 1 only)"];
+                index: root.asks ? 1 : 0;
+                selected(index) => {
+                    root.wants-password = index == 1;
+                    if (index == 0) {
+                        Do.set-text("receiver/password", "");
+                    }
+                }
+            }
+            if root.asks: Field {
+                width: 160px;
+                label: "Password";
+                password: true;
+                enabled: State.connected;
+                placeholder: State.receiver.has-password ? "(unchanged)" : "Password";
+                committed(text) => { Do.set-text("receiver/password", text); }
+            }
+        }
+        if root.warning != "": HorizontalLayout {
+            padding-left: 50px;
+            padding-right: 16px;
+            padding-bottom: 12px;
+            Text { text: root.warning; font-size: 12.5px; color: Theme.caution-text; wrap: word-wrap; }
+        }
+    }
+}
+
+component Share inherits Page {
+    title: "Song sharing";
+    Section { title: "Now playing on this receiver"; }
+    Card {
+        Row {
+            first: true;
+            glyph: "\u{E8BD}";
+            title: "Chat message";
+            description: State.status.chat != "" ? State.status.chat : "What !song answers";
+            Btn { text: "Copy"; clicked => { Do.run("copy", State.status.chat); } }
+        }
+        Row {
+            glyph: "\u{E8D6}";
+            title: "Apple Music";
+            description: State.status.link != "" ? State.status.link : State.status.link-note;
+            if State.status.link != "": Btn { text: "Copy"; clicked => { Do.run("copy", State.status.link); } }
+            if State.status.link != "": Btn { text: "Open"; clicked => { Do.run("open", State.status.link); } }
+        }
+    }
+    Section { title: "Apple Music link"; }
+    Card {
+        Row {
+            first: true;
+            glyph: "\u{E721}";
+            title: "Look up the Apple Music link";
+            description: "Sends the title and artist to Apple's catalogue search";
+            Toggle { label: "Look up the Apple Music link"; enabled: State.connected; checked: State.share.lookup; toggled(on) => { Do.set-bool("share/lookup", on); } }
+        }
+        Row {
+            glyph: "\u{E774}";
+            title: "Country";
+            description: "Two letters, such as US or GB. Empty: this PC's region";
+            Field { width: 80px; label: "Country"; enabled: State.connected; text: State.share.country; committed(text) => { Do.set-text("share/country", text); } }
+        }
+    }
+    Section { title: "Chat messages"; }
+    Card {
+        Row {
+            first: true;
+            glyph: "\u{E71B}";
+            title: "With a link";
+            description: "{title} {artist} {album} {link} {receiver}";
+            Field { width: 380px; label: "With a link"; enabled: State.connected; text: State.share.text; committed(text) => { Do.set-text("share/chatText", text); } }
+        }
+        Row {
+            glyph: "\u{E8D2}";
+            title: "Without a link";
+            Field { width: 380px; label: "Without a link"; enabled: State.connected; text: State.share.text-no-link; committed(text) => { Do.set-text("share/chatTextNoLink", text); } }
+        }
+        Row {
+            glyph: "\u{E74F}";
+            title: "Nothing playing";
+            Field { width: 380px; label: "Nothing playing"; enabled: State.connected; text: State.share.not-playing; committed(text) => { Do.set-text("share/notPlayingText", text); } }
+        }
+    }
+    Section { title: "Song API for chat bots (Streamer.bot and others)"; }
+    Card {
+        Row {
+            first: true;
+            glyph: "\u{E774}";
+            title: "HTTP";
+            description: "Streamer.bot: a Fetch URL sub-action on the address below";
+            Field { width: 90px; label: "HTTP port"; enabled: State.connected; text: State.share.http-port; committed(text) => { Do.set-text("share/http.port", text); } }
+            VerticalLayout {
+                alignment: center;
+                Toggle { label: "HTTP"; enabled: State.connected; checked: State.share.http; toggled(on) => { Do.set-bool("share/http.enabled", on); } }
+            }
+        }
+        Row {
+            glyph: "\u{E968}";
+            title: "UDP";
+            description: "Send \"!song\" or {\"request\":\"song\"}; the answer comes back to the sender";
+            Field { width: 90px; label: "UDP port"; enabled: State.connected; text: State.share.udp-port; committed(text) => { Do.set-text("share/udp.port", text); } }
+            VerticalLayout {
+                alignment: center;
+                Toggle { label: "UDP"; enabled: State.connected; checked: State.share.udp; toggled(on) => { Do.set-bool("share/udp.enabled", on); } }
+            }
+        }
+        Row {
+            glyph: "\u{E7F4}";
+            title: "Allow other computers";
+            description: "Off: only apps on this PC can ask (a bot on another PC needs this on)";
+            Toggle { label: "Allow other computers"; enabled: State.connected; checked: State.share.lan; toggled(on) => { Do.set-bool("share/lan", on); } }
+        }
+        Row {
+            glyph: "\u{E71B}";
+            title: "Chat text address";
+            description: State.share.text-url;
+            Btn { text: "Copy"; clicked => { Do.run("copy", State.share.text-url); } }
+        }
+        Row {
+            glyph: "\u{E943}";
+            title: "JSON address";
+            description: State.share.json-url + "  (Fetch URL with \"Parse result as JSON\": %song.title%, %song.artist%, %song.link%)";
+            Btn { text: "Copy"; clicked => { Do.run("copy", State.share.json-url); } }
+        }
+    }
+    Section { title: "Tell Streamer.bot when the track changes"; }
+    Card {
+        Row {
+            first: true;
+            glyph: "\u{E945}";
+            title: "Run a Streamer.bot action on each new track";
+            description: "Through Streamer.bot's UDP server (Servers/Clients > UDP Server); the song's values are the action's arguments";
+            Toggle { label: "Run a Streamer.bot action"; enabled: State.connected; checked: State.share.announce; toggled(on) => { Do.set-bool("share/announce.enabled", on); } }
+        }
+        Row {
+            glyph: "\u{E8AC}";
+            title: "Action name";
+            Field { width: 240px; label: "Action name"; enabled: State.connected; text: State.share.announce-action; committed(text) => { Do.set-text("share/announce.action", text); } }
+        }
+        Row {
+            glyph: "\u{E968}";
+            title: "Streamer.bot address";
+            description: "Host and UDP port (Streamer.bot's default is 4242)";
+            Field { width: 160px; label: "Host"; enabled: State.connected; text: State.share.announce-host; committed(text) => { Do.set-text("share/announce.host", text); } }
+            Field { width: 80px; label: "Port"; enabled: State.connected; text: State.share.announce-port; committed(text) => { Do.set-text("share/announce.port", text); } }
+            Btn { text: "Test"; enabled: State.connected; clicked => { Do.run("test-announce", ""); } }
+        }
+    }
+}
+
+/// Shows a colour, and lets the user pick another one, or none.
+component ColorButton inherits Rectangle {
+    in property <color> value;
+    in property <string> text;
+    in property <string> label;
+    in property <string> path;
+    property <bool> is-set: root.value.alpha > 0;
+    property <float> hue;
+    property <float> saturation;
+    property <float> brightness: 1;
+    function pick() { Do.set-color(root.path, hsv(root.hue, root.saturation, root.brightness)); }
+    width: 170px;
+    height: 32px;
+    Btn {
+        width: 100%;
+        height: 100%;
+        label: root.label + ": " + root.text;
+        clicked => {
+            root.hue = root.value.to-hsv().hue;
+            root.saturation = root.value.to-hsv().saturation;
+            root.brightness = root.is-set ? root.value.to-hsv().value : 1;
+            popup.show();
+        }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        spacing: 8px;
+        alignment: start;
+        if root.is-set: VerticalLayout {
+            alignment: center;
+            Rectangle { width: 18px; height: 18px; border-radius: 3px; border-width: 1px; border-color: gray; background: root.value; }
+        }
+        Text { text: root.text; color: Theme.text; vertical-alignment: center; }
+    }
+    popup := PopupWindow {
+        x: root.width - 260px;
+        y: root.height + 4px;
+        width: 260px;
+        height: 286px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.card;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: 8px;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 10px;
+                square := Rectangle {
+                    height: 170px;
+                    border-radius: 4px;
+                    clip: true;
+                    background: @linear-gradient(90deg, white 0%, hsv(root.hue, 1, 1) 100%);
+                    Rectangle { background: @linear-gradient(180deg, transparent 0%, black 100%); }
+                    Rectangle {
+                        x: root.saturation * parent.width - 7px;
+                        y: (1 - root.brightness) * parent.height - 7px;
+                        width: 14px;
+                        height: 14px;
+                        border-radius: 7px;
+                        border-width: 2px;
+                        border-color: root.brightness > 0.6 && root.saturation < 0.5 ? black : white;
+                    }
+                    TouchArea {
+                        function follow() {
+                            root.saturation = clamp(self.mouse-x / self.width, 0, 1);
+                            root.brightness = 1 - clamp(self.mouse-y / self.height, 0, 1);
+                            root.pick();
+                        }
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.down) {
+                                self.follow();
+                            }
+                        }
+                        moved => { self.follow(); }
+                    }
+                }
+                Rectangle {
+                    height: 18px;
+                    border-radius: 4px;
+                    background: @linear-gradient(90deg, #f00 0%, #ff0 16.7%, #0f0 33.3%, #0ff 50%, #00f 66.7%, #f0f 83.3%, #f00 100%);
+                    Rectangle { x: root.hue / 360 * parent.width - 3px; width: 6px; height: 22px; border-radius: 3px; border-width: 1px; border-color: black; background: white; }
+                    TouchArea {
+                        function follow() {
+                            root.hue = clamp(self.mouse-x / self.width, 0, 0.999) * 360;
+                            root.pick();
+                        }
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.down) {
+                                self.follow();
+                            }
+                        }
+                        moved => { self.follow(); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Field { horizontal-stretch: 1; label: "Color code"; text: root.is-set ? root.text : ""; placeholder: "#RRGGBB"; committed(text) => { Do.set-text(root.path, text); } }
+                    Btn { text: "Use default"; clicked => { Do.set-text(root.path, ""); popup.close(); } }
+                }
+            }
+        }
+    }
+}
+
+component Percent inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> path;
+    in property <string> unit: "%";
+    in property <float> value;
+    in property <float> minimum;
+    in property <float> maximum: 100;
+    in property <float> step: 5;
+    in property <length> slide-width: 150px;
+    spacing: 8px;
+    slide := Slide {
+        width: root.slide-width;
+        label: root.label;
+        value: root.value;
+        minimum: root.minimum;
+        maximum: root.maximum;
+        step: root.step;
+        moved(value) => { Do.set-number(root.path, value); }
+    }
+    Text {
+        width: 44px;
+        vertical-alignment: center;
+        color: Theme.text;
+        text: root.unit == "outline" ? (slide.shown <= 0 ? "Off" : round(slide.shown * 10) / 10 + " px") : round(slide.shown) + root.unit;
+    }
+}
+
+component Player inherits Page {
+    title: "Player";
+    Section { title: "Mini player"; }
+    Card {
+        Row {
+            first: true;
+            glyph: "\u{E8A7}";
+            title: "Show mini player";
+            description: "Same toggle as the tray icon menu and Ctrl+Alt+M. It stays on screen until you turn it off";
+            Toggle { label: "Show mini player"; checked: State.player.shown; toggled(on) => { Do.set-bool("app/miniPlayer", on); } }
+        }
+        Row {
+            glyph: "\u{E718}";
+            title: "Always on top";
+            description: "It steps behind full-screen apps and games";
+            Toggle { label: "Always on top"; checked: State.player.on-top; toggled(on) => { Do.set-bool("app/miniPlayerOnTop", on); } }
+        }
+    }
+    Section { title: "Mini player look"; }
+    Card {
+        Row {
+            first: true;
+            glyph: "\u{E793}";
+            title: "Theme";
+            description: "Light or dark text and controls";
+            Choice {
+                width: 170px;
+                label: "Theme";
+                options: ["Windows default", "Light", "Dark"];
+                index: State.player.theme == "light" ? 1 : State.player.theme == "dark" ? 2 : 0;
+                selected(index) => { Do.set-text("app/miniTheme", ["system", "light", "dark"][index]); }
+            }
+        }
+        Row {
+            glyph: "\u{E790}";
+            title: "Background color";
+            description: "Default is the blurred Windows background";
+            ColorButton { label: "Background color"; path: "app/miniBackground"; value: State.player.background; text: State.player.background-text; }
+        }
+        Row {
+            glyph: "\u{E7B3}";
+            title: "Background opacity";
+            description: "0% is fully see-through (the outlines below keep it readable). Below 100% without a background color, the theme's color is used";
+            Percent { label: "Background opacity"; path: "app/miniBackgroundOpacity"; value: State.player.background-opacity; }
+        }
+        Row {
+            glyph: "\u{E8D3}";
+            title: "Text and icon color";
+            description: "Default follows the theme";
+            ColorButton { label: "Text and icon color"; path: "app/miniText"; value: State.player.text; text: State.player.text-text; }
+        }
+        Row {
+            glyph: "\u{EB42}";
+            title: "Accent color";
+            description: "The seek and volume bars and the pin. Default is Tapline green";
+            ColorButton { label: "Accent color"; path: "app/miniAccent"; value: State.player.accent; text: State.player.accent-text; }
+        }
+        for outline in State.outlines: Row {
+            glyph: outline.glyph;
+            title: outline.title;
+            description: outline.description;
+            Percent { label: outline.title; path: "app/outline_" + outline.kind + "_width"; unit: "outline"; slide-width: 110px; maximum: 6; step: 0.5; value: outline.width; }
+            ColorButton { label: outline.title + " color"; path: "app/outline_" + outline.kind + "_color"; value: outline.color; text: outline.color-text; }
+        }
+        Row {
+            glyph: "\u{E71A}";
+            title: "Corner rounding";
+            description: "How rounded the background's corners are (with the blurred background: none, small or normal)";
+            Percent { label: "Corner rounding"; path: "app/miniCorners"; unit: " px"; maximum: 30; step: 1; value: State.player.corners; }
+        }
+        Row {
+            glyph: "\u{E7B3}";
+            title: "Window opacity";
+            description: "Makes the whole mini player see-through";
+            Percent { label: "Window opacity"; path: "app/miniOpacity"; minimum: 20; value: State.player.opacity; }
+        }
+        Row {
+            glyph: "\u{E777}";
+            title: "Reset the look";
+            Btn { text: "Reset to default"; clicked => { Do.run("reset-look", ""); } }
+        }
+    }
+    Section { title: "Song change popup"; }
+    Card {
+        Row {
+            first: true;
+            glyph: "\u{EA8F}";
+            title: "Show";
+            description: "When the song changes";
+            Choice {
+                width: 220px;
+                label: "Song change popup";
+                options: ["Tapline popup", "Windows notification", "Off"];
+                index: State.player.popup == "tapline" ? 0 : State.player.popup == "windows" ? 1 : 2;
+                selected(index) => { Do.set-text("app/popup", ["tapline", "windows", "off"][index]); }
+            }
+        }
+        Row {
+            glyph: "\u{E819}";
+            title: "Position";
+            Choice {
+                width: 220px;
+                label: "Position";
+                options: ["Above the tray", "Top right", "Next to the mini player"];
+                index: State.player.popup-position == "topright" ? 1 : State.player.popup-position == "player" ? 2 : 0;
+                selected(index) => { Do.set-text("app/popupPosition", ["tray", "topright", "player"][index]); }
+            }
+        }
+        Row {
+            glyph: "\u{E916}";
+            title: "Show for";
+            Choice {
+                width: 220px;
+                label: "Show for";
+                options: ["3 seconds", "5 seconds", "10 seconds"];
+                index: State.player.popup-seconds == 3 ? 0 : State.player.popup-seconds == 10 ? 2 : 1;
+                selected(index) => { Do.set-number("app/popupSeconds", [3, 5, 10][index]); }
+            }
+        }
+        Row {
+            glyph: "\u{E7FC}";
+            title: "Hide during full-screen apps and games";
+            Toggle { label: "Hide during full-screen apps and games"; checked: State.player.popup-hide-full-screen; toggled(on) => { Do.set-bool("app/popupHideFullScreen", on); } }
+        }
+        Row {
+            glyph: "\u{ED1A}";
+            title: "Hide while the mini player is open";
+            Toggle { label: "Hide while the mini player is open"; checked: State.player.popup-hide-with-player; toggled(on) => { Do.set-bool("app/popupHideWithPlayer", on); } }
+        }
+    }
+    Section { title: "Keys"; }
+    Card {
+        Row {
+            first: true;
+            glyph: "\u{E768}";
+            title: "Media keys control AirPlay";
+            description: "Play/Pause, Next, Previous and Stop, the Windows media flyout and headset buttons, while AirPlay plays";
+            Toggle { label: "Media keys control AirPlay"; checked: State.player.media-keys; toggled(on) => { Do.set-bool("app/mediaKeys", on); } }
+        }
+        Row {
+            glyph: "\u{E765}";
+            title: "Hotkeys";
+            description: "Ctrl+Alt+M shows or hides the mini player; Ctrl+Alt+Up and Ctrl+Alt+Down change the AirPlay volume";
+            Toggle { label: "Hotkeys"; checked: State.player.hotkeys; toggled(on) => { Do.set-bool("app/hotkeys", on); } }
+        }
+        Row {
+            glyph: "\u{E767}";
+            title: "Volume keys change the AirPlay volume";
+            description: "Only while AirPlay audio is received; otherwise they stay with Windows. Uses a keyboard hook, which some games don't like";
+            Toggle { label: "Volume keys change the AirPlay volume"; checked: State.player.volume-keys; toggled(on) => { Do.set-bool("app/volumeKeys", on); } }
+        }
+    }
+}
+
+component Updates inherits Page {
+    title: "Updates";
+    Card {
+        Row { first: true; glyph: "\u{E895}"; title: "Tapline " + State.version + " (Rust test version)"; description: State.update-text; }
+    }
+}
+
+component Advanced inherits Page {
+    title: "Advanced";
+    Card {
+        Row {
+            first: true;
+            glyph: "\u{E823}";
+            title: "Buffering";
+            description: "More buffer is steadier on weak Wi-Fi, less reacts faster (AirPlay 1). A change applies fully from the next connection";
+            Choice {
+                width: 200px;
+                label: "Buffering";
+                enabled: State.connected;
+                options: ["Minimal", "Balanced", "Stable"];
+                index: State.receiver.latency == "minimal" ? 0 : State.receiver.latency == "stable" ? 2 : 1;
+                selected(index) => { Do.set-text("receiver/speakers.latency", ["minimal", "balanced", "stable"][index]); }
+            }
+        }
+        Row {
+            glyph: "\u{E916}";
+            title: "OBS feed timing";
+            description: "\"Low latency\" plays as soon as audio arrives";
+            Choice {
+                width: 200px;
+                label: "OBS feed timing";
+                enabled: State.connected;
+                options: ["Same as speakers", "Low latency"];
+                index: State.receiver.obs-timing == "low-latency" ? 1 : 0;
+                selected(index) => { Do.set-text("receiver/obs.timing", ["speakers", "low-latency"][index]); }
+            }
+        }
+        Row {
+            glyph: "\u{E72E}";
+            title: "Exclusive speaker mode";
+            description: "Bit-perfect, blocks other apps' sound";
+            Toggle { label: "Exclusive speaker mode"; enabled: State.connected; checked: State.receiver.exclusive; toggled(on) => { Do.set-bool("receiver/speakers.exclusive", on); } }
+        }
+    }
+    Section { title: "Health checks"; }
+    Card {
+        for item[index] in State.health: Row {
+            first: index == 0;
+            glyph: item.ok ? "\u{E73E}" : "\u{E7BA}";
+            title: item.label;
+            description: item.detail;
+            if item.can-make-private: Btn { text: "Make private"; primary: true; clicked => { Do.run("make-private", ""); } }
+            if !item.can-make-private: Pill { text: item.ok ? "OK" : "Check"; kind: item.ok ? "good" : "caution"; }
+        }
+    }
+    Card {
+        Row {
+            first: true;
+            glyph: "\u{E8B7}";
+            title: "Logs";
+            description: State.log-dir;
+            Btn { text: "Open folder"; clicked => { Do.run("logs", ""); } }
+        }
+    }
+}
+
+component NavItem inherits Rectangle {
+    in property <string> glyph;
+    in property <string> text;
+    in property <string> page;
+    property <bool> current: State.page == page;
+    height: 36px;
+    border-radius: 4px;
+    background: current || area.has-hover ? Theme.hover : transparent;
+    accessible-role: tab;
+    accessible-label: text;
+    accessible-item-selected: current;
+    accessible-action-default => { State.page = root.page; }
+    if root.current: Rectangle { x: 0; width: 3px; height: 16px; border-radius: 1.5px; background: Theme.accent; }
+    HorizontalLayout {
+        padding-left: 12px;
+        spacing: 16px;
+        alignment: start;
+        Icon { glyph: root.glyph; }
+        Text { text: root.text; color: Theme.text; vertical-alignment: center; accessible-role: none; }
+    }
+    area := TouchArea { clicked => { State.page = root.page; } }
+}
+
+component Dialog inherits Rectangle {
+    background: #00000066;
+    property <bool> asks: State.dialog != "message";
+    function confirm() {
+        if (State.dialog == "add") {
+            Do.run("add-receiver", name.typed);
+        } else if (State.dialog == "remove") {
+            Do.run("remove-receiver", "");
+        }
+        State.dialog = "";
+    }
+    init => {
+        if (State.dialog == "add") {
+            name.take-focus();
+        } else {
+            keys.focus();
+        }
+    }
+    TouchArea { }
+    keys := FocusScope {
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                State.dialog = "";
+                return accept;
+            }
+            reject
+        }
+        Rectangle {
+            width: 440px;
+            height: box.preferred-height;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.line;
+            background: Theme.card;
+            box := VerticalLayout {
+                padding: 24px;
+                spacing: 14px;
+                Text {
+                    text: State.dialog == "add" ? "Add an AirPlay receiver" : State.dialog == "remove" ? "Remove \"" + State.receiver.name + "\"?" : "Tapline";
+                    font-size: 20px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: State.dialog == "add" ? "iPhones and Macs list it under this name. It gets its own speakers and its own OBS feed (pick it in the Tapline AirPlay source in OBS)."
+                        : State.dialog == "remove" ? "It disappears from the AirPlay list, and OBS sources that use it go quiet. Its settings are deleted."
+                        : State.dialog-text;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+                name := Field {
+                    visible: State.dialog == "add";
+                    height: self.visible ? 32px : 0px;
+                    label: "Name";
+                    placeholder: "For example: Studio";
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    if root.asks: Btn { primary: true; text: State.dialog == "add" ? "Add" : "Remove"; clicked => { root.confirm(); } }
+                    Btn { text: root.asks ? "Cancel" : "OK"; clicked => { State.dialog = ""; } }
+                }
+            }
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Tapline (Rust test version)";
+    icon: @image-url("assets/Tapline.png");
+    background: Theme.pane;
+    default-font-family: "Segoe UI Variable Text";
+    default-font-size: 14px;
+    preferred-width: 1040px;
+    preferred-height: 760px;
+    min-width: 760px;
+    min-height: 480px;
+    HorizontalLayout {
+        VerticalLayout {
+            width: 208px;
+            padding: 4px;
+            padding-top: 8px;
+            spacing: 4px;
+            alignment: start;
+            NavItem { glyph: "\u{E80F}"; text: "Overview"; page: "overview"; }
+            NavItem { glyph: "\u{E767}"; text: "Audio routing"; page: "routing"; }
+            NavItem { glyph: "\u{E714}"; text: "OBS Studio"; page: "obs"; }
+            NavItem { glyph: "\u{E8AF}"; text: "Receiver"; page: "receiver"; }
+            NavItem { glyph: "\u{E72D}"; text: "Song sharing"; page: "share"; }
+            NavItem { glyph: "\u{E768}"; text: "Player"; page: "player"; }
+            NavItem { glyph: "\u{E895}"; text: "Updates"; page: "updates"; }
+            NavItem { glyph: "\u{E713}"; text: "Advanced"; page: "advanced"; }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Theme.page;
+            border-top-left-radius: 8px;
+            clip: true;
+            VerticalLayout {
+                if !State.connected: VerticalLayout {
+                    padding: 26px;
+                    padding-top: 8px;
+                    padding-bottom: 0px;
+                    Notice {
+                        title: "The Tapline service is not running";
+                        text: State.service-note != "" ? State.service-note : "Settings can't be changed until it runs again.";
+                        button: "Start service";
+                        clicked => { Do.run("start-service", ""); }
+                    }
+                }
+                scroll := ScrollView {
+                    vertical-stretch: 1;
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: self.visible-width;
+                    property <string> page: State.page;
+                    changed page => { self.content-y = 0px; Do.run("page", State.page); }
+                    HorizontalLayout {
+                        padding: 26px;
+                        padding-top: 18px;
+                        width: min(scroll.visible-width, 952px);
+                        if State.page == "overview": Overview { }
+                        if State.page == "routing": Routing { }
+                        if State.page == "obs": Obs { }
+                        if State.page == "receiver": Receiver { }
+                        if State.page == "share": Share { }
+                        if State.page == "player": Player { }
+                        if State.page == "updates": Updates { }
+                        if State.page == "advanced": Advanced { }
+                        // the receiver the page shows, on the line of its title
+                        if State.page != "obs" && State.page != "player" && State.page != "updates": Rectangle {
+                            width: 0px;
+                            HorizontalLayout {
+                                x: -self.width;
+                                y: 0px;
+                                height: 32px;
+                                width: 300px;
+                                spacing: 8px;
+                                Choice {
+                                    horizontal-stretch: 1;
+                                    label: "Receiver";
+                                    enabled: State.connected;
+                                    options: State.receivers;
+                                    index: State.selected;
+                                    selected(index) => { Do.select-receiver(index); }
+                                }
+                                Btn { glyph: "\u{E710}"; label: "Add a receiver"; enabled: State.connected && State.can-add; clicked => { State.dialog = "add"; } }
+                                Btn { glyph: "\u{E74D}"; label: "Remove this receiver"; enabled: State.connected && State.can-remove; clicked => { State.dialog = "remove"; } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if State.dialog != "": Dialog { }
+}

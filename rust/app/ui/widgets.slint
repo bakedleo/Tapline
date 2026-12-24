@@ -1,0 +1,475 @@
+// The controls of all windows: Windows 11's look in Tapline's green.
+
+import { ComboBox, LineEdit, Palette } from "std-widgets.slint";
+
+export global Theme {
+    /// Windows 10 has the same symbols in another font.
+    in property <string> icon-font: "Segoe Fluent Icons";
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    /// Another theme than that of Windows.
+    public function use-dark(on: bool) { Palette.color-scheme = on ? ColorScheme.dark : ColorScheme.light; }
+    out property <color> text: dark ? #ffffff : #1b1b1b;
+    out property <color> dim: dark ? #c9c9c9 : #5f5f5f;
+    out property <color> disabled: dark ? #6f6f6f : #a3a3a3;
+    out property <color> accent: dark ? #3ecf97 : #00875a;
+    out property <color> accent-hover: dark ? #5bdcaa : #1f9f70;
+    out property <color> accent-pressed: dark ? #2fb381 : #00704a;
+    out property <color> on-accent: dark ? #10241b : #ffffff;
+    out property <color> page: dark ? #272727 : #f9f9f9;
+    out property <color> pane: dark ? #202020 : #f3f3f3;
+    out property <color> card: dark ? #323232 : #fdfdfd;
+    out property <color> line: dark ? #434343 : #e5e5e5;
+    out property <color> control: dark ? #3b3b3b : #ffffff;
+    out property <color> control-line: dark ? #505050 : #d2d2d2;
+    out property <color> hover: dark ? #ffffff12 : #0000000a;
+    out property <color> track: dark ? #9a9a9a : #8a8a8a;
+    out property <color> good: dark ? #393d1b : #dff6dd;
+    out property <color> caution: dark ? #433519 : #fff4ce;
+    out property <color> caution-text: dark ? #fce100 : #9d5d00;
+}
+
+export component Icon inherits Text {
+    in property <string> glyph;
+    in property <length> size: 16px;
+    text: glyph;
+    font-family: Theme.icon-font;
+    font-size: size;
+    color: Theme.text;
+    vertical-alignment: center;
+    horizontal-alignment: center;
+    accessible-role: none;
+}
+
+/// What a button does with the mouse and the keyboard.
+component Pressable inherits FocusScope {
+    in property <string> label;
+    in property <bool> checkable;
+    in property <bool> checked;
+    out property <bool> hover: area.has-hover && root.enabled;
+    out property <bool> pressed: area.pressed && root.enabled;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: root.enabled;
+    accessible-checkable: checkable;
+    accessible-checked: checked;
+    accessible-action-default => { root.clicked(); }
+    key-pressed(event) => {
+        if (event.text == " " || event.text == Key.Return) {
+            root.clicked();
+            return accept;
+        }
+        reject
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    if root.has-focus: Rectangle {
+        border-width: 2px;
+        border-color: Theme.text;
+        border-radius: 5px;
+    }
+}
+
+export component Btn inherits Rectangle {
+    in property <string> text;
+    in property <string> glyph;
+    in property <string> label: text;
+    in property <bool> enabled: true;
+    in property <bool> primary;
+    /// No background until the mouse is over it.
+    in property <bool> plain;
+    in property <color> ink: !enabled ? Theme.disabled : primary ? Theme.on-accent : Theme.text;
+    in property <length> icon-size: 16px;
+    in property <length> font-size: 14px;
+    callback clicked();
+    min-height: 32px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: 4px;
+    border-width: plain || (primary && enabled) ? 0px : 1px;
+    border-color: Theme.control-line;
+    background: plain ? (area.hover ? Theme.hover : transparent)
+        : !enabled ? Theme.hover
+        : primary ? (area.pressed ? Theme.accent-pressed : area.hover ? Theme.accent-hover : Theme.accent)
+        : area.hover ? Theme.control.mix(Theme.pane, 0.5) : Theme.control;
+    HorizontalLayout {
+        padding-left: root.text == "" ? 8px : 12px;
+        padding-right: self.padding-left;
+        spacing: 8px;
+        alignment: center;
+        if root.glyph != "": Icon {
+            glyph: root.glyph;
+            size: root.icon-size;
+            color: root.ink;
+        }
+        if root.text != "": Text {
+            text: root.text;
+            font-size: root.font-size;
+            color: root.ink;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    area := Pressable {
+        label: root.label;
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// Shows `checked`; the owner of the value changes it on `toggled`.
+export component Toggle inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback toggled(bool);
+    width: 40px;
+    height: 20px;
+    Rectangle {
+        border-radius: 10px;
+        border-width: root.checked ? 0px : 1px;
+        border-color: root.enabled ? Theme.track : Theme.disabled;
+        background: root.checked ? (root.enabled ? Theme.accent : Theme.disabled) : transparent;
+    }
+    Rectangle {
+        x: root.checked ? root.width - self.width - 4px : 4px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: root.checked ? Theme.on-accent : root.enabled ? Theme.dim : Theme.disabled;
+        animate x { duration: 100ms; easing: ease-out; }
+    }
+    Pressable {
+        label: root.label;
+        enabled: root.enabled;
+        checkable: true;
+        accessible-role: switch;
+        checked: root.checked;
+        clicked => { root.toggled(!root.checked); }
+    }
+}
+
+/// Shows `value`; the owner of the value changes it on `moved`. `released` comes once at the end.
+export component Slide inherits FocusScope {
+    in property <float> value;
+    in property <float> minimum: 0;
+    in property <float> maximum: 100;
+    in property <float> step: 1;
+    in property <string> label;
+    in property <color> accent: root.enabled ? Theme.accent : Theme.disabled;
+    in property <color> track: Theme.track;
+    in property <color> thumb-ring: Theme.control;
+    in property <length> outline;
+    in property <color> outline-color: black;
+    out property <bool> held: area.pressed;
+    /// Where the thumb is: at the mouse while it is held.
+    out property <float> shown: held ? dragged : value;
+    property <float> dragged;
+    property <length> way: max(1px, root.width - 16px);
+    property <float> share: maximum > minimum ? clamp((shown - minimum) / (maximum - minimum), 0, 1) : 0;
+    callback moved(float);
+    callback released(float);
+    min-width: 60px;
+    min-height: 24px;
+    preferred-height: 32px;
+    horizontal-stretch: 1;
+    accessible-role: slider;
+    accessible-label: label;
+    accessible-enabled: root.enabled;
+    accessible-value: shown;
+    accessible-value-minimum: minimum;
+    accessible-value-maximum: maximum;
+    accessible-value-step: step;
+    accessible-action-increment => { root.set(root.value + root.step); }
+    accessible-action-decrement => { root.set(root.value - root.step); }
+    function set(to: float) {
+        root.moved(clamp(to, root.minimum, root.maximum));
+        root.released(clamp(to, root.minimum, root.maximum));
+    }
+    function follow(x: length) {
+        root.dragged = clamp(root.minimum + round((x - 8px) / root.way * (root.maximum - root.minimum) / root.step) * root.step, root.minimum, root.maximum);
+    }
+    key-pressed(event) => {
+        if (event.text == Key.LeftArrow || event.text == Key.DownArrow) {
+            root.set(root.value - root.step);
+            return accept;
+        }
+        if (event.text == Key.RightArrow || event.text == Key.UpArrow) {
+            root.set(root.value + root.step);
+            return accept;
+        }
+        reject
+    }
+    if root.outline > 0px: Rectangle {
+        x: 8px - root.outline;
+        width: root.way + 2 * root.outline;
+        height: 4px + 2 * root.outline;
+        border-radius: self.height / 2;
+        background: root.outline-color;
+    }
+    if root.outline > 0px: Rectangle {
+        x: thumb.x - root.outline;
+        width: thumb.width + 2 * root.outline;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: root.outline-color;
+    }
+    Rectangle {
+        x: 8px;
+        width: root.way;
+        height: 4px;
+        border-radius: 2px;
+        background: root.track;
+    }
+    Rectangle {
+        x: 8px;
+        width: root.way * root.share;
+        height: 4px;
+        border-radius: 2px;
+        background: root.accent;
+    }
+    thumb := Rectangle {
+        x: root.way * root.share;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: root.thumb-ring;
+        border-width: 1px;
+        border-color: root.has-focus ? Theme.text : Theme.line;
+        Rectangle {
+            width: area.has-hover ? 12px : 10px;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: root.accent;
+        }
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left) {
+                if (event.kind == PointerEventKind.down) {
+                    root.follow(self.mouse-x);
+                    root.moved(root.dragged);
+                } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                    root.released(root.dragged);
+                }
+            }
+        }
+        moved => {
+            root.follow(self.mouse-x);
+            root.moved(root.dragged);
+        }
+    }
+}
+
+export component Meter inherits Rectangle {
+    /// 0 to 1
+    in property <float> value;
+    min-width: 40px;
+    height: 4px;
+    Rectangle {
+        border-radius: 2px;
+        background: Theme.track;
+        opacity: 0.5;
+    }
+    Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.value, 0, 1);
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+}
+
+export component Pill inherits Rectangle {
+    in property <string> text;
+    in property <string> kind; // good, caution or neutral
+    border-radius: 10px;
+    height: 20px;
+    horizontal-stretch: 0;
+    max-width: label.preferred-width + 16px;
+    background: kind == "good" ? Theme.good : kind == "caution" ? Theme.caution : Theme.hover;
+    border-width: kind == "neutral" ? 1px : 0px;
+    border-color: Theme.line;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        label := Text {
+            text: root.text;
+            font-size: 12px;
+            font-weight: 600;
+            color: Theme.text;
+            vertical-alignment: center;
+        }
+    }
+}
+
+/// An album cover, or the Tapline logo when there is none.
+export component Cover inherits Rectangle {
+    in property <image> picture;
+    in property <length> outline;
+    in property <color> outline-color: black;
+    if root.outline > 0px: Rectangle {
+        width: root.width + 2 * root.outline;
+        height: root.height + 2 * root.outline;
+        border-radius: 6px + root.outline;
+        background: root.outline-color;
+    }
+    Rectangle {
+        border-radius: 6px;
+        clip: true;
+        background: root.outline > 0px ? Theme.pane : Theme.hover;
+        if root.picture.width == 0: Image {
+            source: @image-url("assets/Tapline.png");
+            width: root.width / 2;
+            height: self.width;
+            opacity: 0.6;
+        }
+        if root.picture.width > 0: Image {
+            source: root.picture;
+            width: 100%;
+            height: 100%;
+            image-fit: cover;
+        }
+    }
+}
+
+export component Card inherits Rectangle {
+    border-radius: 7px;
+    border-width: 1px;
+    border-color: Theme.line;
+    background: Theme.card;
+    vertical-stretch: 0;
+    VerticalLayout {
+        @children
+    }
+}
+
+export component Section inherits VerticalLayout {
+    in property <string> title;
+    padding-top: 12px;
+    padding-bottom: 2px;
+    Text {
+        text: root.title;
+        font-weight: 600;
+        color: Theme.text;
+    }
+}
+
+/// One row of a card: an icon, a title, a grey description, and the control on the right.
+export component Row inherits Rectangle {
+    in property <string> glyph;
+    in property <string> title;
+    in property <string> description;
+    in property <bool> first;
+    vertical-stretch: 0;
+    // (the layouts alone cut off a text of several lines)
+    min-height: max(60px, name.preferred-height + (root.description != "" ? about.preferred-height : 0px) + 24px);
+    if !root.first: Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.line;
+    }
+    HorizontalLayout {
+        padding: 12px;
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 14px;
+        if root.glyph != "": Icon {
+            glyph: root.glyph;
+            size: 18px;
+            width: 20px;
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            name := Text {
+                text: root.title;
+                font-weight: 500;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+            about := Text {
+                text: root.description;
+                visible: root.description != "";
+                height: self.visible ? self.preferred-height : 0px;
+                font-size: 12.5px;
+                color: Theme.dim;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                @children
+            }
+        }
+    }
+}
+
+/// Shows `index`; the owner of the value changes it on `selected`.
+export component Choice inherits Rectangle {
+    in property <[string]> options;
+    in property <int> index;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback selected(int);
+    height: 32px;
+    // (the box sets its own index, which would end a binding)
+    changed index => { box.current-index = root.index; }
+    changed options => { box.current-index = root.index; }
+    init => { box.current-index = root.index; }
+    box := ComboBox {
+        width: 100%;
+        height: 100%;
+        model: root.options;
+        enabled: root.enabled;
+        accessible-label: root.label;
+        selected => {
+            if (box.current-index != root.index) {
+                root.selected(box.current-index);
+            }
+        }
+    }
+}
+
+/// Shows `text`; `committed` comes with Enter, or when the focus leaves a changed text.
+export component Field inherits Rectangle {
+    in property <string> text;
+    in property <string> placeholder;
+    in property <bool> enabled: true;
+    in property <bool> password;
+    in property <string> label;
+    out property <string> typed: edit.text;
+    callback committed(string);
+    height: 32px;
+    public function take-focus() { edit.focus(); }
+    function commit() {
+        if (edit.text != root.text) {
+            root.committed(edit.text);
+            if (root.password) {
+                edit.text = "";
+            }
+        }
+    }
+    changed text => { edit.text = root.text; }
+    init => { edit.text = root.text; }
+    edit := LineEdit {
+        width: 100%;
+        height: 100%;
+        enabled: root.enabled;
+        placeholder-text: root.placeholder;
+        input-type: root.password ? InputType.password : InputType.text;
+        accessible-label: root.label;
+        accepted => { root.commit(); }
+        changed has-focus => {
+            if (!self.has-focus) {
+                root.commit();
+            }
+        }
+    }
+}

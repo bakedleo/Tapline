@@ -1,0 +1,478 @@
+// A simulated AirPlay sender, to test the receiver without an iPhone. It shares no code with it.
+// Needs Node.js 20 or newer:
+//
+//   node sender.mjs [--host 127.0.0.1] [--port 5000] [--airplay1] [--seconds 10] [--lose 0]
+//                   [--no-skip] [--fast] [--quiet]
+//
+// AirPlay 2: transient pairing, encrypted control channel, a buffered ALAC stream, a song with a
+// cover, a pause, a skip to another song (new timeline) and the end. AirPlay 1: RTP over UDP, with
+// answers to requests for lost packets (`--lose N`: every Nth packet gets lost at first).
+// The tone: 440 Hz, then 660 Hz for the second song.
+
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
+import { createSocket } from "node:dgram";
+import { createConnection } from "node:net";
+import { setTimeout as sleep } from "node:timers/promises";
+
+const args = process.argv.slice(2);
+const has = (name) => args.includes(name);
+const option = (name, value) => (has(name) ? args[args.indexOf(name) + 1] : value);
+const HOST = option("--host", "127.0.0.1");
+const PORT = Number(option("--port", 5000));
+const SECONDS = Number(option("--seconds", 10));
+const LOSE = Number(option("--lose", 0));
+const print = has("--quiet") ? () => {} : console.log;
+const FRAMES = 352;
+const RATE = 44100;
+
+function check(ok, what) {
+    if (!ok) throw new Error(what);
+}
+
+// --- binary property lists ---
+
+function plist(value) {
+    const objects = [];
+    const add = (value) => {
+        const index = objects.push(null) - 1;
+        const head = (kind, count) =>
+            count < 15 ? Buffer.from([(kind << 4) | count]) : Buffer.from([(kind << 4) | 15, 0x11, count >> 8, count & 255]);
+        const refs = (list) => Buffer.from(list.flatMap((i) => [i >> 8, i & 255]));
+        let data;
+        if (typeof value === "boolean") data = Buffer.from([value ? 9 : 8]);
+        else if (typeof value === "number" || typeof value === "bigint") {
+            data = Buffer.alloc(9, 0x13);
+            data.writeBigInt64BE(BigInt.asIntN(64, BigInt(value)), 1);
+        } else if (Buffer.isBuffer(value)) data = Buffer.concat([head(4, value.length), value]);
+        else if (typeof value === "string") data = Buffer.concat([head(5, value.length), Buffer.from(value, "latin1")]);
+        else if (Array.isArray(value)) data = Buffer.concat([head(10, value.length), refs(value.map(add))]);
+        else {
+            const keys = Object.keys(value);
+            data = Buffer.concat([head(13, keys.length), refs(keys.map(add)), refs(Object.values(value).map(add))]);
+        }
+        objects[index] = data;
+        return index;
+    };
+    add(value);
+    const parts = [Buffer.from("bplist00")];
+    const table = Buffer.alloc(objects.length * 4);
+    let at = 8;
+    objects.forEach((data, i) => {
+        table.writeUInt32BE(at, i * 4);
+        parts.push(data);
+        at += data.length;
+    });
+    const trailer = Buffer.alloc(32);
+    trailer[6] = 4;
+    trailer[7] = 2;
+    trailer.writeBigUInt64BE(BigInt(objects.length), 8);
+    trailer.writeBigUInt64BE(BigInt(at), 24);
+    return Buffer.concat([...parts, table, trailer]);
+}
+
+function parsePlist(data) {
+    check(data.toString("latin1", 0, 8) === "bplist00", "no binary property list");
+    const number = (at, size) => {
+        let n = 0n;
+        for (const byte of data.subarray(at, at + size)) n = (n << 8n) | BigInt(byte);
+        return n <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(n) : n;
+    };
+    const end = data.length - 32;
+    const [offsetSize, refSize, table] = [data[end + 6], data[end + 7], number(end + 24, 8)];
+    const read = (index) => {
+        let at = number(table + index * offsetSize, offsetSize);
+        const [kind, low] = [data[at] >> 4, data[at] & 15];
+        at++;
+        if (kind === 0) return low === 9 ? true : low === 8 ? false : null;
+        if (kind === 1) return number(at, 1 << low);
+        if (kind === 2) return low === 3 ? data.readDoubleBE(at) : data.readFloatBE(at);
+        let count = low;
+        if (low === 15) {
+            const size = 1 << (data[at] & 15);
+            count = number(at + 1, size);
+            at += 1 + size;
+        }
+        const ref = (i) => read(number(at + i * refSize, refSize));
+        if (kind === 4) return data.subarray(at, at + count);
+        if (kind === 5) return data.toString("latin1", at, at + count);
+        if (kind === 6) return Buffer.from(data.subarray(at, at + count * 2)).swap16().toString("utf16le");
+        if (kind === 10) return Array.from({ length: count }, (_, i) => ref(i));
+        if (kind === 13) return Object.fromEntries(Array.from({ length: count }, (_, i) => [ref(i), ref(count + i)]));
+        throw new Error(`property list object ${kind}`);
+    };
+    return read(number(end + 16, 8));
+}
+
+// --- encryption ---
+
+const counterNonce = (n) => {
+    const nonce = Buffer.alloc(12);
+    nonce.writeBigUInt64LE(BigInt(n), 4);
+    return nonce;
+};
+
+function seal(key, nonce, data, aad) {
+    const cipher = createCipheriv("chacha20-poly1305", key, nonce, { authTagLength: 16 });
+    cipher.setAAD(aad, { plaintextLength: data.length });
+    return Buffer.concat([cipher.update(data), cipher.final(), cipher.getAuthTag()]);
+}
+
+function open(key, nonce, data, aad) {
+    const cipher = createDecipheriv("chacha20-poly1305", key, nonce, { authTagLength: 16 });
+    cipher.setAAD(aad, { plaintextLength: data.length - 16 });
+    cipher.setAuthTag(data.subarray(-16));
+    return Buffer.concat([cipher.update(data.subarray(0, -16)), cipher.final()]);
+}
+
+const sha = (...parts) => createHash("sha512").update(Buffer.concat(parts)).digest();
+const toNumber = (buffer) => BigInt(`0x${buffer.toString("hex")}`);
+const toBuffer = (n, size = 0) => {
+    const hex = n.toString(16);
+    return Buffer.from(hex.padStart(Math.max(size * 2, hex.length + (hex.length % 2)), "0"), "hex");
+};
+const power = (base, exponent, modulus) => {
+    let result = 1n;
+    for (base %= modulus; exponent > 0n; exponent >>= 1n, base = (base * base) % modulus) {
+        if (exponent & 1n) result = (result * base) % modulus;
+    }
+    return result;
+};
+// the 3072 bit group of RFC 3526, as SRP uses it
+const N = BigInt(
+    "0xFFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DDEF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7EDEE386BFB5A899FA5AE9F24117C4B1FE649286651ECE45B3DC2007CB8A163BF0598DA48361C55D39A69163FA8FD24CF5F83655D23DCA3AD961C62F356208552BB9ED529077096966D670C354E4ABC9804F1746C08CA18217C32905E462E36CE3BE39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9DE2BCBF6955817183995497CEA956AE515D2261898FA051015728E5A8AAAC42DAD33170D04507A33A85521ABDF1CBA64ECFB850458DBEF0A8AEA71575D060C7DB3970F85A6E1E4C7ABF5AE8CDB0933D71E8C94E04A25619DCEE3D2261AD2EE6BF12FFA06D98A0864D87602733EC86A64521F2B18177B200CBBE117577A615D6C770988C0BAD946E208E24FA074E5AB3143DB5BFCE0FD108E4B82D120A93AD2CAFFFFFFFFFFFFFFFF",
+);
+
+const tlv = (...items) =>
+    Buffer.concat(
+        items.flatMap(([type, value]) => {
+            const parts = [];
+            for (let i = 0; i === 0 || i < value.length; i += 255) {
+                const part = value.subarray(i, i + 255);
+                parts.push(Buffer.from([type, part.length]), part);
+            }
+            return parts;
+        }),
+    );
+
+function parseTlv(data) {
+    const result = {};
+    for (let i = 0; i < data.length; i += 2 + data[i + 1]) {
+        const part = data.subarray(i + 2, i + 2 + data[i + 1]);
+        result[data[i]] = Buffer.concat([result[data[i]] ?? Buffer.alloc(0), part]);
+    }
+    return result;
+}
+
+// --- the control connection ---
+
+const connect = (port) =>
+    new Promise((resolve, reject) => {
+        const socket = createConnection({ host: HOST, port }, () => resolve(socket));
+        socket.once("error", reject);
+        socket.setNoDelay();
+    });
+
+class Rtsp {
+    #raw = Buffer.alloc(0);
+    #plain = Buffer.alloc(0);
+    #cseq = 0;
+    #sent = 0;
+    #received = 0;
+    #wake = () => {};
+    keys;
+
+    static async open() {
+        const rtsp = new Rtsp();
+        rtsp.socket = await connect(PORT);
+        rtsp.socket.on("data", (data) => {
+            rtsp.#raw = Buffer.concat([rtsp.#raw, data]);
+            rtsp.#wake();
+        });
+        rtsp.socket.on("close", () => ((rtsp.closed = true), rtsp.#wake()));
+        return rtsp;
+    }
+
+    #decrypt() {
+        if (!this.keys) {
+            this.#plain = Buffer.concat([this.#plain, this.#raw]);
+            this.#raw = Buffer.alloc(0);
+        }
+        while (this.keys && this.#raw.length >= 2 && this.#raw.length >= this.#raw.readUInt16LE(0) + 18) {
+            const size = this.#raw.readUInt16LE(0) + 18;
+            const nonce = counterNonce(this.#received++);
+            const part = open(this.keys.read, nonce, this.#raw.subarray(2, size), this.#raw.subarray(0, 2));
+            this.#plain = Buffer.concat([this.#plain, part]);
+            this.#raw = this.#raw.subarray(size);
+        }
+    }
+
+    async request(method, path, { body = Buffer.alloc(0), type, headers = {}, expect = 200 } = {}) {
+        const lines = [
+            `${method} ${path} RTSP/1.0`,
+            `CSeq: ${++this.#cseq}`,
+            "User-Agent: AirPlay/550.10",
+            "DACP-ID: 1A2B3C4D5E6F7788",
+            "Active-Remote: 12345",
+            ...Object.entries(headers).map(([name, value]) => `${name}: ${value}`),
+            ...(type ? [`Content-Type: ${type}`] : []),
+            `Content-Length: ${body.length}`,
+        ];
+        let data = Buffer.concat([Buffer.from(`${lines.join("\r\n")}\r\n\r\n`), body]);
+        if (this.keys) {
+            const parts = [];
+            for (let i = 0; i < data.length; i += 1024) {
+                const part = data.subarray(i, i + 1024);
+                const size = Buffer.from([part.length & 255, part.length >> 8]);
+                parts.push(size, seal(this.keys.write, counterNonce(this.#sent++), part, size));
+            }
+            data = Buffer.concat(parts);
+        }
+        this.socket.write(data);
+        const timeout = Date.now() + 10_000;
+        for (;;) {
+            this.#decrypt();
+            const end = this.#plain.indexOf("\r\n\r\n");
+            if (end >= 0) {
+                const [status, ...rest] = this.#plain.toString("latin1", 0, end).split("\r\n");
+                const answers = Object.fromEntries(
+                    rest.map((line) => [line.slice(0, line.indexOf(":")).toLowerCase(), line.slice(line.indexOf(":") + 1).trim()]),
+                );
+                const size = Number(answers["content-length"] ?? 0);
+                if (this.#plain.length >= end + 4 + size) {
+                    const body = this.#plain.subarray(end + 4, end + 4 + size);
+                    this.#plain = this.#plain.subarray(end + 4 + size);
+                    const code = Number(status.split(" ")[1]);
+                    print(`  ${method} ${path} -> ${code}`);
+                    check(code === expect, `${method} ${path}: ${status}`);
+                    check(answers.cseq === String(this.#cseq), "another CSeq");
+                    return { headers: answers, body };
+                }
+            }
+            check(!this.closed, "the receiver closed the connection");
+            check(Date.now() < timeout, `no answer to ${method} ${path}`);
+            await new Promise((resolve) => {
+                this.#wake = resolve;
+                setTimeout(resolve, 500).unref();
+            });
+        }
+    }
+
+    async plist(method, value, path = "rtsp://127.0.0.1/1") {
+        const { body } = await this.request(method, path, { body: plist(value), type: "application/x-apple-binary-plist" });
+        return body.length ? parsePlist(body) : undefined;
+    }
+}
+
+async function pair(rtsp) {
+    const post = async (...items) =>
+        parseTlv((await rtsp.request("POST", "/pair-setup", { body: tlv(...items), type: "application/octet-stream" })).body);
+    const { 2: salt, 3: B } = await post([6, Buffer.from([1])], [0, Buffer.from([0])], [19, Buffer.from([0x10])]);
+    const a = toNumber(randomBytes(32));
+    const A = toBuffer(power(5n, a, N));
+    const pad = (value) => Buffer.concat([Buffer.alloc(384 - value.length), value]);
+    const g = Buffer.from([5]);
+    const k = toNumber(sha(toBuffer(N), pad(g)));
+    const u = toNumber(sha(pad(A), pad(B)));
+    const x = toNumber(sha(salt, sha(Buffer.from("Pair-Setup:3939"))));
+    const base = (((toNumber(B) - k * power(5n, x, N)) % N) + N) % N;
+    const K = sha(toBuffer(power(base, a + u * x, N)));
+    const mixed = sha(toBuffer(N)).map((byte, i) => byte ^ sha(g)[i]);
+    const proof = sha(mixed, sha(Buffer.from("Pair-Setup")), salt, A, B, K);
+    const answer = await post([6, Buffer.from([3])], [3, A], [4, proof]);
+    check(!answer[7], `pairing error ${answer[7]?.[0]}`);
+    check(answer[4]?.equals(sha(A, proof, K)), "the receiver's proof is wrong");
+    const key = (info) => Buffer.from(hkdfSync("sha512", K, "Control-Salt", info, 32));
+    rtsp.keys = { write: key("Control-Write-Encryption-Key"), read: key("Control-Read-Encryption-Key") };
+}
+
+// --- the songs ---
+
+/** A stereo ALAC frame which isn't compressed. */
+function alac(n, frequency) {
+    const out = Buffer.alloc(3 + FRAMES * 4 + 1);
+    let [bits, count, at] = [0, 0, 0];
+    const put = (value, size) => {
+        for (let i = size - 1; i >= 0; i--) {
+            bits = (bits << 1) | ((value >> i) & 1);
+            if (++count === 8) {
+                out[at++] = bits;
+                [bits, count] = [0, 0];
+            }
+        }
+    };
+    put(1, 3); // a pair of channels
+    put(0, 16);
+    put(1, 4); // no size, no extra bytes, not compressed
+    for (let i = 0; i < FRAMES; i++) {
+        const sample = Math.round(8000 * Math.sin((2 * Math.PI * frequency * (n * FRAMES + i)) / RATE)) & 0xffff;
+        put(sample, 16);
+        put(sample, 16);
+    }
+    put(7, 3);
+    while (count) put(0, 1);
+    return out.subarray(0, at);
+}
+
+function dmap(title, artist, album) {
+    const item = (code, value) => {
+        const size = Buffer.alloc(4);
+        size.writeUInt32BE(value.length);
+        return Buffer.concat([Buffer.from(code), size, value]);
+    };
+    const text = (code, value) => item(code, Buffer.from(value));
+    return item("mlit", Buffer.concat([text("minm", title), text("asar", artist), text("asal", album)]));
+}
+
+const PNG = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    "base64",
+);
+
+/** Also the volume, as they come together. */
+async function describe(rtsp, title, start, seconds, volume) {
+    const path = "rtsp://127.0.0.1/1";
+    const headers = { "RTP-Info": `rtptime=${start}` };
+    const set = (type, body) => rtsp.request("SET_PARAMETER", path, { type, headers, body: Buffer.from(body) });
+    await set("application/x-dmap-tagged", dmap(title, "Simulated sender", "Tests"));
+    await set("image/png", PNG);
+    await set("text/parameters", `progress: ${start}/${start}/${(start + seconds * RATE) >>> 0}\r\n`);
+    await set("text/parameters", `volume: ${volume.toFixed(6)}\r\n`);
+}
+
+// --- AirPlay 2 ---
+
+async function airplay2() {
+    const rtsp = await Rtsp.open();
+    const info = parsePlist((await rtsp.request("GET", "/info")).body);
+    print(`  "${info.name}", features ${BigInt(info.features).toString(16)}`);
+    check((BigInt(info.features) >> 38n) & 1n && (BigInt(info.features) >> 40n) & 1n, "no buffered audio or PTP");
+    await pair(rtsp);
+    const { eventPort } = await rtsp.plist("SETUP", {
+        timingProtocol: "PTP", groupUUID: "A-B", isMultiSelectAirPlay: true, deviceID: "AA:BB:CC:DD:EE:FF",
+        sessionUUID: "S-1", timingPeerInfo: { Addresses: ["127.0.0.1"], ID: "x" },
+    });
+    const events = await connect(eventPort);
+    events.on("error", () => {});
+    const key = randomBytes(32);
+    const { streams } = await rtsp.plist("SETUP", {
+        streams: [{
+            type: 103, ct: 2, audioFormat: 0x40000, spf: FRAMES, sr: RATE, shk: key, audioMode: "default",
+            controlPort: 0, clientID: "x", streamConnectionID: 1, supportsDynamicStreamID: true,
+        }],
+    });
+    const data = await connect(streams[0].dataPort);
+    data.on("error", () => {});
+    await rtsp.request("RECORD", "rtsp://127.0.0.1/1");
+    const play = (rate, rtpTime = 0) =>
+        rtsp.plist("SETRATEANCHORTIME", rate
+            ? { rate, rtpTime, networkTimeSecs: 0, networkTimeFrac: 0, networkTimeTimelineID: 0 }
+            : { rate });
+
+    let seq = 0;
+    /** As an iPhone does: a few seconds ahead, then as fast as it plays. */
+    const stream = async (start, seconds, frequency) => {
+        const begin = performance.now();
+        const count = Math.round((seconds * RATE) / FRAMES);
+        for (let n = 0; n < count; n++) {
+            const ahead = (n * FRAMES * 1000) / RATE - (performance.now() - begin);
+            if (ahead > 3000 && !has("--fast")) await sleep(50);
+            const header = Buffer.alloc(12);
+            header.writeUInt32BE((0x80000000 | seq) >>> 0, 0);
+            header.writeUInt32BE((start + n * FRAMES) >>> 0, 4);
+            header.writeUInt32BE(0xface, 8);
+            const nonce = counterNonce(seq++);
+            const packet = Buffer.concat([header, seal(key, nonce, alac(n, frequency), header.subarray(4)), nonce.subarray(4)]);
+            const size = Buffer.alloc(2);
+            size.writeUInt16BE(packet.length + 2);
+            if (!data.write(Buffer.concat([size, packet]))) await new Promise((resolve) => data.once("drain", resolve));
+        }
+        await sleep(Math.max(0, seconds * 1000 - (performance.now() - begin)));
+        return (start + count * FRAMES) >>> 0;
+    };
+    const half = has("--no-skip") ? SECONDS : SECONDS / 2;
+    await play(1, 0);
+    await describe(rtsp, "First song", 0, half, -10);
+    const end = await stream(0, half, 440);
+    if (!has("--no-skip")) {
+        await play(0);
+        await rtsp.plist("FLUSHBUFFERED", { flushUntilSeq: seq, flushUntilTS: end });
+        // the timestamps jump by more than 2^31, as iOS does it
+        await play(1, 0xc0000000);
+        await describe(rtsp, "Second song", 0xc0000000, half, -20);
+        await stream(0xc0000000, half, 660);
+    }
+    await rtsp.plist("TEARDOWN", { streams: [{ type: 103 }] });
+    await rtsp.request("TEARDOWN", "rtsp://127.0.0.1/1");
+    for (const socket of [data, events, rtsp.socket]) socket.destroy();
+}
+
+// --- AirPlay 1 ---
+
+async function airplay1() {
+    const rtsp = await Rtsp.open();
+    const path = "rtsp://127.0.0.1/1";
+    await rtsp.request("OPTIONS", "*", { headers: { "Apple-Challenge": randomBytes(16).toString("base64").replace(/=+$/, "") } })
+        .then(({ headers }) => check(headers["apple-response"], "no Apple-Response"));
+    const sdp = [
+        "v=0", "o=iTunes 1 0 IN IP4 127.0.0.1", "s=iTunes", "c=IN IP4 127.0.0.1", "t=0 0", "m=audio 0 RTP/AVP 96",
+        "a=rtpmap:96 AppleLossless", `a=fmtp:96 ${FRAMES} 0 16 40 10 14 2 255 0 0 ${RATE}`, "",
+    ];
+    await rtsp.request("ANNOUNCE", path, { body: Buffer.from(sdp.join("\r\n")), type: "application/sdp" });
+    const sockets = await Promise.all(
+        ["audio", "control", "timing"].map(
+            () => new Promise((resolve) => {
+                const socket = createSocket("udp4");
+                socket.bind(0, () => resolve(socket));
+            }),
+        ),
+    );
+    const [audio, control, timing] = sockets;
+    const { headers } = await rtsp.request("SETUP", path, {
+        headers: {
+            Transport: `RTP/AVP/UDP;unicast;interleaved=0-1;mode=record;control_port=${control.address().port};timing_port=${timing.address().port}`,
+        },
+    });
+    const port = Number(/server_port=(\d+)/.exec(headers.transport)[1]);
+    const controlPort = Number(/control_port=(\d+)/.exec(headers.transport)?.[1] ?? port);
+    const sent = new Map();
+    let resent = 0;
+    const answer = (message, from) => {
+        if ((message[1] & 0x7f) !== 0x55) return;
+        for (let i = 0; i < message.readUInt16BE(6); i++) {
+            const packet = sent.get((message.readUInt16BE(4) + i) & 0xffff);
+            if (!packet) continue;
+            resent++;
+            control.send(Buffer.concat([Buffer.from([0x80, 0xd6, 0, 1]), packet]), from.port, from.address);
+        }
+    };
+    control.on("message", answer);
+    audio.on("message", answer);
+    await rtsp.request("RECORD", path, { headers: { Range: "npt=0-", "RTP-Info": "seq=100;rtptime=0" } });
+    await describe(rtsp, "Older song", 0, SECONDS, -10);
+    const begin = performance.now();
+    const count = Math.round((SECONDS * RATE) / FRAMES);
+    for (let n = 0; n < count; n++) {
+        const seq = (100 + n) & 0xffff;
+        const header = Buffer.alloc(12);
+        header[0] = 0x80;
+        header[1] = n ? 0x60 : 0xe0;
+        header.writeUInt16BE(seq, 2);
+        header.writeUInt32BE(n * FRAMES, 4);
+        const packet = Buffer.concat([header, alac(n, 440)]);
+        sent.set(seq, packet);
+        sent.delete((seq - 1000) & 0xffff);
+        if (!LOSE || n % LOSE !== LOSE - 1) audio.send(packet, port, HOST);
+        const ahead = (n * FRAMES * 1000) / RATE - (performance.now() - begin);
+        if (ahead > 5) await sleep(ahead);
+    }
+    await sleep(300);
+    print(`  sent again: ${resent} (control port ${controlPort})`);
+    check(!LOSE || resent > 0, "no packet was asked for again");
+    await rtsp.request("FLUSH", path, { headers: { "RTP-Info": `seq=${(100 + count) & 0xffff};rtptime=${count * FRAMES}` } });
+    await rtsp.request("TEARDOWN", path);
+    sockets.forEach((socket) => socket.close());
+    rtsp.socket.destroy();
+}
+
+await (has("--airplay1") ? airplay1() : airplay2());
+print("the session worked");
