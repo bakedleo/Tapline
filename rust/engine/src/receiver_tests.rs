@@ -51,6 +51,7 @@ fn config() -> ReceiverConfig {
         airplay2: true,
         password: String::new(),
         home: None,
+        relay: true,
     }
 }
 

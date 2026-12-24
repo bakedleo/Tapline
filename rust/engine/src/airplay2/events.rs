@@ -27,10 +27,12 @@ pub struct EventChannel {
     client: IpAddr,
 }
 
-fn command_request(command: &Plist) -> Vec<u8> {
+/// `stream`: the number of a remote control stream; 0: none.
+fn command_request(stream: u32, command: &Plist) -> Vec<u8> {
     let body = command.to_binary();
+    let stream = if stream == 0 { String::new() } else { format!("X-Apple-StreamID: {stream}\r\n") };
     let mut request = format!(
-        "POST /command RTSP/1.0\r\nContent-Length: {}\r\nContent-Type: application/x-apple-binary-plist\r\n\r\n",
+        "POST /command RTSP/1.0\r\nContent-Length: {}\r\n{stream}Content-Type: application/x-apple-binary-plist\r\n\r\n",
         body.len()
     )
     .into_bytes();
@@ -81,12 +83,12 @@ impl Link {
         }
     }
 
-    fn post(&mut self, command: &Plist) -> io::Result<u16> {
+    fn post(&mut self, stream: u32, command: &Plist) -> io::Result<u16> {
         // a late answer to the previous command isn't the one to this command
         while self.receive(None, &mut Vec::new())? {}
 
         let mut encrypted = Vec::new();
-        self.cipher.encrypt(&command_request(command), &mut encrypted);
+        self.cipher.encrypt(&command_request(stream, command), &mut encrypted);
         self.stream()?.write_all(&encrypted)?;
 
         let deadline = Instant::now() + RESPONSE_TIMEOUT;
@@ -133,8 +135,13 @@ impl EventChannel {
 
     /// Sends a command and waits for the answer: true if the sender takes it.
     pub fn post(&self, command: &Plist) -> bool {
+        self.post_to(0, command)
+    }
+
+    /// The same on a remote control stream.
+    pub fn post_to(&self, stream: u32, command: &Plist) -> bool {
         let mut link = self.link();
-        match link.post(command) {
+        match link.post(stream, command) {
             Ok(status) => {
                 log::debug!("AirPlay2: the sender answered a command with {status}");
                 (200..300).contains(&status)

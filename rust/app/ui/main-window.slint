@@ -241,6 +241,12 @@ component Receiver inherits Page {
             Toggle { label: "AirPlay 2"; enabled: State.connected; checked: State.receiver.airplay2; toggled(on) => { Do.set-bool("receiver/airplay2", on); } }
         }
         Row {
+            glyph: "\u{E8EA}";
+            title: "Other Apple devices";
+            description: "Your other iPhones, iPads and Macs see what plays here and can control it. Needs AirPlay 2";
+            Toggle { label: "Other Apple devices"; enabled: State.connected && State.receiver.airplay2; checked: State.receiver.relay; toggled(on) => { Do.set-bool("receiver/relay", on); } }
+        }
+        Row {
             glyph: "\u{E704}";
             title: "AirPlay 1 (classic)";
             description: "For older devices and apps";

@@ -11,6 +11,7 @@ pub mod playback;
 mod player;
 pub mod plist;
 pub mod ptp_clock;
+pub mod relay;
 pub mod secure_channel;
 pub mod session;
 pub mod srp;

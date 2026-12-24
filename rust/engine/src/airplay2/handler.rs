@@ -9,6 +9,7 @@ use super::home::{self, Controller, Home};
 use super::pairing::Pairing;
 use super::plist::Plist;
 use super::ptp_clock::{PtpClock, TimingPeers};
+use super::relay::{self, Relay};
 use super::session::{AUDIO_BUFFER_SIZE, Ap2Session, FlushRequest, NetworkClock, SessionParams, StreamType};
 use super::tlv8::Tlv8;
 use crate::airplay1::crypto::base64_encode;
@@ -17,7 +18,7 @@ use crate::receiver::ReceiverConfig;
 use crate::rtsp::{Request, Response};
 use crate::session::{AudioHost, AudioSession};
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicI32, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -32,7 +33,11 @@ const STATUS_AUDIO_CABLE_ATTACHED: u32 = 1 << 2;
 const STATUS_PASSWORD_REQUIRED: u32 = 1 << 7;
 /// It belongs to an Apple Home.
 const STATUS_IN_HOME: u32 = 1 << 10;
+/// Other devices can see and control what plays.
+const STATUS_SUPPORTS_RELAY: u32 = 1 << 11;
 const STATUS_SESSION_IS_ACTIVE: u32 = 1 << 17;
+/// The type of a remote control stream.
+const REMOTE_CONTROL_STREAM: i64 = 130;
 /// So many wrong passwords of an address, then it has to wait.
 const MAX_WRONG_PASSWORDS: u32 = 10;
 const WRONG_PASSWORD_WAIT: Duration = Duration::from_secs(60);
@@ -43,8 +48,9 @@ const PLIST_TYPE: &str = "application/x-apple-binary-plist";
 
 /// ALAC/44.1k/16, AAC-LC/44.1k
 const REALTIME_FORMATS: u64 = 0x40000 | 0x400000;
-/// + ALAC/48k/24, AAC-LC/48k
-const BUFFERED_FORMATS: u64 = REALTIME_FORMATS | 0x200000 | 0x800000;
+/// The same, although we could play 48k (ALAC 0x200000, AAC-LC 0x800000), too: an iPhone would use it, and
+/// begin a new stream with 44.1k, with a gap, as soon as a speaker which can't joins the group.
+const BUFFERED_FORMATS: u64 = REALTIME_FORMATS;
 
 pub type TxtRecords = Vec<(&'static str, String)>;
 
@@ -181,9 +187,19 @@ pub struct Ap2Connection {
     group: Group,
     details: String,
     timing_peers: Option<Arc<TimingPeers>>,
+    /// other devices may see and control what this sender plays
+    supports_relay: bool,
+    /// the connection is there for remote control only
+    controller: Option<relay::Controller>,
+    closing: Arc<AtomicBool>,
 }
 
 impl Ap2Connection {
+    /// Set when the connection should end.
+    pub fn closing(&self) -> Arc<AtomicBool> {
+        self.closing.clone()
+    }
+
     /// Once, after the pairing: everything after the current response is encrypted.
     pub fn take_encryption_secret(&mut self) -> Option<Vec<u8>> {
         self.pairing.take_encryption_secret()
@@ -205,6 +221,7 @@ pub struct Ap2Service {
     wrong_passwords: Mutex<Vec<(IpAddr, u32, Instant)>>,
     /// None: it can't be added to one
     home: Option<Arc<Home>>,
+    relay: Relay,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -282,6 +299,7 @@ impl Ap2Service {
             control: Arc::default(),
             active_sessions: AtomicI32::new(0),
             wrong_passwords: Mutex::default(),
+            relay: Relay::default(),
         }
     }
 
@@ -300,6 +318,9 @@ impl Ap2Service {
             group: Group::default(),
             details: String::new(),
             timing_peers: None,
+            supports_relay: false,
+            controller: None,
+            closing: Arc::default(),
         }
     }
 
@@ -326,15 +347,30 @@ impl Ap2Service {
         STATUS_AUDIO_CABLE_ATTACHED
             | if active { STATUS_SESSION_IS_ACTIVE } else { 0 }
             | if self.is_in_home() { STATUS_IN_HOME } else { 0 }
+            | if self.relay.has_sender() { STATUS_SUPPORTS_RELAY } else { 0 }
             | if self.config.password.is_empty() { 0 } else { STATUS_PASSWORD_REQUIRED }
     }
 
     /// The TXT records of the _airplay._tcp service: those of other makers' speakers. (Apple's own devices
     /// also tell the version of their system, for example.)
     pub fn airplay_records(&self) -> TxtRecords {
+        self.airplay_records_with(self.status_flags(), lock(&self.control).group.clone())
+    }
+
+    /// The records which are announced: those of a receiver nobody plays to. Windows can only change a
+    /// service by announcing it anew, and a clash with what the network still remembers of it gives it
+    /// another name, "Office (2)". The senders get the current state from /info.
+    pub fn announced_records(&self) -> TxtRecords {
+        self.airplay_records_with(self.idle_status_flags(), Group::default())
+    }
+
+    fn idle_status_flags(&self) -> u32 {
+        self.status_flags() & !(STATUS_SESSION_IS_ACTIVE | STATUS_SUPPORTS_RELAY)
+    }
+
+    fn airplay_records_with(&self, flags: u32, group: Group) -> TxtRecords {
         let identity = &self.config.identity;
         // multi-room: a receiver which plays with a group announces the group's id, else its own
-        let group = lock(&self.control).group.clone();
         let (group_id, leader) =
             if group.id.is_empty() { (&identity.pi, false) } else { (&group.id, group.contains_leader) };
         let serial = if self.home.is_some() { self.serial_number() } else { String::new() };
@@ -343,7 +379,7 @@ impl Ap2Service {
             ("deviceid", identity.device_id()),
             ("features", self.features_text()),
             ("rsf", "0x0".into()),
-            ("flags", format!("0x{:X}", self.status_flags())),
+            ("flags", format!("0x{flags:X}")),
             ("gid", group_id.clone()),
             ("gcgl", u8::from(leader).to_string()),
             ("model", self.config.model.clone()),
@@ -366,7 +402,7 @@ impl Ap2Service {
     pub fn raop_records(&self) -> TxtRecords {
         vec![
             ("ft", self.features_text()),
-            ("sf", format!("0x{:X}", self.status_flags())),
+            ("sf", format!("0x{:X}", self.idle_status_flags())),
             ("am", self.config.model.clone()),
             ("pk", self.config.identity.public_key_hex()),
             ("vn", "65537".into()),
@@ -542,6 +578,10 @@ impl Ap2Service {
         }
         connection.in_use = true;
         let status = match &*request.method {
+            "POST" if path == "/command" => {
+                self.command(connection, request, response);
+                Ok(())
+            }
             "POST" => {
                 let result = self.post(connection, path, &request.body, client, response);
                 if let Some(home) = self.home.as_ref().filter(|home| home.take_changed())
@@ -555,6 +595,13 @@ impl Ap2Service {
             "SETUP" => self.setup(connection, request, client, local, response),
             "RECORD" => {
                 response.headers.set("Audio-Latency", "0");
+                Ok(())
+            }
+            "TEARDOWN" if connection.controller.is_some() => {
+                let streams = read_dict(request).map(|t| t.get("streams").clone());
+                let stream = streams.as_ref().and_then(|s| s.as_array().first());
+                let id = stream.and_then(|s| s.get("streamID").as_uint()).and_then(|id| id.try_into().ok());
+                self.relay.end_stream(connection.id, id);
                 Ok(())
             }
             "TEARDOWN" => {
@@ -584,7 +631,20 @@ impl Ap2Service {
     pub fn connection_closed(&self, connection: &mut Ap2Connection) {
         self.end_session(connection);
         self.release_control(connection.id);
+        self.relay.end_stream(connection.id, None);
         connection.events = None;
+    }
+
+    /// Messages between the sender that plays and other devices that control it.
+    fn command(&self, connection: &Ap2Connection, request: &Request, response: &mut Response) {
+        let stream = request.headers.get("X-Apple-StreamID").parse().ok().filter(|&stream| stream > 0);
+        if let Some(controller) = &connection.controller {
+            self.relay.from_controller(connection.id, controller, stream.unwrap_or(1), &request.body);
+        } else if let Some(stream) = stream.filter(|_| self.relay.is_sender(connection.id)) {
+            self.relay.from_sender(stream, &request.body);
+            // (as an AirPort Express answers)
+            set_plist(response, &Plist::dict([]));
+        }
     }
 
     fn post(
@@ -609,7 +669,7 @@ impl Ap2Service {
                 };
                 Tlv8::decode(body).map(|body| home.handle(request, &body, connection.pairing.requester()))
             }
-            // feedback, command, audioMode: nothing to do; pair-pin-start: the sender asks for the
+            // feedback, audioMode: nothing to do; pair-pin-start: the sender asks for the
             // password then
             _ => return Ok(()),
         };
@@ -655,8 +715,16 @@ impl Ap2Service {
             400u16
         })?;
         if let Some(stream) = setup.get("streams").as_array().first() {
-            return self.setup_stream(connection, client, stream, response);
+            return match &mut connection.controller {
+                Some(controller) => Self::setup_control_stream(controller, stream, response),
+                None => self.setup_stream(connection, client, stream, response),
+            };
         }
+        if setup.get("isRemoteControlOnly").as_bool() == Some(true) {
+            return self.setup_controller(connection, client, response);
+        }
+        connection.supports_relay =
+            self.config.relay && setup.get("senderSupportsRelay").as_bool() == Some(true);
         // phase 1: timing and event channel
         // (for bug reports; the sender's name, device id and MAC address stay out)
         let text = |key| setup.get(key).as_str().to_owned();
@@ -713,6 +781,53 @@ impl Ap2Service {
             log::info!("AirPlay2: {client} checks in while another sender has the control");
         }
         set_plist(response, &answer);
+        Ok(())
+    }
+
+    /// The connection of a device that only wants to see and control what another one plays.
+    fn setup_controller(
+        &self,
+        connection: &mut Ap2Connection,
+        client: IpAddr,
+        response: &mut Response,
+    ) -> Result<(), u16> {
+        if connection.session.is_some() {
+            return Err(400);
+        }
+        log::debug!("AirPlay2: {client} connects for remote control only");
+        let failed = |e| {
+            log::error!("AirPlay2: can't set up a remote control connection: {e}");
+            500u16
+        };
+        let secret = connection.pairing.shared_secret().map(<[u8]>::to_vec);
+        let channel = connection.channel.clone();
+        // (one from before ends first)
+        connection.events = None;
+        let events = EventPort::open(client, secret, channel.clone(), Box::new(|_| {})).map_err(failed)?;
+        let controller = relay::Controller::new(channel, connection.closing.clone()).map_err(failed)?;
+        set_plist(response, &Plist::dict([("eventPort", events.port().into())]));
+        connection.events = Some(events);
+        connection.controller = Some(controller);
+        Ok(())
+    }
+
+    fn setup_control_stream(
+        controller: &mut relay::Controller,
+        stream: &Plist,
+        response: &mut Response,
+    ) -> Result<(), u16> {
+        let stream_type = stream.get("type").as_int().unwrap_or(0);
+        if stream_type != REMOTE_CONTROL_STREAM {
+            log::warn!("AirPlay2: stream type {stream_type} on a remote control connection");
+            return Err(501);
+        }
+        if stream.has("seed") {
+            // (its messages come on the control connection nevertheless)
+            log::info!("AirPlay2: a controller asks for a data channel, which we don't have");
+        }
+        let id = u64::from(controller.add_stream());
+        let answer = Plist::dict([("streamID", id.into()), ("type", stream_type.into())]);
+        set_plist(response, &Plist::dict([("streams", vec![answer].into())]));
         Ok(())
     }
 
@@ -856,6 +971,9 @@ impl Ap2Service {
                 Control { has_played: control.has_played || has_played, ..control },
             )
         };
+        let has_played = lock(&self.control).has_played;
+        let relayed = has_played && connection.supports_relay;
+        self.relay.set_sender(relayed.then(|| (connection.id, connection.channel.clone())));
         let Some(host) = self.host.upgrade() else { return };
         host.announcement_changed();
         if !connection.details.is_empty() {
@@ -879,6 +997,7 @@ impl Ap2Service {
     /// Another sender plays with AirPlay 1.
     pub fn forget_player(&self) {
         lock(&self.control).has_played = false;
+        self.relay.set_sender(None);
     }
 
     fn release_control(&self, connection: u64) {
@@ -889,6 +1008,7 @@ impl Ap2Service {
             }
             std::mem::take(&mut *control)
         };
+        self.relay.set_sender(None);
         if let Some((host, client)) = self.host.upgrade().zip(released.client) {
             host.remote_control(client, false);
             host.announcement_changed();

@@ -4,7 +4,7 @@
   installer/Tapline.wxs (upgrade code, folders, service, OBS plugin), so that each of the two replaces the
   other and the settings stay. Differences: no updater, and what is needed to go both ways:
   - REINSTALLMODE: this version's files replace those of 0.1.x whatever their versions are;
-  - the programs have a file version below 0.1.x (app/build.rs; the service has none), and the OBS plugin
+  - the programs have a file version below 0.1.x (see app/build.rs), and the OBS plugin
     is the released one: Windows Installer leaves out files which are older than the ones it finds, also
     when it is about to remove those.
 -->

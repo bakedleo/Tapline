@@ -180,6 +180,8 @@ pub struct RtspStream {
     stream: TcpStream,
     /// the connection ends soon after this is set
     stop: Arc<AtomicBool>,
+    /// only this connection should end
+    closing: Option<Arc<AtomicBool>>,
     channel: Option<SecureChannel>,
     /// received (and decrypted), not used yet
     buffer: Vec<u8>,
@@ -195,7 +197,12 @@ impl RtspStream {
         // (a sender in a pause may be silent for hours: Windows finds out whether it's still there)
         let keepalive = TcpKeepalive::new().with_time(KEEPALIVE).with_interval(KEEPALIVE / 10);
         SockRef::from(&stream).set_tcp_keepalive(&keepalive)?;
-        Ok(Self { stream, stop, channel: None, buffer: Vec::new() })
+        Ok(Self { stream, stop, closing: None, channel: None, buffer: Vec::new() })
+    }
+
+    /// The connection ends when this is set.
+    pub fn close_with(&mut self, closing: Arc<AtomicBool>) {
+        self.closing = Some(closing);
     }
 
     /// Everything from now on is encrypted.
@@ -208,7 +215,7 @@ impl RtspStream {
         let deadline = Instant::now() + timeout;
         let mut data = [0; 8192];
         let n = loop {
-            if self.stop.load(Acquire) {
+            if self.stop.load(Acquire) || self.closing.as_ref().is_some_and(|c| c.load(Acquire)) {
                 return Err(ReadError::Closed);
             }
             let left = deadline.saturating_duration_since(Instant::now());

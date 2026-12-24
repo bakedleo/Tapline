@@ -73,6 +73,7 @@ pub fn receiver(entry: &Value, devices: &Value) -> ui::ReceiverSettings {
         airplay2: is_on(&entry["airplay2"]),
         has_password: is_on(&entry["hasPassword"]),
         apple_home: is_on(&entry["appleHome"]),
+        relay: is_on(&entry["relay"]),
         in_home: is_on(&entry["inHome"]),
         device: outputs.chosen as i32,
         device_note: outputs.note.into(),

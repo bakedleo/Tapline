@@ -1,9 +1,6 @@
 //! Announces services in the network (multicast DNS), with the DNS client of Windows.
 
-use crate::net::interfaces;
-use socket2::{Domain, Protocol, Socket, Type};
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use windows::Win32::Foundation::{DNS_REQUEST_PENDING, ERROR_CANCELLED, ERROR_SUCCESS};
@@ -118,89 +115,6 @@ fn host_name() -> io::Result<String> {
     Ok(format!("{}.local", computer_name()?))
 }
 
-/// Appends a name; the first label may have dots.
-fn write_name(out: &mut Vec<u8>, labels: &[&str]) {
-    for label in labels {
-        let label = &label.as_bytes()[..label.len().min(63)];
-        out.push(label.len() as u8);
-        out.extend(label);
-    }
-    out.push(0);
-}
-
-/// The answer nobody has asked for which tells that a service has changed.
-fn announcement_packet(name: &str, host: &str, port: u16, records: &[(&str, String)]) -> Option<Vec<u8>> {
-    // "Office 2.0._airplay._tcp.local"
-    let (instance, kind) = name.split_at(name.rfind("._tcp.local").and_then(|end| name[..end].rfind("._"))?);
-    let kind: Vec<&str> = kind.trim_start_matches('.').split('.').collect();
-    let full: Vec<&str> = [instance].into_iter().chain(kind.iter().copied()).collect();
-    let mut packet = vec![0, 0, 0x84, 0, 0, 0, 0, 3, 0, 0, 0, 0];
-    let mut record = |labels: &[&str], kind: u16, class: u16, ttl: u32, data: Vec<u8>| {
-        write_name(&mut packet, labels);
-        packet.extend(kind.to_be_bytes());
-        packet.extend(class.to_be_bytes());
-        packet.extend(ttl.to_be_bytes());
-        packet.extend((data.len() as u16).to_be_bytes());
-        packet.extend(data);
-    };
-    let mut data = Vec::new();
-    write_name(&mut data, &full);
-    record(&kind, 12, 1, 4500, data);
-    // (class 0x8001: takes the place of the one before)
-    let mut data = [[0; 4].as_slice(), &port.to_be_bytes()].concat();
-    write_name(&mut data, &host.split('.').collect::<Vec<_>>());
-    record(&full, 33, 0x8001, 120, data);
-    let mut data = Vec::new();
-    for (key, value) in records {
-        let text = format!("{key}={value}");
-        write_text(&mut data, text.as_bytes());
-    }
-    record(&full, 16, 0x8001, 4500, data);
-    Some(packet)
-}
-
-fn write_text(out: &mut Vec<u8>, text: &[u8]) {
-    let text = &text[..text.len().min(255)];
-    out.push(text.len() as u8);
-    out.extend(text);
-}
-
-/// Sends a multicast DNS message on every interface.
-fn multicast(packet: &[u8]) -> io::Result<()> {
-    const PORT: u16 = 5353;
-    // (the port is shared with the DNS client of Windows)
-    let open = |domain, any: IpAddr| {
-        let socket = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
-        socket.set_reuse_address(true)?;
-        socket.bind(&SocketAddr::new(any, PORT).into())?;
-        io::Result::Ok(socket)
-    };
-    let v4 = open(Domain::IPV4, Ipv4Addr::UNSPECIFIED.into())?;
-    let v6 = open(Domain::IPV6, Ipv6Addr::UNSPECIFIED.into());
-    v4.set_multicast_ttl_v4(255)?;
-    for interface in interfaces()? {
-        for address in &interface.addresses {
-            if let IpAddr::V4(address) = address {
-                let group = SocketAddr::from((Ipv4Addr::new(224, 0, 0, 251), PORT));
-                let sent = v4.set_multicast_if_v4(address).and_then(|()| v4.send_to(packet, &group.into()));
-                if let Err(e) = sent {
-                    log::debug!("no multicast on an interface: {e}");
-                }
-            }
-        }
-        if let Ok(v6) = &v6
-            && interface.addresses.iter().any(IpAddr::is_ipv6)
-        {
-            let group = SocketAddr::from((Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0xfb), PORT));
-            let _ = v6
-                .set_multicast_hops_v6(255)
-                .and_then(|()| v6.set_multicast_if_v6(interface.index))
-                .and_then(|()| v6.send_to(packet, &group.into()));
-        }
-    }
-    Ok(())
-}
-
 impl Announcement {
     /// `name` is the full one, e.g. "Office._airplay._tcp.local".
     pub fn register(name: &str, port: u16, records: &[(&str, String)]) -> io::Result<Self> {
@@ -236,7 +150,13 @@ impl Announcement {
         }
         match context.wait(REGISTER_TIMEOUT) {
             // (the name has been changed if there is another service with it)
-            (Some(0), registered) => Ok(Self { instance: Some(registered.unwrap_or(instance)), port }),
+            (Some(0), registered) => {
+                let service = Self { instance: Some(registered.unwrap_or(instance)), port };
+                if let Some(given) = service.name().filter(|given| !given.eq_ignore_ascii_case(name)) {
+                    log::warn!("the name {name} is taken in the network, announced as {given}");
+                }
+                Ok(service)
+            }
             (Some(status), _) => Err(error(status)),
             (None, _) => {
                 log::warn!("no answer to the registration of {name} yet");
@@ -251,19 +171,11 @@ impl Announcement {
         self.instance.as_ref().and_then(|instance| unsafe { (*instance.0).pszInstanceName.to_string() }.ok())
     }
 
-    /// Announces other records. Windows can't change a service: it has to say goodbye and announce the
-    /// service again, which takes 0.8 s. Devices forget a service one second after its goodbye, unless
-    /// they hear of it again: that comes at once from here.
-    pub fn update(mut self, records: &[(&str, String)]) -> io::Result<Self> {
-        let name = self.name().ok_or(io::ErrorKind::InvalidData)?;
-        let packet = announcement_packet(&name, &host_name()?, self.port, records);
+    /// Announces other records: Windows can't change a service, it has to say goodbye and announce it again.
+    /// `name` is the one it is to have, not the one it got if that was taken.
+    pub fn update(mut self, name: &str, records: &[(&str, String)]) -> io::Result<Self> {
         self.deregister();
-        if let Some(packet) = packet
-            && let Err(e) = multicast(&packet)
-        {
-            log::debug!("can't multicast the change of a service: {e}");
-        }
-        Self::register(&name, self.port, records)
+        Self::register(name, self.port, records)
     }
 
     fn deregister(&mut self) {
@@ -336,21 +248,6 @@ pub fn resolve_port(name: &str, timeout: Duration) -> io::Result<u16> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn writes_announcements() {
-        let packet =
-            announcement_packet("A 2.0._x._tcp.local", "PC.local", 0x1234, &[("k", "v".into())]).unwrap();
-        let expected = [
-            b"\0\0\x84\0\0\0\0\x03\0\0\0\0".as_slice(),
-            b"\x02_x\x04_tcp\x05local\0\0\x0c\0\x01\0\0\x11\x94\0\x15\x05A 2.0\x02_x\x04_tcp\x05local\0",
-            b"\x05A 2.0\x02_x\x04_tcp\x05local\0\0\x21\x80\x01\0\0\0\x78\0\x10\0\0\0\0\x12\x34\x02PC\x05local\0",
-            b"\x05A 2.0\x02_x\x04_tcp\x05local\0\0\x10\x80\x01\0\0\x11\x94\0\x04\x03k=v",
-        ]
-        .concat();
-        assert_eq!(packet, expected);
-        assert!(announcement_packet("nonsense", "PC.local", 1, &[]).is_none());
-    }
-
     /// With a type no sender looks for.
     #[test]
     fn announces_and_resolves() {
@@ -362,7 +259,7 @@ mod tests {
             Err(e) => return eprintln!("skipped: this PC can't announce services ({e})"),
         };
         assert_eq!(resolve_port(&name, Duration::from_secs(5)).unwrap(), 5123);
-        let service = service.update(&[("a", "2".into())]).unwrap();
+        let service = service.update(&name, &[("a", "2".into())]).unwrap();
         assert_eq!(service.name().as_deref(), Some(&*name));
         assert_eq!(resolve_port(&name, Duration::from_secs(5)).unwrap(), 5123);
         drop(service);

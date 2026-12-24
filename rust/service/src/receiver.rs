@@ -51,6 +51,8 @@ fn defaults() -> Value {
         "password": "",
         // it can be added to an Apple Home
         "appleHome": false,
+        // other Apple devices see and control what plays
+        "relay": true,
         "speakers": {
             "device": "default",
             // what the app calls it while it's unplugged
@@ -504,7 +506,7 @@ impl Receiver {
                 if is_true(&entry["appleHome"]) { current["homeControllers"].clone() } else { "".into() };
             std::mem::replace(&mut *current, entry.clone())
         };
-        if ["name", "appearAs", "airplay1", "airplay2", "password", "appleHome"]
+        if ["name", "appearAs", "airplay1", "airplay2", "password", "appleHome", "relay"]
             .iter()
             .any(|&key| old[key] != entry[key])
         {
@@ -559,6 +561,7 @@ impl Receiver {
             airplay2,
             password,
             home,
+            relay: is_true(&entry["relay"]),
         };
         let volume = self.live.volume.load(Relaxed);
         let result = Engine::start(config, self.live.clone(), volume);

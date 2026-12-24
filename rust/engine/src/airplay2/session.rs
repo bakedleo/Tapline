@@ -161,6 +161,9 @@ pub(super) struct State {
     pub restart_pending: bool,
     flush: FlushTracker,
     last_received_seq: Option<u32>,
+    /// for the log: how many frames have come, and when the last one
+    received_frames: u64,
+    last_received_ns: i64,
     gaps: SequenceGapDetector,
     sync_logged: bool,
     /// after a pause: the first frame which hasn't been heard
@@ -196,6 +199,17 @@ pub(super) struct Shared {
 pub(super) type Guard<'a> = MutexGuard<'a, State>;
 
 impl State {
+    /// Whether the sender goes on sending, for the log.
+    fn describe_received(&self) -> String {
+        match self.received_frames {
+            0 => "nothing received yet".into(),
+            n => format!(
+                "{n} received, the last one {:.0} ms ago",
+                ms(local_time_ns() - self.last_received_ns)
+            ),
+        }
+    }
+
     pub fn is_flushed(&self, frame: &AudioFrame, kind: StreamType) -> bool {
         kind == StreamType::Buffered && self.flush.is_flushed(frame.seq)
     }
@@ -373,6 +387,8 @@ impl Shared {
             // What was on its way at a flush goes on in sequence, and is dropped up to the end of the flush. A
             // jump back is new audio, e.g. of a group of speakers after a pause.
             let before = state.last_received_seq.replace(frame.seq);
+            state.received_frames += 1;
+            state.last_received_ns = local_time_ns();
             let goes_back = before.is_some_and(|before| seq_diff(frame.seq, before) <= 0);
             if goes_back && !state.flush.is_empty() && state.flush.is_flushed(frame.seq) {
                 log::info!("AirPlay2: the sender goes back to packet {} after a flush", frame.seq);
@@ -692,11 +708,12 @@ impl Ap2Session {
         let due_in =
             state.anchor.as_ref().and_then(|a| self.shared.anchor_base(a)).map(|ns| ms(ns - local_time_ns()));
         log::info!(
-            "AirPlay2: rate {rate}, anchor rtp {:?} (due in {:.0} ms, clock {:016x}), {} frames queued",
+            "AirPlay2: rate {rate}, anchor rtp {:?} (due in {:.0} ms, clock {:016x}), {} frames queued, {}",
             state.anchor.map(|anchor| anchor.rtp),
             due_in.unwrap_or(0.),
             state.anchor.and_then(|anchor| anchor.network).map_or(0, |(_, clock)| clock),
-            state.queue.len()
+            state.queue.len(),
+            state.describe_received()
         );
         self.shared.wake.notify_all();
     }
@@ -738,11 +755,12 @@ impl Ap2Session {
             state.flush.on_frame(seq);
         }
         log::info!(
-            "AirPlay2: flush from {:?} until {:?} (last packet {:?}): {} of {before} queued frames dropped",
+            "AirPlay2: flush from {:?} until {:?} (last packet {:?}): {} of {before} queued frames dropped, {}",
             request.from_seq,
             request.until_seq,
             state.last_received_seq,
-            before - state.queue.len()
+            before - state.queue.len(),
+            state.describe_received()
         );
         self.shared.space.notify_all();
         self.shared.wake.notify_all();

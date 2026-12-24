@@ -1,10 +1,12 @@
+use super::super::events::tests::answer_command;
+use super::super::secure_channel::{SecureChannel, Side};
 use super::super::srp::SrpClient;
 use super::super::tlv8::{Tlv8, TlvError, TlvType};
 use super::*;
 use crate::output::pipe::AudioPipe;
 use crate::receiver::Identity;
 use crate::rtsp::Headers;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, TcpStream};
 use std::sync::atomic::AtomicUsize;
 
 const LOCAL: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -70,6 +72,7 @@ fn service_in(password: &str, home: Option<Vec<Controller>>) -> (Ap2Service, Arc
         airplay2: true,
         password: password.into(),
         home,
+        relay: true,
     };
     let host = Arc::new(Host::default());
     let weak: Weak<Host> = Arc::downgrade(&host);
@@ -131,13 +134,16 @@ fn describes_itself() {
 }
 
 #[test]
-fn group_and_session_are_announced() {
+fn group_and_session_are_told() {
     const GROUP: &str = "F1E2D3C4-B5A6-4798-8899-AABBCCDDEEFF";
     let (service, host) = service();
     let announced = || {
         let records = service.airplay_records();
-        let flags = record(&service.raop_records(), "sf");
-        assert_eq!(flags, record(&records, "flags"));
+        let flags = record(&records, "flags");
+        // (what's announced in the network stays the same)
+        let fixed = service.announced_records();
+        assert_eq!(record(&fixed, "gid"), service.config.identity.pi);
+        assert_eq!([record(&fixed, "flags"), record(&service.raop_records(), "sf")], ["0x4", "0x4"]);
         (record(&records, "gid"), record(&records, "gcgl"), flags)
     };
     let alone = (service.config.identity.pi.clone(), "0".to_owned(), "0x4".to_owned());
@@ -402,4 +408,105 @@ fn remote_commands() {
         Plist::from_binary(params.get("kMRMediaRemoteOptionDestinationDeviceUIDs").as_data()).unwrap();
     assert_eq!(archive.get("$objects").as_array()[2].as_str(), "GROUP");
     assert_eq!(create_uuid().as_bytes()[14], b'4');
+}
+
+/// Another device sees and controls what an iPhone plays.
+#[test]
+fn passes_messages_between_other_devices_and_the_sender() {
+    const OK: &str = "RTSP/1.0 200 OK\r\n\r\n";
+    let (service, _) = service();
+    let flags = || record(&service.airplay_records(), "flags");
+    let data = |bytes: &[u8]| Plist::dict([("params", Plist::dict([("data", bytes.to_vec().into())]))]);
+    let post = |connection: &mut Ap2Connection, stream: &str, bytes: &[u8]| {
+        let mut request = request("POST", "/command", Some(&data(bytes)));
+        request.headers.set("X-Apple-StreamID", stream);
+        assert_eq!(send(&service, connection, &request).0, 200);
+    };
+    let read = |(stream, cipher): &mut (TcpStream, SecureChannel), answer: &str| {
+        let (head, body) = answer_command(stream, cipher, answer);
+        let id = head.split("X-Apple-StreamID: ").nth(1).map(|rest| rest.lines().next().unwrap().to_owned());
+        (id.unwrap_or_default(), body)
+    };
+    // paired, and connected to the event port of phase 1
+    let connect = |id: u64, phase1: &Plist| {
+        let mut connection = service.connection(id);
+        assert_eq!(pair(&service, &mut connection, "3939"), Ok(()));
+        let (status, answer) = send(&service, &mut connection, &setup(phase1));
+        assert_eq!(status, 200);
+        let port = answer.get("eventPort").as_uint().unwrap() as u16;
+        let stream = TcpStream::connect((LOCAL, port)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let secret = connection.pairing.shared_secret().unwrap();
+        let events = (stream, SecureChannel::for_events(secret, Side::Accessory));
+        let start = Instant::now();
+        while current(&connection.channel).is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        (connection, events)
+    };
+    let sender = Plist::dict([("timingProtocol", "PTP".into()), ("senderSupportsRelay", true.into())]);
+    let controller = Plist::dict([("timingProtocol", "None".into()), ("isRemoteControlOnly", true.into())]);
+    let play = stream(&[("type", 103.into()), ("audioFormat", 0x40000.into())]);
+    let control = setup(&Plist::dict([("streams", vec![Plist::dict([("type", 130.into())])].into())]));
+
+    let (mut phone, mut phone_events) = connect(1, &sender);
+    assert_eq!(flags(), "0x4");
+    assert_eq!(send(&service, &mut phone, &play).0, 200);
+    assert_eq!(flags(), "0x20804");
+
+    let (mut pad, mut pad_events) = connect(2, &controller);
+    assert_eq!(service.control.lock().unwrap().owner, 1);
+    for id in 1..=2 {
+        let (_, answer) = send(&service, &mut pad, &control);
+        assert_eq!(answer.get("streams").as_array()[0].get("streamID").as_uint(), Some(id));
+    }
+    // every stream of the controller is a session of its own with the sender
+    for (stream, sender_stream) in [("1", 1), ("2", 2)] {
+        post(&mut pad, stream, b"hello");
+        let (id, create) = read(&mut phone_events, OK);
+        assert_eq!((&*id, create.get("type").as_str()), ("", "remoteConrolSessionCreate"));
+        assert_eq!(create.get("streamID").as_uint(), Some(sender_stream));
+        assert_eq!(read(&mut phone_events, OK), (sender_stream.to_string(), data(b"hello")));
+    }
+    post(&mut pad, "2", b"pause");
+    // (a refusal of the sender changes nothing)
+    assert_eq!(read(&mut phone_events, "RTSP/1.0 400 Bad\r\n\r\n"), ("2".into(), data(b"pause")));
+    post(&mut phone, "2", b"the song");
+    assert_eq!(read(&mut pad_events, OK), ("2".into(), data(b"the song")));
+    post(&mut phone, "9", b"for nobody");
+    assert!(!pad.closing().load(Acquire));
+
+    // the iPhone ends its stream in a longer pause, but stays connected
+    let teardown =
+        Plist::dict([("streams", vec![Plist::dict([("type", 103.into()), ("streamID", 1.into())])].into())]);
+    let teardown = request("TEARDOWN", "rtsp://127.0.0.1/1", Some(&teardown));
+    assert_eq!(send(&service, &mut phone, &teardown).0, 200);
+    assert_eq!(flags(), "0x804");
+    post(&mut pad, "1", b"play");
+    assert_eq!(read(&mut phone_events, OK), ("1".into(), data(b"play")));
+
+    // a controller that refuses a message has left
+    post(&mut phone, "1", b"news");
+    read(&mut pad_events, "RTSP/1.0 400 Bad\r\n\r\n");
+    let start = Instant::now();
+    while !pad.closing().load(Acquire) {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    service.connection_closed(&mut pad);
+
+    // the controllers go with the sender
+    let (mut watch, _watch_events) = connect(3, &controller);
+    send(&service, &mut watch, &control);
+    post(&mut watch, "1", b"hello");
+    assert!(!watch.closing().load(Acquire));
+    service.connection_closed(&mut phone);
+    assert!(watch.closing().load(Acquire));
+    assert_eq!(flags(), "0x4");
+
+    // a sender which doesn't take part
+    let (mut other, _other_events) = connect(4, &Plist::dict([("timingProtocol", "PTP".into())]));
+    send(&service, &mut other, &play);
+    assert_eq!(flags(), "0x20004");
 }

@@ -276,14 +276,16 @@ impl ClockTable {
         self.old_timelines.push(OldTimeline { id, clock_id, difference_ns: now.saturating_sub(before) });
     }
 
-    /// Whether the clock is asleep and is to be woken now; the priorities it announces.
+    /// Whether the clock is asleep and is to be woken now; the priorities it announces. Only one which has
+    /// never told its time: another one would leave its timeline for a moment, also while it's playing.
     pub fn sleeper(&mut self, clock_id: u64, now_ns: i64) -> Option<(u8, u8)> {
         let state = self.clocks.get_mut(&clock_id)?;
         let is_own_master = state.grandmaster_id == Some(clock_id);
+        let has_told_time = state.offset_ns.is_some() || state.last_update_ns != 0;
         let sleeps = state.announcements_without_sync >= ANNOUNCEMENTS_OF_SLEEPER
             || state.still_samples >= STILL_SAMPLES_OF_SLEEPER;
         let is_time = state.woken_ns.is_none_or(|at| now_ns - at >= WAKE_INTERVAL_NS);
-        (is_own_master && sleeps && is_time).then(|| {
+        (is_own_master && !has_told_time && sleeps && is_time).then(|| {
             state.woken_ns = Some(now_ns);
             state.priorities
         })
@@ -755,7 +757,8 @@ mod tests {
             table.on_message(&sync(5, 50_000), now);
         }
         assert_eq!(table.offset(5, now), offset);
-        assert!(table.sleeper(5, now).is_some());
+        // (it has told its time already: it isn't disturbed)
+        assert_eq!(table.sleeper(5, now), None);
         // and goes on
         table.on_message(&sync(5, 60_000), now);
         assert_eq!(table.offset(5, now), Some(60_000 - now));

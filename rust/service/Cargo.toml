@@ -42,3 +42,6 @@ windows = { version = "0.101", features = [
 ] }
 windows-service = "0.8"
 ctrlc = { version = "3", features = ["termination"] }
+
+[build-dependencies]
+winresource = "0.1"

@@ -73,6 +73,8 @@ pub struct ReceiverConfig {
     pub password: String,
     /// The devices of the Apple Home it's in; None: it can't be added to one.
     pub home: Option<Vec<Controller>>,
+    /// Other Apple devices see and control what an AirPlay 2 sender plays here.
+    pub relay: bool,
 }
 
 /// The sender which can be controlled.
@@ -591,6 +593,9 @@ impl Shared {
             if let Some(secret) = connection.airplay2.as_mut().and_then(Ap2Connection::take_encryption_secret)
             {
                 // the answer to the pairing was the last thing in plain text
+                if let Some(airplay2) = &connection.airplay2 {
+                    stream.close_with(airplay2.closing());
+                }
                 stream.encrypt(SecureChannel::for_control(&secret, Side::Accessory));
                 idle = self.timeouts.idle_airplay2;
             } else if idle == self.timeouts.first_request {
@@ -686,7 +691,7 @@ impl Shared {
         let raop = format!("{}@{name}._raop._tcp.local", hex(&identity.hw_address, ""));
         let mut services = vec![(raop, self.raop_records())];
         if self.config.airplay2 {
-            services.push((format!("{name}._airplay._tcp.local"), self.airplay2.airplay_records()));
+            services.push((format!("{name}._airplay._tcp.local"), self.airplay2.announced_records()));
         }
         services
     }
@@ -706,7 +711,7 @@ impl Shared {
                 continue;
             }
             let result = match published.service.take() {
-                Some(service) => service.update(&records),
+                Some(service) => service.update(&published.name, &records),
                 None => Announcement::register(&published.name, port, &records),
             };
             match result {

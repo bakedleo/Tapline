@@ -2,7 +2,7 @@
 // Needs Node.js 20 or newer:
 //
 //   node sender.mjs [--host 127.0.0.1] [--port 5000] [--airplay1] [--seconds 10] [--lose 0] [--password X] [--pause 40 [--still | --leave]]
-//                   [--no-skip] [--fast] [--quiet] [--home]
+//                   [--no-skip] [--fast] [--quiet] [--home] [--relay]
 //
 // AirPlay 2: transient pairing, encrypted control channel, a buffered ALAC stream, a song with a
 // cover, a pause, a skip to another song (new timeline) and the end. AirPlay 1: RTP over UDP, with
@@ -10,6 +10,7 @@
 // The tone: 440 Hz, then 660 Hz for the second song.
 // `--home`: what the Home app does. The receiver ("Allow adding to Apple Home" is on) is added to a home,
 // a device of the home plays, and the receiver is removed again.
+// `--relay`: another device sees and controls what plays ("Other Apple devices" is on).
 
 import {
     createCipheriv, createDecipheriv, createHash, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes, sign, verify,
@@ -42,7 +43,9 @@ function plist(value) {
     const add = (value) => {
         const index = objects.push(null) - 1;
         const head = (kind, count) =>
-            count < 15 ? Buffer.from([(kind << 4) | count]) : Buffer.from([(kind << 4) | 15, 0x11, count >> 8, count & 255]);
+            count < 15
+                ? Buffer.from([(kind << 4) | count])
+                : Buffer.from([(kind << 4) | 15, 0x12, count >>> 24, (count >> 16) & 255, (count >> 8) & 255, count & 255]);
         const refs = (list) => Buffer.from(list.flatMap((i) => [i >> 8, i & 255]));
         let data;
         if (typeof value === "boolean") data = Buffer.from([value ? 9 : 8]);
@@ -287,8 +290,91 @@ async function pair(rtsp) {
     const answer = await post([6, Buffer.from([3])], [3, A], [4, proof]);
     check(!answer[7], `pairing error ${answer[7]?.[0]}`);
     check(answer[4]?.equals(sha(A, proof, K)), "the receiver's proof is wrong");
+    rtsp.secret = K;
     const key = (info) => Buffer.from(hkdfSync("sha512", K, "Control-Salt", info, 32));
     rtsp.keys = { write: key("Control-Write-Encryption-Key"), read: key("Control-Read-Encryption-Key") };
+}
+
+// --- the event channel ---
+
+/** Takes the commands of the receiver and answers them. */
+class Events {
+    #raw = Buffer.alloc(0);
+    #plain = Buffer.alloc(0);
+    #received = 0;
+    #sent = 0;
+    commands = [];
+
+    static async open(port, secret) {
+        const events = new Events();
+        const key = (info) => Buffer.from(hkdfSync("sha512", secret, "Events-Salt", info, 32));
+        const [read, write] = [key("Events-Write-Encryption-Key"), key("Events-Read-Encryption-Key")];
+        events.socket = await connect(port);
+        events.socket.on("error", () => {});
+        events.socket.on("data", (data) => {
+            events.#raw = Buffer.concat([events.#raw, data]);
+            while (events.#raw.length >= 2 && events.#raw.length >= events.#raw.readUInt16LE(0) + 18) {
+                const size = events.#raw.readUInt16LE(0) + 18;
+                const part = open(read, counterNonce(events.#received++), events.#raw.subarray(2, size), events.#raw.subarray(0, 2));
+                events.#plain = Buffer.concat([events.#plain, part]);
+                events.#raw = events.#raw.subarray(size);
+            }
+            for (;;) {
+                const end = events.#plain.indexOf("\r\n\r\n");
+                const head = events.#plain.toString("latin1", 0, Math.max(end, 0));
+                const next = end + 4 + Number(/content-length: (\d+)/i.exec(head)?.[1]);
+                if (end < 0 || events.#plain.length < next) return;
+                const stream = Number(/x-apple-streamid: (\d+)/i.exec(head)?.[1] ?? 0);
+                events.commands.push({ stream, ...parsePlist(events.#plain.subarray(end + 4, next)) });
+                events.#plain = events.#plain.subarray(next);
+                const answer = Buffer.from("RTSP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n");
+                const size = Buffer.from([answer.length, 0]);
+                events.socket.write(Buffer.concat([size, seal(write, counterNonce(events.#sent++), answer, size)]));
+            }
+        });
+        return events;
+    }
+
+    async next() {
+        for (let i = 0; i < 100 && !this.commands.length; i++) await sleep(50);
+        check(this.commands.length, "the receiver sent nothing on the event channel");
+        return this.commands.shift();
+    }
+}
+
+const RELAY = 1 << 11;
+
+/** `rtsp`, `events`: of the sender that plays. Returns what to do when it has ended. */
+async function secondDevice(rtsp, events) {
+    const relays = async () => (Number(parsePlist((await rtsp.request("GET", "/info")).body).statusFlags) & RELAY) !== 0;
+    check(await relays(), "the receiver doesn't offer to relay");
+    const post = (rtsp, stream, data) =>
+        rtsp.request("POST", "/command", {
+            body: plist({ params: { data } }), type: "application/x-apple-binary-plist", headers: { "X-Apple-StreamID": stream },
+        });
+    const other = await Rtsp.open();
+    await pair(other);
+    const { eventPort } = await other.plist("SETUP", { timingProtocol: "None", isRemoteControlOnly: true });
+    const otherEvents = await Events.open(eventPort, other.secret);
+    const { streams } = await other.plist("SETUP", { streams: [{ type: 130 }] });
+    await other.request("RECORD", "rtsp://127.0.0.1/1");
+    await sleep(300);
+    // (larger than a block of the encryption)
+    const [question, answer] = [randomBytes(3000), randomBytes(200_000)];
+    await post(other, streams[0].streamID, question);
+    const create = await events.next();
+    check(create.type === "remoteConrolSessionCreate", "no session was asked for");
+    const asked = await events.next();
+    check(asked.stream === Number(create.streamID) && asked.params.data.equals(question), "the question got changed");
+    await post(rtsp, asked.stream, answer);
+    const answered = await otherEvents.next();
+    check(answered.stream === Number(streams[0].streamID) && answered.params.data.equals(answer), "the answer got changed");
+    print("  messages go both ways");
+    return async () => {
+        for (let i = 0; i < 40 && !other.closed; i++) await sleep(50);
+        check(other.closed, "the other device is still connected after the end");
+        print("  the other device was disconnected at the end");
+    };
 }
 
 // --- Apple Home ---
@@ -474,10 +560,10 @@ async function airplay2(connected = pair) {
     await connected(rtsp);
     const { eventPort } = await rtsp.plist("SETUP", {
         timingProtocol: "PTP", groupUUID: "A-B", isMultiSelectAirPlay: true, deviceID: "AA:BB:CC:DD:EE:FF",
-        sessionUUID: "S-1", timingPeerInfo: { Addresses: ["127.0.0.1"], ID: "x" },
+        sessionUUID: "S-1", senderSupportsRelay: has("--relay"), timingPeerInfo: { Addresses: ["127.0.0.1"], ID: "x" },
     });
-    const events = await connect(eventPort);
-    events.on("error", () => {});
+    const events = rtsp.secret ? await Events.open(eventPort, rtsp.secret) : { socket: await connect(eventPort) };
+    events.socket.on("error", () => {});
     const key = randomBytes(32);
     const { streams } = await rtsp.plist("SETUP", {
         streams: [{
@@ -491,6 +577,7 @@ async function airplay2(connected = pair) {
     const play = (rate, rtpTime = 0) =>
         rtsp.plist("SETRATEANCHORTIME", rate ? { rate, rtpTime, ...clock.anchor(PAUSE ? 0.4 : 0) } : { rate });
     clock.run();
+    const afterwards = has("--relay") ? await secondDevice(rtsp, events) : null;
 
     let seq = 0;
     /** As an iPhone does: a few seconds ahead, then as fast as it plays. */
@@ -532,7 +619,7 @@ async function airplay2(connected = pair) {
             await sleep(PAUSE * 1000);
             print("  leaves");
             clock.stop();
-            for (const socket of [data, events, rtsp.socket]) socket.destroy();
+            for (const socket of [data, events.socket, rtsp.socket]) socket.destroy();
             return;
         }
         await sleep(Math.max(0, PAUSE - 2) * 1000);
@@ -543,7 +630,7 @@ async function airplay2(connected = pair) {
         await sleep(6000);
         clock.stop();
         await rtsp.request("TEARDOWN", "rtsp://127.0.0.1/1");
-        for (const socket of [data, events, rtsp.socket]) socket.destroy();
+        for (const socket of [data, events.socket, rtsp.socket]) socket.destroy();
         return;
     }
     const half = has("--no-skip") ? SECONDS : SECONDS / 2;
@@ -560,7 +647,8 @@ async function airplay2(connected = pair) {
     }
     await rtsp.plist("TEARDOWN", { streams: [{ type: 103 }] });
     await rtsp.request("TEARDOWN", "rtsp://127.0.0.1/1");
-    for (const socket of [data, events, rtsp.socket]) socket.destroy();
+    for (const socket of [data, events.socket, rtsp.socket]) socket.destroy();
+    await afterwards?.();
 }
 
 // --- AirPlay 1 ---
