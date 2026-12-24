@@ -24,7 +24,7 @@ use super::session::{Anchor, AudioFrame, Guard, REALTIME_SYNC_WAIT_NS, Shared, S
 use crate::clock::{NS_PER_SECOND, TimerResolution, local_time_ns};
 use crate::output::format::PcmFormat;
 use crate::output::pipe::AudioPipe;
-use crate::power::KeepAwake;
+use crate::power::{KeepAwake, never_wait_for_other_programs};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::*;
 use std::thread::JoinHandle;
@@ -273,6 +273,7 @@ impl Player {
 
     pub fn run(&mut self) {
         let shared = self.shared.clone();
+        never_wait_for_other_programs();
         // (belongs to this thread, not to the output)
         let mut awake = None;
         while !shared.stopped() {

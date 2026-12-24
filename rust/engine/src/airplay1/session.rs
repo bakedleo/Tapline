@@ -14,7 +14,7 @@ use crate::clock::{TimerResolution, local_time_ns};
 use crate::net::{BoundPort, UdpEndpoint, UdpSender};
 use crate::output::format::{PcmFormat, SampleType};
 use crate::output::pipe::AudioPipe;
-use crate::power::KeepAwake;
+use crate::power::{KeepAwake, never_wait_for_other_programs};
 use crate::session::{AudioHost, AudioSession};
 use std::collections::VecDeque;
 use std::io;
@@ -337,6 +337,7 @@ impl Player {
     }
 
     fn run(&mut self) {
+        never_wait_for_other_programs();
         let _awake = KeepAwake::new();
         let _timer = TimerResolution::one_ms();
         let shared = self.shared.clone();

@@ -39,6 +39,9 @@ const STALE_CLOCK_NS: i64 = 30_000_000_000;
 /// A clock which steps back after such a silence was asleep (that of an iPhone during a pause).
 const SLEEP_NS: i64 = 2_000_000_000;
 const SLEPT_THRESHOLD_NS: i64 = 100_000_000;
+/// After a shorter silence it takes a few samples which agree: others may just be late.
+const NAP_NS: i64 = 300_000_000;
+const NAP_SAMPLES: u32 = 3;
 /// Clocks tell their time at least once per second.
 const CURRENT_NS: i64 = 1_500_000_000;
 /// Anyone on the network can send PTP messages with arbitrary clock identities.
@@ -149,9 +152,22 @@ struct ClockState {
     /// consecutive samples more than [`STEP_THRESHOLD_NS`] below, and the largest of them
     samples_far_below: u32,
     far_below_max_ns: i64,
+    far_below_min_ns: i64,
+    /// how long the clock was silent before the first of them
+    silence_ns: i64,
 }
 
 impl ClockState {
+    /// It lost time during a short silence: not more than that took, and all samples since agree.
+    fn has_napped(&self, offset: i64) -> bool {
+        let lost = offset - self.far_below_max_ns;
+        self.silence_ns > NAP_NS
+            && self.samples_far_below >= NAP_SAMPLES
+            && self.far_below_max_ns - self.far_below_min_ns < STEP_THRESHOLD_NS
+            && lost > SLEPT_THRESHOLD_NS
+            && lost < self.silence_ns + STEP_THRESHOLD_NS
+    }
+
     /// `origin_ns`: without the corrections
     fn apply(&mut self, origin_ns: i64, network_ns: i64, local_ns: i64) {
         let is_still = self.last_origin_ns.replace(origin_ns) == Some(origin_ns);
@@ -199,11 +215,15 @@ impl ClockState {
 
                 // the network clock has been stepped back: every sample is far below the estimate
                 if diff < -STEP_THRESHOLD_NS {
-                    self.far_below_max_ns =
-                        if self.samples_far_below == 0 { sample } else { self.far_below_max_ns.max(sample) };
+                    if self.samples_far_below == 0 {
+                        (self.far_below_min_ns, self.far_below_max_ns) = (sample, sample);
+                        self.silence_ns = elapsed;
+                    }
+                    self.far_below_min_ns = self.far_below_min_ns.min(sample);
+                    self.far_below_max_ns = self.far_below_max_ns.max(sample);
                     self.samples_far_below += 1;
 
-                    if self.samples_far_below >= STEP_SAMPLES {
+                    if self.samples_far_below >= STEP_SAMPLES || self.has_napped(offset) {
                         log::info!(
                             "AirPlay2: PTP clock stepped by {} ms",
                             (self.far_below_max_ns - new) / 1_000_000
@@ -481,6 +501,8 @@ impl PtpClock {
         let stop = Arc::clone(&self.stop);
 
         let thread = std::thread::Builder::new().name("ptp".into()).spawn(move || {
+            // (a message read late looks like a slow network)
+            crate::power::never_wait_for_other_programs();
             let mut buf = [0u8; 512];
             while !stop.load(Ordering::Relaxed) {
                 // (also ends with an error for a timeout or an ICMP "port unreachable")
@@ -793,6 +815,36 @@ mod tests {
         // its time stands still
         table.on_message(&sync(5, now - 10_050_000_000), now);
         assert!(!table.is_current(5, now));
+    }
+
+    #[test]
+    fn notices_a_short_sleep_soon() {
+        const MS: i64 = 1_000_000;
+        let started = |now: &mut i64| {
+            let mut table = ClockTable::default();
+            for _ in 0..20 {
+                *now += 125 * MS;
+                table.on_message(&sync(5, *now), *now);
+            }
+            table
+        };
+        let mut now = 1_000_000_000_000i64;
+        let mut table = started(&mut now);
+        // silent for 1.1 s, 1 s of which it has lost
+        now += 975 * MS;
+        for late in [0, MS, 2 * MS] {
+            now += 125 * MS;
+            table.on_message(&sync(5, now - 1000 * MS - late), now);
+        }
+        assert_eq!(table.offset(5, now), Some(-1000 * MS));
+
+        // the Wi-Fi was away as long: what comes at once afterwards is late, more or less
+        let mut table = started(&mut now);
+        now += 1100 * MS;
+        for late in (0..=8).rev() {
+            table.on_message(&sync(5, now - late * 125 * MS), now + MS);
+        }
+        assert!(table.offset(5, now).unwrap() > -2 * MS);
     }
 
     #[test]
