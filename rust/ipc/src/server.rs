@@ -16,8 +16,9 @@ const MAX_REQUEST: usize = 1024 * 1024;
 const MAX_QUEUED_MESSAGES: usize = 4096;
 const MAX_QUEUED_BYTES: usize = 32 * 1024 * 1024;
 
-/// SYSTEM, administrators and interactive users; nobody else, no network logons.
-const SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)(D;;GA;;;NU)";
+/// SYSTEM, administrators, interactive users, and the account of the service itself, which has to open the
+/// pipe again for every further client; nobody else, no network logons.
+const SDDL: &str = "D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GRGW;;;IU)";
 
 pub type RpcResult = Result<Value, RpcError>;
 type Handler = Arc<dyn Fn(&Value) -> RpcResult + Send + Sync>;
@@ -235,6 +236,7 @@ impl RpcServer {
         let security = SecurityDescriptor::from_sddl(SDDL)?;
         let (name, shared, stop) = (self.name.clone(), self.shared.clone(), self.stop.clone());
         let thread = std::thread::Builder::new().name("rpc listener".into()).spawn(move || {
+            let mut failed = false;
             while !stop.wait(Duration::ZERO) {
                 let result = Pipe::serve(&name, &security).and_then(|pipe| {
                     if pipe.accept(&stop).is_err() {
@@ -248,8 +250,12 @@ impl RpcServer {
                         wake: Condvar::new(),
                     }))
                 });
+                let failed_before = std::mem::replace(&mut failed, result.is_err());
                 if let Err(e) = result {
-                    log::error!("rpc: can't open the pipe: {e}");
+                    // (once: it's tried every second)
+                    if !failed_before {
+                        log::error!("rpc: can't open the pipe: {e}");
+                    }
                     stop.wait(Duration::from_secs(1));
                 }
             }

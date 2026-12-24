@@ -48,6 +48,16 @@ struct Stream {
 
 impl Stream {
     fn new(kind: StreamType, format: u64, clock: Option<i64>, control_port: u16) -> Self {
+        let clock = clock.map(|offset| Arc::new(FixedClock(offset)) as Arc<dyn NetworkClock>);
+        Self::with_clock(kind, format, clock, control_port)
+    }
+
+    fn with_clock(
+        kind: StreamType,
+        format: u64,
+        clock: Option<Arc<dyn NetworkClock>>,
+        control_port: u16,
+    ) -> Self {
         let sim = Arc::new(Sim::default());
         let key = random_bytes();
         let params = SessionParams {
@@ -57,7 +67,6 @@ impl Stream {
             client: CLIENT,
             remote_control_port: control_port,
         };
-        let clock = clock.map(|offset| Arc::new(FixedClock(offset)) as Arc<dyn NetworkClock>);
         let session = Ap2Session::start(params, Arc::new(SimHost(sim.clone())), clock).unwrap();
         let receiver = Receiver::new(session.shared.clone(), None);
         Self { session, sim, receiver, key, seq: 1000 }
@@ -134,6 +143,22 @@ fn flushes_by_sequence_number() {
     assert_eq!(s.session.queued_frames(), 50);
     s.session.flush_buffered(&FlushRequest { from_seq: Some(1120), until_seq: Some(1130) });
     assert_eq!(s.session.queued_frames(), 40);
+}
+
+#[test]
+fn takes_audio_that_goes_back_after_a_flush() {
+    let mut s = Stream::new(StreamType::Buffered, 0x800000, None, 0);
+    s.send(1_000_000, 100 * PACKET);
+    let first = s.seq - 100;
+    // the end of the flush is beyond everything sent so far
+    s.session.flush_buffered(&FlushRequest { from_seq: None, until_seq: Some(s.seq + 50) });
+    // what was on its way is dropped
+    s.send(1_000_000 + 100 * PACKET, 10 * PACKET);
+    assert_eq!(s.session.queued_frames(), 0);
+    // the sender begins again with lower numbers instead of going on after the flush
+    s.seq = first;
+    s.send(1_050_000, 20 * PACKET);
+    assert_eq!(s.session.queued_frames(), 20);
 }
 
 #[test]
@@ -397,4 +422,93 @@ fn plays_longer_than_13_hours() {
     let expected = anchor_ns + frames_to_ns(i64::from(anchor.rtp), RATE);
     assert!(anchor.rtp > 0 && (anchor.network.unwrap().0 - expected).abs() <= 1);
     assert!((0..=2 * 600 * i64::from(RATE)).contains(&(border - i64::from(anchor.rtp))));
+}
+
+/// The clock of the sender: the time it sleeps is missing afterwards.
+struct SleepingClock {
+    offset: AtomicI64,
+    awake: AtomicBool,
+}
+
+impl NetworkClock for SleepingClock {
+    fn is_listening(&self) -> bool {
+        true
+    }
+    fn network_to_local(&self, _: u64, network_ns: i64) -> Option<i64> {
+        Some(network_ns - self.offset.load(Relaxed))
+    }
+    fn is_current(&self, _: u64) -> bool {
+        self.awake.load(Relaxed)
+    }
+}
+
+/// An iPhone's clock sleeps in a pause. Its first anchor afterwards comes before its first time.
+#[test]
+fn resumes_after_the_clock_has_slept() {
+    const OFFSET: i64 = 50_000_000_000;
+    const SLEPT: i64 = 10_000_000_000;
+    let clock = Arc::new(SleepingClock { offset: AtomicI64::new(OFFSET), awake: AtomicBool::new(true) });
+    let mut s = Stream::with_clock(StreamType::Buffered, ALAC, Some(clock.clone()), 0);
+    s.send(0, frames(15_000));
+    let due = local_time_ns() + 300_000_000;
+    s.session.set_rate_anchor(1., Some(0), Some((due + OFFSET, CLOCK_ID)));
+    assert!(!s.session.is_paused());
+    sleep(1000);
+    s.session.set_rate_anchor(0., None, None);
+    assert!(s.session.is_paused());
+    clock.awake.store(false, Relaxed);
+    sleep(300);
+    let before = s.heard();
+    let paused_at = before.last().map(|&(_, packet, _)| packet).unwrap();
+
+    let due = local_time_ns() + 400_000_000;
+    let anchor = paused_at.saturating_sub(20) * PACKET;
+    s.session.set_rate_anchor(1., Some(anchor), Some((due + OFFSET - SLEPT, CLOCK_ID)));
+    sleep(250);
+    assert_eq!(s.heard().len(), before.len(), "it has to wait for the clock");
+    clock.offset.store(OFFSET - SLEPT, Relaxed);
+    clock.awake.store(true, Relaxed);
+    sleep(1000);
+    let heard = s.heard();
+    let (at, packet, position) = heard[before.len()];
+    assert!((paused_at..paused_at + 3).contains(&packet), "resumed at {packet} instead of {paused_at}");
+    let error = at - rtp_to_local_ns(due, anchor, packet * PACKET + position, RATE);
+    assert!(error.abs() < 5_000_000, "{error}");
+}
+
+/// Another speaker joins: the anchor comes again in the time of a clock which hasn't been heard yet.
+#[test]
+fn plays_on_until_the_new_clock_is_known() {
+    struct TwoClocks(AtomicBool);
+    const NEW: u64 = 0x43;
+    const NEW_OFFSET: i64 = 70_000_000_000;
+    impl NetworkClock for TwoClocks {
+        fn is_listening(&self) -> bool {
+            true
+        }
+        fn network_to_local(&self, clock_id: u64, network_ns: i64) -> Option<i64> {
+            // (the only clock is the best guess for another one)
+            Some(network_ns - if clock_id == NEW && self.is_current(NEW) { NEW_OFFSET } else { 0 })
+        }
+        fn is_current(&self, clock_id: u64) -> bool {
+            clock_id != NEW || self.0.load(Relaxed)
+        }
+    }
+    let clock = Arc::new(TwoClocks(AtomicBool::new(false)));
+    let mut s = Stream::with_clock(StreamType::Buffered, ALAC, Some(clock.clone()), 0);
+    s.send(0, frames(5000));
+    let due = local_time_ns() + 300_000_000;
+    s.session.set_rate_anchor(1., Some(0), Some((due, CLOCK_ID)));
+    sleep(900);
+    s.session.set_rate_anchor(1., Some(0), Some((due + NEW_OFFSET, NEW)));
+    sleep(500);
+    clock.0.store(true, Relaxed);
+    sleep(700);
+    assert_eq!(s.session.anchor().unwrap().network, Some((due + NEW_OFFSET, NEW)));
+    let heard = s.heard();
+    let packets: Vec<u32> = heard.iter().map(|h| h.1).collect();
+    assert!(packets.is_sorted(), "played again");
+    let gap = heard.windows(2).map(|w| w[1].0 - w[0].0).max().unwrap();
+    assert!(gap < 5_000_000, "{gap}");
+    assert!(heard.len() > frames(1400) as usize, "{}", heard.len());
 }

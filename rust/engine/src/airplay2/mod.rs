@@ -5,6 +5,7 @@ pub mod decoder;
 pub mod events;
 pub mod fairplay_setup;
 pub mod handler;
+pub mod home;
 pub mod pairing;
 pub mod playback;
 mod player;

@@ -1,7 +1,7 @@
 // A simulated AirPlay sender, to test the receiver without an iPhone. It shares no code with it.
 // Needs Node.js 20 or newer:
 //
-//   node sender.mjs [--host 127.0.0.1] [--port 5000] [--airplay1] [--seconds 10] [--lose 0] [--password X]
+//   node sender.mjs [--host 127.0.0.1] [--port 5000] [--airplay1] [--seconds 10] [--lose 0] [--password X] [--pause 40 [--still | --leave]]
 //                   [--no-skip] [--fast] [--quiet]
 //
 // AirPlay 2: transient pairing, encrypted control channel, a buffered ALAC stream, a song with a
@@ -18,6 +18,8 @@ const args = process.argv.slice(2);
 const has = (name) => args.includes(name);
 const option = (name, value) => (has(name) ? args[args.indexOf(name) + 1] : value);
 const HOST = option("--host", "127.0.0.1");
+/** seconds; AirPlay 2 only */
+const PAUSE = Number(option("--pause", "0"));
 const PORT = Number(option("--port", 5000));
 const SECONDS = Number(option("--seconds", 10));
 const LOSE = Number(option("--lose", 0));
@@ -341,6 +343,43 @@ async function describe(rtsp, title, start, seconds, volume) {
 
 // --- AirPlay 2 ---
 
+/** The PTP clock of the sender. It loses the time it sleeps. */
+const clock = {
+    id: randomBytes(8).readBigUInt64BE() >> 1n,
+    offset: 100000 - performance.now() / 1000,
+    asleep: null,
+    now() { return this.asleep ?? performance.now() / 1000 + this.offset; },
+    anchor(ahead) {
+        if (!PAUSE) return { networkTimeSecs: 0, networkTimeFrac: 0, networkTimeTimelineID: 0 };
+        const time = this.now() + ahead;
+        const secs = Math.floor(time);
+        return {
+            networkTimeSecs: secs,
+            networkTimeFrac: BigInt(Math.floor((time - secs) * 2 ** 31)) << 32n,
+            networkTimeTimelineID: this.id,
+        };
+    },
+    run() {
+        if (!PAUSE) return;
+        this.socket = createSocket(HOST.includes(":") ? "udp6" : "udp4");
+        let seq = 0;
+        this.timer = setInterval(() => {
+            if (this.asleep !== null && !this.still) return;
+            const time = this.now();
+            const message = Buffer.alloc(44);
+            message.set([0x10, 2, 0, 44]);
+            message.writeBigUInt64BE(this.id, 20);
+            message.writeUInt16BE(seq++ & 0xffff, 30);
+            message.writeUIntBE(Math.floor(time), 34, 6);
+            message.writeUInt32BE(Math.floor((time % 1) * 1e9), 40);
+            this.socket.send(message, 319, HOST);
+        }, 125);
+    },
+    sleep(still) { this.asleep = this.now(); this.still = still; },
+    wake() { this.offset = this.asleep - performance.now() / 1000; this.asleep = null; },
+    stop() { clearInterval(this.timer); this.socket.close(); },
+};
+
 async function airplay2() {
     const rtsp = await Rtsp.open();
     const info = parsePlist((await rtsp.request("GET", "/info")).body);
@@ -364,18 +403,17 @@ async function airplay2() {
     data.on("error", () => {});
     await rtsp.request("RECORD", "rtsp://127.0.0.1/1");
     const play = (rate, rtpTime = 0) =>
-        rtsp.plist("SETRATEANCHORTIME", rate
-            ? { rate, rtpTime, networkTimeSecs: 0, networkTimeFrac: 0, networkTimeTimelineID: 0 }
-            : { rate });
+        rtsp.plist("SETRATEANCHORTIME", rate ? { rate, rtpTime, ...clock.anchor(PAUSE ? 0.4 : 0) } : { rate });
+    clock.run();
 
     let seq = 0;
     /** As an iPhone does: a few seconds ahead, then as fast as it plays. */
-    const stream = async (start, seconds, frequency) => {
+    const stream = async (start, seconds, frequency, atOnce = has("--fast")) => {
         const begin = performance.now();
         const count = Math.round((seconds * RATE) / FRAMES);
         for (let n = 0; n < count; n++) {
             const ahead = (n * FRAMES * 1000) / RATE - (performance.now() - begin);
-            if (ahead > 3000 && !has("--fast")) await sleep(50);
+            if (ahead > 3000 && !atOnce) await sleep(50);
             const header = Buffer.alloc(12);
             header.writeUInt32BE((0x80000000 | seq) >>> 0, 0);
             header.writeUInt32BE((start + n * FRAMES) >>> 0, 4);
@@ -386,9 +424,42 @@ async function airplay2() {
             size.writeUInt16BE(packet.length + 2);
             if (!data.write(Buffer.concat([size, packet]))) await new Promise((resolve) => data.once("drain", resolve));
         }
-        await sleep(Math.max(0, seconds * 1000 - (performance.now() - begin)));
+        if (!atOnce) await sleep(Math.max(0, seconds * 1000 - (performance.now() - begin)));
         return (start + count * FRAMES) >>> 0;
     };
+    if (PAUSE) {
+        // an iPhone sends far ahead, then stops; its clock sleeps meanwhile
+        const lead = Math.round((SECONDS * RATE) / FRAMES);
+        await sleep(1500);
+        await play(1, 0);
+        const begin = clock.now();
+        const sent = stream(0, SECONDS + PAUSE, 440, true);
+        await sleep(SECONDS * 1000);
+        await play(0);
+        const position = Math.round((clock.now() - begin) * RATE);
+        print(`  paused at ${position} of ${lead * FRAMES}`);
+        await sleep(2000);
+        clock.sleep(has("--still"));
+        // half a minute later an iPhone ends the stream and stays connected
+        if (has("--leave")) {
+            await rtsp.plist("TEARDOWN", { streams: [{ type: 103 }] });
+            await sleep(PAUSE * 1000);
+            print("  leaves");
+            clock.stop();
+            for (const socket of [data, events, rtsp.socket]) socket.destroy();
+            return;
+        }
+        await sleep(Math.max(0, PAUSE - 2) * 1000);
+        clock.wake();
+        await play(1, Math.max(0, position - Math.round(0.6 * RATE)));
+        print("  resumed");
+        await sent;
+        await sleep(6000);
+        clock.stop();
+        await rtsp.request("TEARDOWN", "rtsp://127.0.0.1/1");
+        for (const socket of [data, events, rtsp.socket]) socket.destroy();
+        return;
+    }
     const half = has("--no-skip") ? SECONDS : SECONDS / 2;
     await play(1, 0);
     await describe(rtsp, "First song", 0, half, -10);

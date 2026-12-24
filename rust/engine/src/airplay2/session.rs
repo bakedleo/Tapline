@@ -38,6 +38,10 @@ const MAX_HISTORY_FRAMES: usize = 1024;
 const ANCHOR_TOLERANCE_NS: i64 = 20_000_000;
 /// Realtime sync packets: the anchor is shifted by this many frames (found by shairport-sync).
 pub const REALTIME_LATENCY_FUDGE: u32 = 11025;
+/// The playback waits at most this long for the clock of its anchor.
+const CLOCK_WAIT_NS: i64 = NS_PER_SECOND;
+/// And goes on at most this long with the anchor before.
+const NEXT_ANCHOR_WAIT_NS: i64 = 5 * NS_PER_SECOND;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamType {
@@ -59,6 +63,10 @@ pub struct SessionParams {
 pub trait NetworkClock: Send + Sync {
     fn is_listening(&self) -> bool;
     fn network_to_local(&self, clock_id: u64, network_ns: i64) -> Option<i64>;
+    /// False: the clock is asleep or not known yet, the conversion may be far off.
+    fn is_current(&self, _clock_id: u64) -> bool {
+        true
+    }
 }
 
 impl NetworkClock for PtpClock {
@@ -67,6 +75,9 @@ impl NetworkClock for PtpClock {
     }
     fn network_to_local(&self, clock_id: u64, network_ns: i64) -> Option<i64> {
         self.network_to_local(clock_id, network_ns)
+    }
+    fn is_current(&self, clock_id: u64) -> bool {
+        self.is_current(clock_id)
     }
 }
 
@@ -141,6 +152,11 @@ pub(super) struct State {
     buffered_bytes: usize,
     pub rate: f64,
     pub anchor: Option<Anchor>,
+    /// buffered: when the sender has set it
+    anchor_set_ns: i64,
+    /// Set while playing, in the time of a clock which isn't known yet (another speaker joins the
+    /// group), and since when: until it is known, the playback goes on with the one before.
+    next_anchor: Option<(Anchor, i64)>,
     /// what's in the output is to be dropped
     pub restart_pending: bool,
     flush: FlushTracker,
@@ -252,6 +268,28 @@ impl Shared {
         self.clock.as_ref()?.network_to_local(clock_id, ns)
     }
 
+    /// The clock of an iPhone sleeps during a pause and loses that time: before its first message after
+    /// the pause the anchor seems to be long ago, and all that audio would be skipped.
+    pub fn waits_for_clock(&self, state: &State, now: i64) -> bool {
+        now - state.anchor_set_ns < CLOCK_WAIT_NS
+            && state.anchor.is_some_and(|anchor| self.lacks_clock(&anchor))
+    }
+
+    fn lacks_clock(&self, anchor: &Anchor) -> bool {
+        let clock = self.clock.as_ref().filter(|clock| clock.is_listening());
+        anchor.network.zip(clock).is_some_and(|((_, clock_id), clock)| !clock.is_current(clock_id))
+    }
+
+    /// While playing: the anchor whose clock was missing is used as soon as the clock is there.
+    pub fn take_next_anchor(&self, state: &mut State, now: i64) {
+        let is_due = |(anchor, since): &mut (Anchor, i64)| {
+            now - *since > NEXT_ANCHOR_WAIT_NS || !self.lacks_clock(anchor)
+        };
+        if let Some((anchor, _)) = state.next_anchor.take_if(is_due) {
+            self.set_anchor(state, anchor, true);
+        }
+    }
+
     /// The local time at which the sample is to be heard.
     pub fn due_time(&self, state: &mut State, rtp: u32) -> Option<i64> {
         let anchor = state.anchor.as_mut()?;
@@ -332,7 +370,14 @@ impl Shared {
         }
         let mut gap = None;
         if kind == StreamType::Buffered {
-            state.last_received_seq = Some(frame.seq);
+            // What was on its way at a flush goes on in sequence, and is dropped up to the end of the flush. A
+            // jump back is new audio, e.g. of a group of speakers after a pause.
+            let before = state.last_received_seq.replace(frame.seq);
+            let goes_back = before.is_some_and(|before| seq_diff(frame.seq, before) <= 0);
+            if goes_back && !state.flush.is_empty() && state.flush.is_flushed(frame.seq) {
+                log::info!("AirPlay2: the sender goes back to packet {} after a flush", frame.seq);
+                state.flush.clear();
+            }
             state.flush.on_frame(frame.seq);
         } else if !resent {
             // lost packets are requested again (they arrive in time: the latency is about 2 s)
@@ -626,15 +671,31 @@ impl Ap2Session {
         if let Some(rtp) = rtp {
             let anchor = Anchor { rtp, network, local_ns: None, from_sender: true };
             let playing = state.rate > 0. && rate > 0.;
-            self.shared.set_anchor(&mut state, anchor, playing);
+            let now = local_time_ns();
+            let has_timing = state.anchor.is_some_and(|old| old.from_sender);
+            if playing && has_timing && self.shared.lacks_clock(&anchor) {
+                log::info!("AirPlay2: a new anchor whose clock isn't known yet");
+                state.next_anchor = Some((anchor, now));
+            } else {
+                state.next_anchor = None;
+                self.shared.set_anchor(&mut state, anchor, playing);
+                state.anchor_set_ns = now;
+            }
+        }
+        if rate <= 0.
+            && let Some((anchor, _)) = state.next_anchor.take()
+        {
+            state.anchor = Some(anchor);
         }
         state.rate = rate;
 
         let due_in =
             state.anchor.as_ref().and_then(|a| self.shared.anchor_base(a)).map(|ns| ms(ns - local_time_ns()));
-        log::debug!(
-            "AirPlay2: rate {rate} anchor {:?} (due in {due_in:?} ms), {} frames queued",
-            state.anchor,
+        log::info!(
+            "AirPlay2: rate {rate}, anchor rtp {:?} (due in {:.0} ms, clock {:016x}), {} frames queued",
+            state.anchor.map(|anchor| anchor.rtp),
+            due_in.unwrap_or(0.),
+            state.anchor.and_then(|anchor| anchor.network).map_or(0, |(_, clock)| clock),
             state.queue.len()
         );
         self.shared.wake.notify_all();
@@ -659,6 +720,7 @@ impl Ap2Session {
                 // stop the output at once, wait for a new anchor
                 state.history.clear();
                 state.anchor = None;
+                state.next_anchor = None;
                 state.forget_position();
             }
             (Some(from), Some(until)) => state.flush.deferred(from, until),
@@ -675,8 +737,11 @@ impl Ap2Session {
         if let Some(seq) = state.last_received_seq {
             state.flush.on_frame(seq);
         }
-        log::debug!(
-            "AirPlay2: flush {request:?}: {} of {before} queued frames dropped",
+        log::info!(
+            "AirPlay2: flush from {:?} until {:?} (last packet {:?}): {} of {before} queued frames dropped",
+            request.from_seq,
+            request.until_seq,
+            state.last_received_seq,
             before - state.queue.len()
         );
         self.shared.space.notify_all();
@@ -742,6 +807,10 @@ impl AudioSession for Ap2Session {
 
     fn is_playing(&self) -> bool {
         self.shared.output_active.load(Relaxed)
+    }
+
+    fn is_paused(&self) -> bool {
+        self.shared.params.kind == StreamType::Buffered && self.shared.lock().rate <= 0.
     }
 
     fn sample_rate(&self) -> u32 {

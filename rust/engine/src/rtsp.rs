@@ -2,6 +2,7 @@
 //! sender is paired. Anyone on the network can connect, so everything has a limit.
 
 use crate::airplay2::secure_channel::SecureChannel;
+use socket2::{SockRef, TcpKeepalive};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
@@ -173,6 +174,8 @@ impl From<io::Error> for ReadError {
     }
 }
 
+const KEEPALIVE: Duration = Duration::from_secs(60);
+
 pub struct RtspStream {
     stream: TcpStream,
     /// the connection ends soon after this is set
@@ -189,6 +192,9 @@ fn is_timeout(e: &io::Error) -> bool {
 impl RtspStream {
     pub fn new(stream: TcpStream, stop: Arc<AtomicBool>) -> io::Result<Self> {
         stream.set_write_timeout(Some(READ_TIMEOUT))?;
+        // (a sender in a pause may be silent for hours: Windows finds out whether it's still there)
+        let keepalive = TcpKeepalive::new().with_time(KEEPALIVE).with_interval(KEEPALIVE / 10);
+        SockRef::from(&stream).set_tcp_keepalive(&keepalive)?;
         Ok(Self { stream, stop, channel: None, buffer: Vec::new() })
     }
 

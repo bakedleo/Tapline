@@ -38,6 +38,7 @@ impl ReceiverEvents for Events {
         self.remotes.fetch_add(1, Relaxed);
     }
     fn volume_changed(&self, _: i64) {}
+    fn home_changed(&self, _: Vec<Controller>) {}
 }
 
 fn config() -> ReceiverConfig {
@@ -49,6 +50,7 @@ fn config() -> ReceiverConfig {
         airplay1: true,
         airplay2: true,
         password: String::new(),
+        home: None,
     }
 }
 
@@ -115,7 +117,7 @@ impl Sender {
         let mut body = vec![0; line_value(&head, "Content-Length").unwrap().parse().unwrap()];
         self.0.read_exact(&mut body)?;
         let status = head.split(' ').nth(1).unwrap().parse().unwrap();
-        Ok(Answer { status, head, body: String::from_utf8(body).unwrap() })
+        Ok(Answer { status, head, body: String::from_utf8_lossy(&body).into() })
     }
 
     fn request(&mut self, method: &str, headers: &[(&str, &str)], body: &str) -> Answer {
@@ -313,7 +315,7 @@ fn announces_both_protocols() {
     let (receiver, _) = start(config());
     let records = receiver.shared.raop_records();
     let keys: Vec<_> = records.iter().map(|r| r.0).collect();
-    assert_eq!(keys.join(" "), "txtvers ch cn et sv da sr ss pw vn tp md vs sm ek ft sf am pk ov fv");
+    assert_eq!(keys.join(" "), "txtvers ch cn et sv da sr ss pw vn tp md vs sm ek ft sf am pk fv");
     assert!(records.contains(&("vn", "65537".into())) && records.contains(&("vs", "366.0".into())));
     let options = Sender::connect(&receiver).request("OPTIONS", &[], "");
     assert!(options.header("Public").contains("SETRATEANCHORTIME"));
@@ -431,4 +433,63 @@ fn dacp_commands() {
     assert!(requests[0].starts_with("GET /ctrl-int/1/nextitem HTTP/1.1\r\n"));
     assert!(requests[0].contains("\r\nActive-Remote: 2543110914\r\n"));
     assert!(requests[1].contains("setproperty?dacp.playingtime=1500 "));
+}
+
+/// An iPhone ends the stream after half a minute of pause and stays connected.
+#[test]
+fn a_paused_iphone_stays_the_sender() {
+    use crate::airplay2::plist::Plist;
+    const PLIST: (&str, &str) = ("Content-Type", "application/x-apple-binary-plist");
+    let (receiver, events) = start_with(config(), 1000, 300);
+    let mut phone = Sender::connect(&receiver);
+    let mut request = |method: &str, content: Plist| {
+        phone.try_request(method, &[PLIST], &content.to_binary()).unwrap().status
+    };
+    let stream = || {
+        let stream = Plist::dict([
+            ("type", 103.into()),
+            ("audioFormat", 0x40000.into()),
+            ("shk", vec![7u8; 32].into()),
+        ]);
+        Plist::dict([("streams", vec![stream].into())])
+    };
+    let rate = |rate: i64| Plist::dict([("rate", rate.into()), ("rtpTime", 5.into())]);
+    assert_eq!(request("SETUP", Plist::dict([("timingProtocol", "PTP".into())])), 200);
+    // (it isn't more than a guest yet)
+    assert_eq!((receiver.client(), receiver.is_paused()), (None, false));
+    assert_eq!(request("SETUP", stream()), 200);
+    assert_eq!(request("SETRATEANCHORTIME", rate(1)), 200);
+    assert_eq!((receiver.client(), receiver.is_paused()), (Some(LOCAL), false));
+    receiver.shared.state().duration = 200;
+    receiver.shared.state().position = 20;
+
+    assert_eq!(request("SETRATEANCHORTIME", rate(0)), 200);
+    assert!(receiver.is_paused());
+    let progress = Some(Progress { duration: 200, position: 20 });
+    // (the connection isn't closed for being silent)
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(request("TEARDOWN", stream()), 200);
+    assert_eq!((receiver.client(), receiver.is_paused()), (Some(LOCAL), true));
+    assert_eq!(receiver.progress(), progress);
+    std::thread::sleep(Duration::from_millis(700));
+
+    assert_eq!(request("SETUP", stream()), 200);
+    assert_eq!(request("SETRATEANCHORTIME", rate(1)), 200);
+    assert_eq!((receiver.client(), receiver.is_paused()), (Some(LOCAL), false));
+    assert_eq!(receiver.progress(), progress);
+    assert!(lock(&events.tracks).is_empty());
+    // another sender takes over, and what it leaves isn't the iPhone's
+    assert_eq!(request("TEARDOWN", stream()), 200);
+    let mut other = Sender::connect_from(&receiver, OTHER);
+    other.start_session(false);
+    assert_eq!((receiver.client(), receiver.is_paused()), (Some(OTHER), false));
+    other.end_session();
+    assert_eq!((receiver.client(), receiver.progress()), (None, None));
+
+    assert_eq!(request("SETUP", stream()), 200);
+    assert_eq!(request("TEARDOWN", stream()), 200);
+    assert_eq!(receiver.client(), Some(LOCAL));
+    drop(phone);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(receiver.client(), None);
 }

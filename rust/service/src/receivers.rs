@@ -178,9 +178,9 @@ impl Receivers {
                 directory.heartbeat();
             }
             let has_subscribers = self.rpc.has_subscribers();
-            let mut identity_changed = false;
+            let mut entry_changed = false;
             for receiver in self.receivers() {
-                identity_changed |= receiver.tick();
+                entry_changed |= receiver.tick();
                 if !has_subscribers {
                     continue;
                 }
@@ -189,8 +189,8 @@ impl Receivers {
                     self.rpc.broadcast("airplay.status", &self.status_of(&receiver));
                 }
             }
-            if identity_changed {
-                self.save();
+            if entry_changed {
+                self.list_changed();
             }
             if is_status_time {
                 self.announce_tracks(&mut announced);
@@ -382,7 +382,7 @@ impl Receivers {
         if values.contains_key("keepPassword") {
             values.remove("password");
         }
-        for key in ["id", "identity"] {
+        for key in ["id", "identity", "homeControllers"] {
             values.insert(key.into(), entry[key].clone());
         }
         let mut merged = entry;

@@ -12,7 +12,9 @@ pub enum TlvType {
     State = 6,
     Error = 7,
     Signature = 10,
+    Permissions = 11,
     Flags = 19,
+    Separator = 255,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +23,7 @@ pub enum TlvError {
     Unknown = 1,
     Authentication = 2,
     Backoff = 3,
+    MaxPeers = 4,
     Busy = 7,
 }
 

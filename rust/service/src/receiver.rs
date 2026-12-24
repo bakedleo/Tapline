@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tapline_engine::airplay2::handler::RemoteCommand;
+use tapline_engine::airplay2::home::Controller;
 use tapline_engine::clock::local_time_ns;
 use tapline_engine::dmap::TrackInfo;
 use tapline_engine::output::pipe::AudioPipe;
@@ -48,6 +49,8 @@ fn defaults() -> Value {
         "airplay2": true,
         "airplay1": true,
         "password": "",
+        // it can be added to an Apple Home
+        "appleHome": false,
         "speakers": {
             "device": "default",
             // what the app calls it while it's unplugged
@@ -86,6 +89,8 @@ pub fn conform_entry(value: &Value, id: &str) -> Value {
     let mut entry = conform(&defaults(), value);
     entry["id"] = id.into();
     entry["identity"] = value["identity"].as_str().unwrap_or("").into();
+    let in_use = is_true(&entry["appleHome"]);
+    entry["homeControllers"] = value["homeControllers"].as_str().filter(|_| in_use).unwrap_or("").into();
     let name = entry["name"].as_str().unwrap_or("").trim().to_owned();
     entry["name"] = if name.is_empty() { default_name() } else { name }.into();
     // iOS has an icon for these only (tested on an iPhone: a Mac or an AirPort Express is a speaker)
@@ -99,6 +104,8 @@ pub fn conform_entry(value: &Value, id: &str) -> Value {
 pub fn public_entry(mut entry: Value) -> Value {
     if let Value::Object(fields) = &mut entry {
         fields.remove("identity");
+        let controllers = fields.remove("homeControllers");
+        fields.insert("inHome".into(), controllers.is_some_and(|list| list != "").into());
         let has_password = fields.get("password").and_then(Value::as_str).is_some_and(|p| !p.is_empty());
         fields.insert("hasPassword".into(), has_password.into());
         fields.insert("password".into(), "".into());
@@ -130,6 +137,28 @@ fn identity_from_text(text: &str) -> Option<Identity> {
         pi: uuid("AirPlay2Pi")?,
         psi: uuid("AirPlay2Psi")?,
     })
+}
+
+/// The devices of the Apple Home, as text as well. Empty: it isn't in one.
+fn controllers_to_text(controllers: &[Controller]) -> String {
+    if controllers.is_empty() {
+        return String::new();
+    }
+    let entry = |c: &Controller| json!({ "id": c.id, "key": c.key, "admin": c.admin });
+    controllers.iter().map(entry).collect::<Value>().to_string()
+}
+
+fn controllers_from_text(text: &str) -> Vec<Controller> {
+    let controller = |value: &Value| {
+        let key = value["key"].as_array()?.iter().map(|b| u8::try_from(b.as_u64()?).ok());
+        Some(Controller {
+            id: value["id"].as_str()?.to_owned(),
+            key: key.collect::<Option<Vec<u8>>>()?.try_into().ok()?,
+            admin: is_true(&value["admin"]),
+        })
+    };
+    let list: Value = serde_json::from_str(text).unwrap_or_default();
+    list.as_array().into_iter().flatten().filter_map(controller).collect()
 }
 
 /// Maker and model. As other makers do it, Tapline announces its own name (iOS shows a speaker for every
@@ -219,6 +248,8 @@ struct Live {
     last_audio_ns: AtomicI64,
     song: Mutex<Song>,
     remote: Mutex<Option<Remote>>,
+    /// the changed list of the Apple Home, to be saved
+    home: Mutex<Option<Vec<Controller>>>,
     /// is it announced in the network, and if not, why
     published: Mutex<Result<(), String>>,
     status_changed: AtomicBool,
@@ -356,6 +387,10 @@ impl ReceiverEvents for Live {
         self.status_changed();
     }
 
+    fn home_changed(&self, controllers: Vec<Controller>) {
+        *lock(&self.home) = Some(controllers);
+    }
+
     fn volume_changed(&self, milli_db: i64) {
         self.volume.store(milli_db, Relaxed);
         self.status_changed();
@@ -397,6 +432,7 @@ struct Running {
 
 #[derive(Default)]
 struct TickState {
+    is_playing: bool,
     last_session: Option<Instant>,
     sender: String,
     fader: Fader,
@@ -429,6 +465,7 @@ impl Receiver {
             last_audio_ns: AtomicI64::new(0),
             song: Mutex::default(),
             remote: Mutex::default(),
+            home: Mutex::default(),
             published: Mutex::new(Err(String::new())),
             status_changed: AtomicBool::new(true),
         };
@@ -457,11 +494,19 @@ impl Receiver {
 
     /// New settings. Those of the speakers and of the OBS feed reach a running session, the others
     /// restart the receiver.
-    pub fn apply(&self, entry: Value) {
+    pub fn apply(&self, mut entry: Value) {
         *lock(&self.live.speakers) = Speakers::new(&entry["speakers"]);
         self.live.feed.set_options(feed_options(&entry["obs"]));
-        let old = std::mem::replace(&mut *lock(&self.entry), entry.clone());
-        if ["name", "appearAs", "airplay1", "airplay2", "password"].iter().any(|&key| old[key] != entry[key])
+        let old = {
+            let mut current = lock(&self.entry);
+            // (the home may have changed since the new settings were made)
+            entry["homeControllers"] =
+                if is_true(&entry["appleHome"]) { current["homeControllers"].clone() } else { "".into() };
+            std::mem::replace(&mut *current, entry.clone())
+        };
+        if ["name", "appearAs", "airplay1", "airplay2", "password", "appleHome"]
+            .iter()
+            .any(|&key| old[key] != entry[key])
         {
             self.request_restart();
         }
@@ -502,6 +547,8 @@ impl Receiver {
             log::info!("{}: a new identity", self.live.name);
             lock(&self.entry)["identity"] = identity_to_text(&identity).into();
         }
+        let home = is_true(&entry["appleHome"])
+            .then(|| controllers_from_text(entry["homeControllers"].as_str().unwrap_or("")));
         let (manufacturer, model) = maker_and_model(&entry["appearAs"]);
         let config = ReceiverConfig {
             name: entry["name"].as_str().unwrap_or("").into(),
@@ -511,6 +558,7 @@ impl Receiver {
             airplay1,
             airplay2,
             password,
+            home,
         };
         let volume = self.live.volume.load(Relaxed);
         let result = Engine::start(config, self.live.clone(), volume);
@@ -525,9 +573,21 @@ impl Receiver {
         is_new
     }
 
-    /// Every 50 ms. True: the identity is new (to be saved).
+    /// The Apple Home has changed.
+    fn take_home(&self) -> bool {
+        let Some(controllers) = lock(&self.live.home).take() else { return false };
+        let mut entry = lock(&self.entry);
+        let in_use = is_true(&entry["appleHome"]);
+        if in_use {
+            entry["homeControllers"] = controllers_to_text(&controllers).into();
+        }
+        in_use
+    }
+
+    /// Every 50 ms. True: the entry has changed (to be saved).
     pub fn tick(self: &Arc<Self>) -> bool {
-        let identity_changed = self.restart.swap(false, Relaxed) && self.start_engine();
+        let home_changed = self.take_home();
+        let entry_changed = self.restart.swap(false, Relaxed) && self.start_engine() || home_changed;
         let live = &self.live;
         let now = Instant::now();
         let mut tick = lock(&self.tick);
@@ -557,12 +617,16 @@ impl Receiver {
             }
         }
         let progress = engine.as_ref().and_then(|engine| progress_ms(engine));
-        live.now_playing.set_progress(live.heard_within(PLAYING), progress);
+        let is_playing = self.is_playing();
+        if std::mem::replace(&mut tick.is_playing, is_playing) != is_playing {
+            live.status_changed();
+        }
+        live.now_playing.set_progress(is_playing, progress);
         self.check_seek(progress.map(|(position, _)| position));
         if let Some(engine) = &engine {
             self.follow_fader(&mut tick.fader, engine, now);
         }
-        identity_changed
+        entry_changed
     }
 
     fn follow_fader(&self, fader: &mut Fader, engine: &Engine, now: Instant) {
@@ -735,7 +799,8 @@ impl Receiver {
     }
 
     pub fn is_playing(&self) -> bool {
-        self.live.heard_within(PLAYING)
+        // (a sender which pauses says so)
+        self.live.heard_within(PLAYING) && !self.engine().is_some_and(|engine| engine.is_paused())
     }
 
     /// Playing, or an OBS which uses it is live: not a good time for an update.
@@ -772,7 +837,7 @@ impl Receiver {
     pub fn status(&self) -> Value {
         let engine = self.engine();
         let is_playing = self.is_playing();
-        let progress = engine.as_ref().filter(|_| is_playing).and_then(|engine| progress_ms(engine));
+        let progress = engine.as_ref().and_then(|engine| progress_ms(engine));
         let (position, duration) = progress.unwrap_or((-1, 0));
         let remote = lock(&self.live.remote).clone();
         let client = match &remote {

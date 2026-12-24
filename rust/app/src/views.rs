@@ -72,6 +72,8 @@ pub fn receiver(entry: &Value, devices: &Value) -> ui::ReceiverSettings {
         airplay1: is_on(&entry["airplay1"]),
         airplay2: is_on(&entry["airplay2"]),
         has_password: is_on(&entry["hasPassword"]),
+        apple_home: is_on(&entry["appleHome"]),
+        in_home: is_on(&entry["inHome"]),
         device: outputs.chosen as i32,
         device_note: outputs.note.into(),
         devices: strings(outputs.list.into_iter().map(|(_, name)| name)),
@@ -151,9 +153,9 @@ pub fn status(a: &Value, around: Around) -> ui::Status {
     }
     let text = |key: &str| a[key].as_str().unwrap_or_default();
     let (receiving, connection, sender) = (is_on(&a["receiving"]), text("connection"), text("senderAddress"));
-    let (state, kind) = match (receiving, connection) {
-        (true, _) => ("Receiving", "good"),
-        (false, "") => ("Waiting", "neutral"),
+    let (state, kind) = match (receiving, connection, sender) {
+        (true, ..) => ("Receiving", "good"),
+        (false, "", "") => ("Waiting", "neutral"),
         _ => ("Connected", "good"),
     };
     let from = if sender.is_empty() { String::new() } else { format!("from {sender}") };

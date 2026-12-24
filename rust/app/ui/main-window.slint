@@ -247,6 +247,21 @@ component Receiver inherits Page {
             Toggle { label: "AirPlay 1"; enabled: State.connected; checked: State.receiver.airplay1; toggled(on) => { Do.set-bool("receiver/airplay1", on); } }
         }
     }
+    // (not tried with a real home yet: only there once it's turned on in the settings file)
+    if State.receiver.apple-home: Section { title: "Apple Home"; }
+    if State.receiver.apple-home: Card {
+        Row {
+            first: true;
+            glyph: "\u{E80F}";
+            title: "Allow adding to Apple Home";
+            description: !State.receiver.apple-home ? "Then the Home app on an iPhone can add this receiver as a speaker"
+                : !State.receiver.airplay2 ? "Turn AirPlay 2 on first: Apple Home needs it"
+                : State.receiver.appear-as != "speaker" ? "Set \"Appear as\" to Tapline first: Apple Home handles HomePods differently"
+                : State.receiver.in-home ? "This receiver is in a home. Turning this off takes it out; then remove it in the Home app, too"
+                : "Not in a home yet. In the Home app: +, Add Accessory, More options";
+            Toggle { label: "Allow adding to Apple Home"; enabled: State.connected; checked: State.receiver.apple-home; toggled(on) => { Do.set-bool("receiver/appleHome", on); } }
+        }
+    }
     Section { title: "Access"; }
     Card {
         Row {

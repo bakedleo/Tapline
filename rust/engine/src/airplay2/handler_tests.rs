@@ -15,6 +15,7 @@ struct Host {
     ended: AtomicUsize,
     details: Mutex<String>,
     remotes: Mutex<Vec<(IpAddr, bool)>>,
+    homes: Mutex<Vec<Vec<Controller>>>,
 }
 
 impl Ap2Host for Host {
@@ -31,6 +32,9 @@ impl Ap2Host for Host {
         *lock(&self.details) = details;
     }
     fn announcement_changed(&self) {}
+    fn home_changed(&self, controllers: Vec<Controller>) {
+        lock(&self.homes).push(controllers);
+    }
     fn has_session(&self) -> bool {
         self.started.load(Relaxed) > self.ended.load(Relaxed)
     }
@@ -53,6 +57,10 @@ fn service() -> (Ap2Service, Arc<Host>) {
 }
 
 fn service_with(password: &str) -> (Ap2Service, Arc<Host>) {
+    service_in(password, None)
+}
+
+fn service_in(password: &str, home: Option<Vec<Controller>>) -> (Ap2Service, Arc<Host>) {
     let config = ReceiverConfig {
         name: "Test".into(),
         identity: Identity { hw_address: [0x00, 0x11, 0x22, 0xaa, 0xbb, 0xcc], ..Identity::generate() },
@@ -61,6 +69,7 @@ fn service_with(password: &str) -> (Ap2Service, Arc<Host>) {
         airplay1: true,
         airplay2: true,
         password: password.into(),
+        home,
     };
     let host = Arc::new(Host::default());
     let weak: Weak<Host> = Arc::downgrade(&host);
@@ -260,6 +269,43 @@ fn pair(service: &Ap2Service, connection: &mut Ap2Connection, password: &str) ->
             .with(TlvType::Proof, proof),
     )
     .map(|_| ())
+}
+
+#[test]
+fn a_home_adds_and_removes_the_receiver() {
+    let (service, host) = service_in("", Some(Vec::new()));
+    let records = service.airplay_records();
+    assert_eq!(record(&records, "features"), "0x405FCA00,0x1C340");
+    assert_eq!(record(&records, "serialNumber"), "001122AABBCC");
+    assert_eq!(record(&records, "flags"), "0x4");
+    let ask = |connection: &mut Ap2Connection, path: &str| {
+        let mut request = request("POST", path, None);
+        request.body =
+            Tlv8::new().with(TlvType::Identifier, *b"phone").with(TlvType::PublicKey, [1; 32]).encode();
+        let mut response = Response::default();
+        service.handle(connection, &request, (LOCAL, LOCAL), 0., &mut response);
+        Tlv8::decode(&response.body).unwrap().byte(TlvType::Error)
+    };
+    let mut connection = service.connection(1);
+    assert!(ask(&mut connection, "/pair-add").is_some());
+    assert_eq!(send(&service, &mut connection, &request("POST", "/configure", None)).0, 470);
+    assert_eq!(pair(&service, &mut connection, "3939"), Ok(()));
+    assert_eq!(ask(&mut connection, "/pair-add"), None);
+    assert_eq!(*lock(&host.homes), [[Controller { id: "phone".into(), key: [1; 32], admin: true }]]);
+    assert_eq!(record(&service.airplay_records(), "flags"), "0x404");
+    let configure =
+        Plist::dict([("ConfigurationDictionary", Plist::dict([("Enable_HK_Access_Control", false.into())]))]);
+    // only a device of the home can end it
+    let (status, answer) = send(&service, &mut connection, &request("POST", "/configure", Some(&configure)));
+    assert_eq!((status, answer.get("Enable_HK_Access_Control").as_bool()), (200, Some(true)));
+    assert_eq!(answer.get("Identifier").as_str(), service.config.identity.pi);
+    assert_eq!(answer.get("PublicKey").as_data().len(), 32);
+    assert!(ask(&mut connection, "/pair-remove").is_some());
+
+    // everybody can still play
+    let phase1 = setup(&Plist::dict([("timingProtocol", "PTP".into())]));
+    assert_eq!(send(&service, &mut connection, &phase1).0, 200);
+    assert_eq!(lock(&host.homes).len(), 1);
 }
 
 #[test]

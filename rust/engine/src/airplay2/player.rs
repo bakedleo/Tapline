@@ -481,14 +481,14 @@ impl Player {
         // an anchor made up for the previous start is meaningless now
         state.anchor = state.anchor.filter(|a| a.from_sender);
 
-        let mut idle = false;
+        let mut idle = shared.waits_for_clock(state, now);
         if state.anchor.is_none() && kind == StreamType::Realtime {
             // wait for the sender's timing (sync packets), without a clock for the start fill
             let queued = state.queue.len() as i64 * i64::from(shared.params.format.frames_per_packet);
             let start_fill = shared.host.start_fill_ns().max(100 * MS);
             let has_clock = shared.clock.as_ref().is_some_and(|c| c.is_listening());
             let wait_ns = if has_clock { start_fill.max(REALTIME_SYNC_WAIT_NS) } else { start_fill };
-            idle = frames_to_ns(queued, rate) < wait_ns;
+            idle |= frames_to_ns(queued, rate) < wait_ns;
         }
         let next_heard_ns = output.next_heard_ns(&timing);
         let mut due = None;
@@ -596,6 +596,7 @@ impl Player {
         let now = local_time_ns();
         let timing = output.measure(now);
         let rate = output.format.sample_rate;
+        shared.take_next_anchor(state, now);
         let sender_timing = state.anchor.is_some_and(|a| a.from_sender);
 
         shared.move_anchor(state, self.cursor);

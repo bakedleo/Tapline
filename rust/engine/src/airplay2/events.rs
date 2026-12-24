@@ -179,7 +179,7 @@ pub struct EventPort {
 struct Worker {
     listener: TcpListener,
     client: IpAddr,
-    secret: Option<[u8; 64]>,
+    secret: Option<Vec<u8>>,
     current: CurrentChannel,
     /// the remote control of the sender is available, or not any more
     on_change: Box<dyn Fn(bool) + Send>,
@@ -228,7 +228,7 @@ impl Worker {
 impl EventPort {
     pub fn open(
         client: IpAddr,
-        secret: Option<[u8; 64]>,
+        secret: Option<Vec<u8>>,
         current: CurrentChannel,
         on_change: Box<dyn Fn(bool) + Send>,
     ) -> io::Result<Self> {
@@ -317,9 +317,13 @@ pub(crate) mod tests {
         let secret = [9; 64];
         let current = CurrentChannel::default();
         let (tx, rx) = mpsc::channel();
-        let port =
-            EventPort::open(LOCAL, Some(secret), current.clone(), Box::new(move |on| tx.send(on).unwrap()))
-                .unwrap();
+        let port = EventPort::open(
+            LOCAL,
+            Some(secret.to_vec()),
+            current.clone(),
+            Box::new(move |on| tx.send(on).unwrap()),
+        )
+        .unwrap();
         assert!(super::current(&current).is_none());
 
         let mut sender = TcpStream::connect((LOCAL, port.port())).unwrap();

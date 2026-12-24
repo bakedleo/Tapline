@@ -9,6 +9,7 @@ use crate::airplay2::crypto::{Ed25519Key, random_bytes};
 use crate::airplay2::handler::{
     Ap2Connection, Ap2Host, Ap2Service, RemoteCommand, TxtRecords, create_uuid, hex,
 };
+use crate::airplay2::home::Controller;
 use crate::airplay2::secure_channel::{SecureChannel, Side};
 use crate::airplay2::session::Ap2Session;
 use crate::dmap::TrackInfo;
@@ -70,6 +71,8 @@ pub struct ReceiverConfig {
     pub airplay2: bool,
     /// empty: none
     pub password: String,
+    /// The devices of the Apple Home it's in; None: it can't be added to one.
+    pub home: Option<Vec<Controller>>,
 }
 
 /// The sender which can be controlled.
@@ -97,6 +100,8 @@ pub trait ReceiverEvents: AudioHost {
     fn remote_changed(&self, remote: Option<&Remote>);
     /// The sender has set its volume, in 1/1000 dB.
     fn volume_changed(&self, milli_db: i64);
+    /// The Apple Home has changed: for the configuration of the next start.
+    fn home_changed(&self, controllers: Vec<Controller>);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,8 +125,9 @@ struct State {
     remote: Option<Remote>,
     /// the port of the DACP service
     dacp_port: Option<u16>,
-    /// the sender of the last session
+    /// the sender of the last session, and its connection
     last_client: Option<IpAddr>,
+    last_owner: u64,
     sender_details: String,
 }
 
@@ -214,6 +220,20 @@ impl Shared {
         self.state().current.as_ref().is_some_and(|current| current.owner == connection)
     }
 
+    /// Nobody plays, and the connection is that of the last sender.
+    fn is_paused_player(&self, connection: u64) -> bool {
+        self.state().current.is_none() && self.airplay2.player().is_some_and(|(owner, _)| owner == connection)
+    }
+
+    /// The connection of a sender in a pause: it may be silent for a long time.
+    fn is_paused(&self, connection: u64) -> bool {
+        let session = {
+            let state = self.state();
+            state.current.as_ref().filter(|c| c.owner == connection).map(|c| c.session.clone())
+        };
+        session.map_or_else(|| self.is_paused_player(connection), |session| session.is_paused())
+    }
+
     fn set_remote(&self, remote: Remote) {
         {
             let mut state = self.state();
@@ -239,7 +259,9 @@ impl Shared {
     fn replace_session(&self, new: Option<Current>) {
         let previous = {
             let mut state = self.state();
-            if new.is_some() {
+            if let Some(new) = &new
+                && std::mem::replace(&mut state.last_owner, new.owner) != new.owner
+            {
                 // its own progress comes with its metadata
                 (state.duration, state.position) = (0, 0);
             }
@@ -441,6 +463,7 @@ impl Shared {
             self.set_remote(Remote::Dacp { id: id.to_owned(), active_remote, client: connection.client });
         }
         self.begin_session(connection.client);
+        self.airplay2.forget_player();
         self.replace_session(None);
 
         let params = Ap1Params { client: connection.client, format, key: announce.key, remote_control_port };
@@ -469,7 +492,8 @@ impl Shared {
     }
 
     fn set_parameter(&self, connection: &Connection, request: &Request) -> Status {
-        let owner = self.owns_session(connection.id);
+        // (also a sender whose stream has ended in a pause)
+        let owner = self.owns_session(connection.id) || self.is_paused_player(connection.id);
         let need_session = || if owner { Ok(()) } else { Err(455u16) };
         let content_type = request.content_type();
         match &*content_type {
@@ -539,6 +563,7 @@ impl Shared {
                 Ok(true) => {}
                 // iTunes sends nothing for a long time while it plays (or is paused)
                 Ok(false) if connection.session.is_some() && self.owns_session(id) => continue,
+                Ok(false) if self.is_paused(id) => continue,
                 Ok(false) => {
                     log::debug!("connection {id} is idle: closed");
                     break;
@@ -765,7 +790,12 @@ impl Ap2Host for Shared {
         let ended = {
             let mut state = self.state();
             let session: Arc<dyn AudioSession> = session.clone();
-            state.current.take_if(|current| Arc::ptr_eq(&current.session, &session))
+            let ended = state.current.take_if(|current| Arc::ptr_eq(&current.session, &session));
+            if ended.is_some() {
+                // (it may go on from here)
+                state.position = state.position.saturating_add(session.progress_seconds());
+            }
+            ended
         };
         if let Some(ended) = ended {
             ended.session.flush();
@@ -784,6 +814,10 @@ impl Ap2Host for Shared {
 
     fn sender_details(&self, details: String) {
         self.state().sender_details = printable(&details, 120);
+    }
+
+    fn home_changed(&self, controllers: Vec<Controller>) {
+        self.events.home_changed(controllers);
     }
 
     fn has_session(&self) -> bool {
@@ -877,9 +911,18 @@ impl Receiver {
         self.port
     }
 
-    /// The sender whose session is the current one.
+    /// The sender whose session is the current one, or was the last one and which is still connected.
     pub fn client(&self) -> Option<IpAddr> {
-        self.session().map(|session| session.client())
+        let session = self.session().map(|session| session.client());
+        session.or_else(|| self.shared.airplay2.player().map(|(_, client)| client))
+    }
+
+    /// The sender is there, and has stopped playing (AirPlay 2).
+    pub fn is_paused(&self) -> bool {
+        match self.session() {
+            Some(session) => session.is_paused(),
+            None => self.shared.airplay2.player().is_some(),
+        }
     }
 
     fn session(&self) -> Option<Arc<dyn AudioSession>> {
@@ -890,10 +933,15 @@ impl Receiver {
         self.session().is_some_and(|session| session.is_playing())
     }
 
-    /// None without a session.
+    /// None without a sender.
     pub fn progress(&self) -> Option<Progress> {
+        let is_paused = self.shared.airplay2.player().is_some();
         let state = self.shared.state();
-        let played = state.current.as_ref()?.session.progress_seconds();
+        let played = match &state.current {
+            Some(current) => current.session.progress_seconds(),
+            None if is_paused => 0,
+            None => return None,
+        };
         Some(Progress { duration: state.duration, position: state.position.saturating_add(played) })
     }
 

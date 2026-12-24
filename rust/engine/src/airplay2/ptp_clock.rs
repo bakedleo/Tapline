@@ -36,6 +36,11 @@ const SETTLED_SAMPLES: u32 = 16;
 pub const HOLD_NS: i64 = 600_000_000_000;
 
 const STALE_CLOCK_NS: i64 = 30_000_000_000;
+/// A clock which steps back after such a silence was asleep (that of an iPhone during a pause).
+const SLEEP_NS: i64 = 2_000_000_000;
+const SLEPT_THRESHOLD_NS: i64 = 100_000_000;
+/// Clocks tell their time at least once per second.
+const CURRENT_NS: i64 = 1_500_000_000;
 /// Anyone on the network can send PTP messages with arbitrary clock identities.
 const MAX_CLOCKS: usize = 16;
 const MAX_OLD_TIMELINES: usize = 8;
@@ -159,6 +164,12 @@ impl ClockState {
             self.offset_ns = None;
         }
         let sample = network_ns - local_ns;
+        if local_ns - self.last_update_ns > SLEEP_NS
+            && self.offset_ns.is_some_and(|o| o - sample > SLEPT_THRESHOLD_NS)
+        {
+            log::info!("AirPlay2: the PTP clock is awake again");
+            self.offset_ns = None;
+        }
         let fresh = local_ns - self.last_update_ns <= STALE_CLOCK_NS;
 
         if fresh
@@ -318,36 +329,53 @@ impl ClockTable {
         self.settle(msg.clock_id);
     }
 
-    /// Network time minus local time in the timeline of the given clock (0 = any recent clock).
-    pub fn offset(&self, clock_id: u64, now_ns: i64) -> Option<i64> {
+    /// The clock which tells the time of a timeline, and the offset.
+    fn find(&self, clock_id: u64, now_ns: i64) -> Option<(&ClockState, i64)> {
         // a clock which went silent (e.g. during a Wi-Fi drop) keeps its last offset for a while:
         // another clock has a different timeline, switching to it would jump
         let known =
             |clock: &&ClockState| clock.offset_ns.is_some() && now_ns - clock.last_update_ns < HOLD_NS;
-        if clock_id != 0 {
-            let in_timeline = self
-                .clocks
-                .iter()
-                .filter(|(id, clock)| clock.grandmaster_id.unwrap_or(**id) == clock_id)
-                .map(|(_, clock)| clock)
-                .filter(known)
-                .max_by_key(|clock| clock.last_update_ns);
-            // the timeline a clock has left, just now or before
-            let just_left = || {
-                let mut left = self.clocks.values().filter(|c| now_ns - c.last_update_ns < HOLD_NS);
-                left.find_map(|clock| clock.previous.filter(|(id, _)| *id == clock_id))
-                    .map(|(_, offset)| offset)
-            };
-            let left = || {
-                let old = self.old_timelines.iter().find(|old| old.id == clock_id)?;
-                let clock = self.clocks.get(&old.clock_id).filter(known)?;
-                Some(clock.offset_ns?.saturating_sub(old.difference_ns))
-            };
-            let itself = || self.clocks.get(&clock_id).filter(known)?.offset_ns;
-            let offset = in_timeline.and_then(|clock| clock.offset_ns);
-            if let Some(offset) = offset.or_else(just_left).or_else(left).or_else(itself) {
-                return Some(offset);
-            }
+        let in_timeline = self
+            .clocks
+            .iter()
+            .filter(|(id, clock)| clock.grandmaster_id.unwrap_or(**id) == clock_id)
+            .map(|(_, clock)| clock)
+            .filter(known)
+            .max_by_key(|clock| clock.last_update_ns);
+        // the timeline a clock has left, just now or before
+        let just_left = || {
+            let mut left = self.clocks.values().filter(|c| now_ns - c.last_update_ns < HOLD_NS);
+            left.find_map(|clock| {
+                clock.previous.filter(|(id, _)| *id == clock_id).map(|(_, offset)| (clock, offset))
+            })
+        };
+        let left = || {
+            let old = self.old_timelines.iter().find(|old| old.id == clock_id)?;
+            let clock = self.clocks.get(&old.clock_id).filter(known)?;
+            Some((clock, clock.offset_ns?.saturating_sub(old.difference_ns)))
+        };
+        let with_offset = |clock: &'_ ClockState| clock.offset_ns;
+        in_timeline
+            .and_then(|clock| Some((clock, with_offset(clock)?)))
+            .or_else(just_left)
+            .or_else(left)
+            .or_else(|| self.clocks.get(&clock_id).filter(known).and_then(|c| Some((c, with_offset(c)?))))
+    }
+
+    /// Whether the time of the clock is known right now: it isn't asleep, and not a new one.
+    pub fn is_current(&self, clock_id: u64, now_ns: i64) -> bool {
+        clock_id == 0
+            || self.find(clock_id, now_ns).is_some_and(|(clock, _)| {
+                clock.still_samples == 0 && now_ns - clock.last_update_ns < CURRENT_NS
+            })
+    }
+
+    /// Network time minus local time in the timeline of the given clock (0 = any recent clock).
+    pub fn offset(&self, clock_id: u64, now_ns: i64) -> Option<i64> {
+        if clock_id != 0
+            && let Some((_, offset)) = self.find(clock_id, now_ns)
+        {
+            return Some(offset);
         }
         // unknown clock: fall back to the most recently updated one
         self.clocks
@@ -499,6 +527,10 @@ impl PtpClock {
 
     pub fn offset(&self, clock_id: u64) -> Option<i64> {
         lock(&self.table).offset(clock_id, local_time_ns())
+    }
+
+    pub fn is_current(&self, clock_id: u64) -> bool {
+        lock(&self.table).is_current(clock_id, local_time_ns())
     }
 
     /// Converts a network time of the given clock to local time.
@@ -732,6 +764,32 @@ mod tests {
             table.on_message(&announce(6, 5), now);
         }
         assert_eq!(table.sleeper(6, now), None);
+    }
+
+    #[test]
+    fn takes_over_the_time_after_a_sleep() {
+        let mut table = ClockTable::default();
+        let mut now = 1_000_000_000_000i64;
+        assert!(table.is_current(0, now) && !table.is_current(5, now));
+        for _ in 0..20 {
+            now += 125_000_000;
+            table.on_message(&sync(5, now), now);
+        }
+        assert!(table.is_current(5, now) && !table.is_current(6, now));
+        // silent for ten seconds, which it has lost
+        now += 10_000_000_000;
+        assert!(!table.is_current(5, now));
+        assert_eq!(table.offset(5, now), Some(0));
+        table.on_message(&sync(5, now - 9_999_000_000), now);
+        assert!(table.is_current(5, now));
+        assert_eq!(table.offset(5, now), Some(-9_999_000_000));
+        // a message which is late after a Wi-Fi drop doesn't matter much
+        now += 5_000_000_000;
+        table.on_message(&sync(5, now - 10_050_000_000), now);
+        assert!(table.offset(5, now).unwrap() > -10_001_000_000);
+        // its time stands still
+        table.on_message(&sync(5, now - 10_050_000_000), now);
+        assert!(!table.is_current(5, now));
     }
 
     #[test]

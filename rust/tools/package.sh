@@ -22,3 +22,6 @@ wix build installer/Tapline.wxs -arch x64 -d "Version=$version" -d "StageDir=$(c
     -d "IconFile=$(cygpath -w "$PWD/app/ui/assets/Tapline.ico")" -ext WixToolset.Firewall.wixext \
     -ext WixToolset.Util.wixext -ext WixToolset.UI.wixext -pdbtype none -o "$out"
 ls -la "$out"
+# (some browsers and chats refuse an .msi)
+powershell.exe -NoProfile -Command "Compress-Archive -Force '$(cygpath -w "$PWD/$out")' '$(cygpath -w "$PWD/${out%.msi}.zip")'"
+ls -la "${out%.msi}.zip"

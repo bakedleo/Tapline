@@ -42,6 +42,10 @@ pub trait AudioSession: Send + Sync {
     /// Seconds played since the last [`Self::reset_progress`].
     fn progress_seconds(&self) -> u32;
     fn is_playing(&self) -> bool;
+    /// The sender has said so (AirPlay 2).
+    fn is_paused(&self) -> bool {
+        false
+    }
     fn sample_rate(&self) -> u32;
     /// Description of the stream for people.
     fn connection_info(&self) -> String;

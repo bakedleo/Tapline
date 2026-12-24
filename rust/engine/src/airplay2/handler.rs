@@ -5,10 +5,12 @@ use super::crypto::random_bytes;
 use super::decoder::{AudioCodec, AudioFormat};
 use super::events::{CurrentChannel, EventChannel, EventPort, current};
 use super::fairplay_setup::handle_fairplay_setup;
+use super::home::{self, Controller, Home};
 use super::pairing::Pairing;
 use super::plist::Plist;
 use super::ptp_clock::{PtpClock, TimingPeers};
 use super::session::{AUDIO_BUFFER_SIZE, Ap2Session, FlushRequest, NetworkClock, SessionParams, StreamType};
+use super::tlv8::Tlv8;
 use crate::airplay1::crypto::base64_encode;
 use crate::net::addresses_with;
 use crate::receiver::ReceiverConfig;
@@ -23,14 +25,18 @@ use std::time::{Duration, Instant};
 /// artwork, progress: bits 15, 16, 17). iOS hangs up after the pairing without bit 14 (FairPlay).
 const FEATURES: u64 = 0x0001_8340_405C_4A00 | 1 << 15 | 1 << 16 | 1 << 17;
 
+/// SupportsHKPairingAndAccessControl: the Home app can add it.
+const FEATURE_HOME: u64 = 1 << 46;
+
 const STATUS_AUDIO_CABLE_ATTACHED: u32 = 1 << 2;
 const STATUS_PASSWORD_REQUIRED: u32 = 1 << 7;
+/// It belongs to an Apple Home.
+const STATUS_IN_HOME: u32 = 1 << 10;
 const STATUS_SESSION_IS_ACTIVE: u32 = 1 << 17;
 /// So many wrong passwords of an address, then it has to wait.
 const MAX_WRONG_PASSWORDS: u32 = 10;
 const WRONG_PASSWORD_WAIT: Duration = Duration::from_secs(60);
 const SOURCE_VERSION: &str = "366.0";
-const OS_VERSION: &str = "15.0";
 /// The certified receivers announce "p20." and the version of their maker.
 const FIRMWARE_VERSION: &str = concat!("p20.", env!("CARGO_PKG_VERSION"));
 const PLIST_TYPE: &str = "application/x-apple-binary-plist";
@@ -58,6 +64,8 @@ pub trait Ap2Host: Send + Sync {
     fn sender_details(&self, details: String);
     /// The records of the services aren't the same any more.
     fn announcement_changed(&self);
+    /// The devices of the Apple Home, to be saved.
+    fn home_changed(&self, controllers: Vec<Controller>);
     /// Somebody is playing, with AirPlay 1 or 2.
     fn has_session(&self) -> bool;
 }
@@ -157,6 +165,8 @@ struct Control {
     client: Option<IpAddr>,
     group: Group,
     channel: CurrentChannel,
+    /// It has set up a stream. An iPhone ends it after half a minute of pause, but stays connected.
+    has_played: bool,
 }
 
 /// The AirPlay 2 state of one RTSP connection.
@@ -175,7 +185,7 @@ pub struct Ap2Connection {
 
 impl Ap2Connection {
     /// Once, after the pairing: everything after the current response is encrypted.
-    pub fn take_encryption_secret(&mut self) -> Option<[u8; 64]> {
+    pub fn take_encryption_secret(&mut self) -> Option<Vec<u8>> {
         self.pairing.take_encryption_secret()
     }
 
@@ -193,6 +203,8 @@ pub struct Ap2Service {
     control: Arc<Mutex<Control>>,
     active_sessions: AtomicI32,
     wrong_passwords: Mutex<Vec<(IpAddr, u32, Instant)>>,
+    /// None: it can't be added to one
+    home: Option<Arc<Home>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -216,10 +228,6 @@ fn read_dict(request: &Request) -> Option<Plist> {
 
 fn set_plist(response: &mut Response, plist: &Plist) {
     response.set_body(PLIST_TYPE, plist.to_binary());
-}
-
-fn features_text() -> String {
-    format!("0x{:X},0x{:X}", FEATURES as u32, FEATURES >> 32)
 }
 
 /// The network time of an anchor: seconds and a 64 bit fraction. None if it can't be right (PTP
@@ -264,7 +272,9 @@ fn stream_format(stream: &Plist) -> Option<AudioFormat> {
 
 impl Ap2Service {
     pub fn new(config: Arc<ReceiverConfig>, host: Weak<dyn Ap2Host>, audio: Arc<dyn AudioHost>) -> Self {
+        let home = config.home.clone().map(|controllers| Arc::new(Home::new(controllers)));
         Self {
+            home,
             config,
             host,
             audio,
@@ -277,9 +287,12 @@ impl Ap2Service {
 
     pub fn connection(&self, id: u64) -> Ap2Connection {
         let identity = &self.config.identity;
+        // (a home knows the receiver by the id of /configure)
+        let our_id = if self.home.is_some() { identity.pi.clone() } else { identity.device_id() };
+        let password = &self.config.password;
         Ap2Connection {
             id,
-            pairing: Pairing::new(identity.signing_key(), identity.device_id(), &self.config.password),
+            pairing: Pairing::new(identity.signing_key(), our_id, password, self.home.clone()),
             in_use: false,
             session: None,
             events: None,
@@ -292,58 +305,72 @@ impl Ap2Service {
 
     // --- what the receiver announces ---
 
+    fn features(&self) -> u64 {
+        FEATURES | if self.home.is_some() { FEATURE_HOME } else { 0 }
+    }
+
+    fn features_text(&self) -> String {
+        format!("0x{:X},0x{:X}", self.features() as u32, self.features() >> 32)
+    }
+
+    fn is_in_home(&self) -> bool {
+        self.home.as_ref().is_some_and(|home| !home.is_empty())
+    }
+
+    fn serial_number(&self) -> String {
+        hex(&self.config.identity.hw_address, "")
+    }
+
     fn status_flags(&self) -> u32 {
         let active = self.active_sessions.load(Relaxed) > 0;
         STATUS_AUDIO_CABLE_ATTACHED
             | if active { STATUS_SESSION_IS_ACTIVE } else { 0 }
+            | if self.is_in_home() { STATUS_IN_HOME } else { 0 }
             | if self.config.password.is_empty() { 0 } else { STATUS_PASSWORD_REQUIRED }
     }
 
-    /// The TXT records of the _airplay._tcp service.
+    /// The TXT records of the _airplay._tcp service: those of other makers' speakers. (Apple's own devices
+    /// also tell the version of their system, for example.)
     pub fn airplay_records(&self) -> TxtRecords {
         let identity = &self.config.identity;
         // multi-room: a receiver which plays with a group announces the group's id, else its own
         let group = lock(&self.control).group.clone();
         let (group_id, leader) =
             if group.id.is_empty() { (&identity.pi, false) } else { (&group.id, group.contains_leader) };
+        let serial = if self.home.is_some() { self.serial_number() } else { String::new() };
         vec![
             ("acl", "0".into()),
-            ("btaddr", "00:00:00:00:00:00".into()),
             ("deviceid", identity.device_id()),
-            ("fex", base64_encode(&FEATURES.to_le_bytes())),
-            ("features", features_text()),
+            ("features", self.features_text()),
             ("rsf", "0x0".into()),
             ("flags", format!("0x{:X}", self.status_flags())),
             ("gid", group_id.clone()),
-            ("igl", "0".into()),
             ("gcgl", u8::from(leader).to_string()),
             ("model", self.config.model.clone()),
             ("manufacturer", self.config.manufacturer.clone()),
+            ("serialNumber", serial),
             ("protovers", "1.1".into()),
             ("pi", identity.pi.clone()),
             ("psi", identity.psi.clone()),
             ("pk", identity.public_key_hex()),
             ("srcvers", SOURCE_VERSION.into()),
-            ("osvers", OS_VERSION.into()),
-            ("vv", "2".into()),
             ("fv", FIRMWARE_VERSION.into()),
         ]
         .into_iter()
         // (Apple's own devices announce no manufacturer)
-        .filter(|(key, value)| *key != "manufacturer" || !value.is_empty())
+        .filter(|(_, value)| !value.is_empty())
         .collect()
     }
 
     /// What the _raop._tcp service announces in addition.
     pub fn raop_records(&self) -> TxtRecords {
         vec![
-            ("ft", features_text()),
+            ("ft", self.features_text()),
             ("sf", format!("0x{:X}", self.status_flags())),
             ("am", self.config.model.clone()),
             ("pk", self.config.identity.public_key_hex()),
             ("vn", "65537".into()),
             ("vs", SOURCE_VERSION.into()),
-            ("ov", OS_VERSION.into()),
             ("fv", FIRMWARE_VERSION.into()),
         ]
     }
@@ -357,7 +384,7 @@ impl Ap2Service {
             txt.push(entry.len() as u8);
             txt.extend_from_slice(entry);
         }
-        Plist::dict([
+        let mut info = Plist::dict([
             ("vv", 2.into()),
             ("protocolVersion", "1.1".into()),
             ("volumeControlType", 3.into()),
@@ -373,8 +400,8 @@ impl Ap2Service {
                     ("supportsUIForAudioOnlyContent", false.into()),
                 ]),
             ),
-            ("features", FEATURES.into()),
-            ("featuresEx", base64_encode(&FEATURES.to_le_bytes()).into()),
+            ("features", self.features().into()),
+            ("featuresEx", base64_encode(&self.features().to_le_bytes()).into()),
             ("statusFlags", self.status_flags().into()),
             ("deviceID", identity.device_id().into()),
             ("pi", identity.pi.as_str().into()),
@@ -394,7 +421,43 @@ impl Ap2Service {
                 ]),
             ),
             ("txtAirPlay", txt.into()),
+        ]);
+        if self.home.is_some() {
+            // the Home app shows them
+            info.set("serialNumber", self.serial_number());
+            info.set("firmwareRevision", env!("CARGO_PKG_VERSION"));
+        }
+        info
+    }
+
+    /// The answer to /configure, which the Home app uses to see and change what a home may do. Everything
+    /// stays as it is: the name is a setting of Tapline, and everybody can play, with the password if there
+    /// is one.
+    fn configuration(&self) -> Plist {
+        let identity = &self.config.identity;
+        Plist::dict([
+            ("Identifier", identity.pi.as_str().into()),
+            ("PublicKey", identity.signing_key().public_key().to_vec().into()),
+            ("Device_Name", self.config.name.as_str().into()),
+            ("Enable_HK_Access_Control", self.is_in_home().into()),
+            ("Access_Control_Level", 0.into()),
         ])
+    }
+
+    fn configure(&self, connection: &Ap2Connection, body: &[u8], response: &mut Response) -> Result<(), u16> {
+        // (without a home there is nothing to configure)
+        let Some(home) = &self.home else { return Ok(()) };
+        if !connection.is_paired() {
+            return Err(470);
+        }
+        let request = Plist::from_binary(body).unwrap_or(Plist::Null);
+        let access = request.get("ConfigurationDictionary").get("Enable_HK_Access_Control").as_bool();
+        if access == Some(false) && home.is_admin(connection.pairing.requester()) {
+            // the last thing a home does when it removes the receiver
+            home.clear();
+        }
+        set_plist(response, &self.configuration());
+        Ok(())
     }
 
     // --- remote control ---
@@ -479,7 +542,16 @@ impl Ap2Service {
         }
         connection.in_use = true;
         let status = match &*request.method {
-            "POST" => self.post(connection, path, &request.body, client, response),
+            "POST" => {
+                let result = self.post(connection, path, &request.body, client, response);
+                if let Some(home) = self.home.as_ref().filter(|home| home.take_changed())
+                    && let Some(host) = self.host.upgrade()
+                {
+                    host.home_changed(home.controllers());
+                    host.announcement_changed();
+                }
+                result
+            }
             "SETUP" => self.setup(connection, request, client, local, response),
             "RECORD" => {
                 response.headers.set("Audio-Latency", "0");
@@ -527,9 +599,17 @@ impl Ap2Service {
             "/pair-setup" => self.pair_setup(connection, body, client),
             "/pair-verify" => connection.pairing.handle_pair_verify(body).ok(),
             "/fp-setup" => handle_fairplay_setup(body),
-            // HomeKit pairing management
-            "/pair-add" | "/pair-remove" | "/pair-list" => return Err(501),
-            // feedback, command, audioMode, configure: nothing to do; pair-pin-start: the sender asks for the
+            "/configure" => return self.configure(connection, body, response),
+            "/pair-add" | "/pair-remove" | "/pair-list" => {
+                let home = self.home.as_ref().ok_or(501u16)?;
+                let request = match path {
+                    "/pair-add" => home::Request::Add,
+                    "/pair-remove" => home::Request::Remove,
+                    _ => home::Request::List,
+                };
+                Tlv8::decode(body).map(|body| home.handle(request, &body, connection.pairing.requester()))
+            }
+            // feedback, command, audioMode: nothing to do; pair-pin-start: the sender asks for the
             // password then
             _ => return Ok(()),
         };
@@ -603,7 +683,7 @@ impl Ap2Service {
                 host.remote_control(client, available);
             }
         };
-        let secret = connection.pairing.shared_secret().copied();
+        let secret = connection.pairing.shared_secret().map(<[u8]>::to_vec);
         let events = EventPort::open(client, secret, connection.channel.clone(), Box::new(on_change))
             .map_err(|e| {
                 log::error!("AirPlay2: can't open the event port: {e}");
@@ -766,8 +846,16 @@ impl Ap2Service {
             client: Some(client),
             group,
             channel: connection.channel.clone(),
+            has_played: connection.session.is_some(),
         };
-        let before = std::mem::replace(&mut *lock(&self.control), control);
+        let before = {
+            let mut current = lock(&self.control);
+            let has_played = current.has_played && current.owner == connection.id;
+            std::mem::replace(
+                &mut *current,
+                Control { has_played: control.has_played || has_played, ..control },
+            )
+        };
         let Some(host) = self.host.upgrade() else { return };
         host.announcement_changed();
         if !connection.details.is_empty() {
@@ -779,6 +867,18 @@ impl Ap2Service {
         } else if let Some(old) = before.client.filter(|_| before.owner != connection.id) {
             host.remote_control(old, false);
         }
+    }
+
+    /// The connection and address of the sender which has played last and is still connected.
+    pub fn player(&self) -> Option<(u64, IpAddr)> {
+        let control = lock(&self.control);
+        let client = control.client.filter(|_| control.has_played)?;
+        Some((control.owner, client))
+    }
+
+    /// Another sender plays with AirPlay 1.
+    pub fn forget_player(&self) {
+        lock(&self.control).has_played = false;
     }
 
     fn release_control(&self, connection: u64) {
