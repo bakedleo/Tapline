@@ -28,11 +28,10 @@ pub struct EventChannel {
 }
 
 /// `stream`: the number of a remote control stream; 0: none.
-fn command_request(stream: u32, command: &Plist) -> Vec<u8> {
-    let body = command.to_binary();
+fn request(path: &str, stream: u32, content_type: &str, body: &[u8]) -> Vec<u8> {
     let stream = if stream == 0 { String::new() } else { format!("X-Apple-StreamID: {stream}\r\n") };
     let mut request = format!(
-        "POST /command RTSP/1.0\r\nContent-Length: {}\r\n{stream}Content-Type: application/x-apple-binary-plist\r\n\r\n",
+        "POST {path} RTSP/1.0\r\nContent-Length: {}\r\n{stream}Content-Type: {content_type}\r\n\r\n",
         body.len()
     )
     .into_bytes();
@@ -83,12 +82,13 @@ impl Link {
         }
     }
 
-    fn post(&mut self, stream: u32, command: &Plist) -> io::Result<u16> {
+    /// Sends a request and waits for the status of the answer.
+    fn post(&mut self, request: &[u8]) -> io::Result<u16> {
         // a late answer to the previous command isn't the one to this command
         while self.receive(None, &mut Vec::new())? {}
 
         let mut encrypted = Vec::new();
-        self.cipher.encrypt(&command_request(stream, command), &mut encrypted);
+        self.cipher.encrypt(request, &mut encrypted);
         self.stream()?.write_all(&encrypted)?;
 
         let deadline = Instant::now() + RESPONSE_TIMEOUT;
@@ -140,20 +140,24 @@ impl EventChannel {
 
     /// The same on a remote control stream.
     pub fn post_to(&self, stream: u32, command: &Plist) -> bool {
+        let status = self.send("/command", stream, "application/x-apple-binary-plist", &command.to_binary());
+        status.is_ok_and(|status| (200..300).contains(&status))
+    }
+
+    /// Any request. Gives the status of the answer.
+    pub fn send(&self, path: &str, stream: u32, content_type: &str, body: &[u8]) -> io::Result<u16> {
         let mut link = self.link();
-        match link.post(stream, command) {
-            Ok(status) => {
-                log::debug!("AirPlay2: the sender answered a command with {status}");
-                (200..300).contains(&status)
-            }
+        let result = link.post(&request(path, stream, content_type, body));
+        match &result {
+            Ok(status) => log::debug!("AirPlay2: the sender answered a command with {status}"),
             Err(e) => {
                 log::warn!("AirPlay2: command on the event channel failed: {e}");
                 if e.kind() != io::ErrorKind::TimedOut {
                     link.close();
                 }
-                false
             }
         }
+        result
     }
 
     /// Reads what the sender sends without being asked. False once the connection is over.

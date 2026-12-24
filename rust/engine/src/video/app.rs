@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-const XML_TYPE: &str = "text/x-apple-plist+xml";
+pub const XML_TYPE: &str = "text/x-apple-plist+xml";
 const SESSION_HEADER: &str = "X-Apple-Session-ID";
 const MAX_LINKS: usize = 8;
 const MAX_HEAD: usize = 16 * 1024;
@@ -34,7 +34,7 @@ fn escaped(text: &str) -> String {
 }
 
 /// The property list as XML. (Data isn't needed here.)
-fn xml(plist: &Plist) -> Vec<u8> {
+pub fn xml(plist: &Plist) -> Vec<u8> {
     fn write(out: &mut String, plist: &Plist) {
         match plist {
             Plist::Dict(items) => {
@@ -76,24 +76,38 @@ fn post_event(session: &str, plist: &Plist) -> Vec<u8> {
     [head.into_bytes(), body].concat()
 }
 
-/// Asks the sender for the playlist at `url`. It answers with POST /action.
-fn playlist_request(session: &str, url: &str, id: u32) -> Vec<u8> {
+/// The question for a playlist. `session`: that of the old way; None: the queue has none.
+pub fn playlist_request_body(url: &str, id: u32, session: Option<&str>) -> Plist {
     const AGENT: &str = "AppleCoreMedia/1.0.0.11B554a (Apple TV; U; CPU OS 7_0_4 like Mac OS X; en_us";
-    let request = Plist::dict([
+    let mut headers = Plist::dict([("User-Agent", AGENT.into())]);
+    let mut request = Plist::dict([
         ("FCUP_Response_ClientInfo", 1.into()),
         ("FCUP_Response_ClientRef", 40_030_004.into()),
         ("FCUP_Response_RequestID", id.into()),
         ("FCUP_Response_URL", url.into()),
-        ("sessionID", 1.into()),
-        (
-            "FCUP_Response_Headers",
-            Plist::dict([("X-Playback-Session-Id", session.into()), ("User-Agent", AGENT.into())]),
-        ),
     ]);
-    post_event(
-        session,
-        &Plist::dict([("sessionID", 1.into()), ("type", "unhandledURLRequest".into()), ("request", request)]),
-    )
+    if let Some(session) = session {
+        headers.set("X-Playback-Session-Id", session);
+        request.set("sessionID", 1);
+    } else {
+        request.set("FCUP_Response_IsContentKeyRequest", false);
+    }
+    request.set("FCUP_Response_Headers", headers);
+    request
+}
+
+/// The message of the old way with it.
+pub fn playlist_event(url: &str, id: u32, session: &str) -> Plist {
+    Plist::dict([
+        ("sessionID", 1.into()),
+        ("type", "unhandledURLRequest".into()),
+        ("request", playlist_request_body(url, id, Some(session))),
+    ])
+}
+
+/// Asks the sender for the playlist at `url`. It answers with POST /action.
+fn playlist_request(session: &str, url: &str, id: u32) -> Vec<u8> {
+    post_event(session, &playlist_event(url, id, session))
 }
 
 /// What /play asks for.
@@ -272,6 +286,12 @@ impl AppVideo {
             state.send(session, message, reporter);
         }
         Response::default()
+    }
+
+    /// The address of a /play whose playlist can't be asked for: there is no reverse connection.
+    pub fn without_reverse(&self, request: &Request) -> Option<String> {
+        let is_waiting = request.path() == "/play" && self.state().waiting.is_some();
+        parse_play(request).filter(|_| is_waiting).map(|play| play.location)
     }
 
     /// Serves a connection on which we send the requests now, until it's over.

@@ -297,6 +297,13 @@ impl Shared {
         let response = match video.handle(&mut log, request, connection.client) {
             Some(answer) => {
                 connection.reverse = answer.reverse;
+                if let Some(airplay2) = &mut connection.airplay2 {
+                    if request.path() == "/action" {
+                        airplay2.offer_action(&request.body);
+                    } else if let Some(url) = video.without_reverse(request) {
+                        airplay2.play_old(url);
+                    }
+                }
                 answer.response
             }
             None => self.handle_music(connection, request),

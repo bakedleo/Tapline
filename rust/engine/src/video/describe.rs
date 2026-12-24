@@ -11,7 +11,11 @@ const MAX_DEPTH: usize = 5;
 const MAX_TEXT: usize = 3000;
 
 /// Keys (in lower case) whose text tells what a sender is or wants, and not who it is.
-const OPEN_TEXT: [&str; 14] = [
+const OPEN_TEXT: [&str; 18] = [
+    "property",
+    "mediatype",
+    "kind",
+    "playbackstate",
     "model",
     "osname",
     "osversion",
@@ -237,7 +241,41 @@ pub fn describe_playlist(data: &[u8]) -> String {
         }
     }
     parts.extend(first.map(|first| format!("first entry {first}")));
+    parts.push(format!("places: {}", playlist_places(data)));
+    if let Some(seconds) = playlist_seconds(data) {
+        parts.push(format!("{seconds:.0} seconds"));
+    }
     parts.join("; ")
+}
+
+/// The length of the video in a playlist with segments. None: it has none.
+pub fn playlist_seconds(data: &[u8]) -> Option<f64> {
+    let text = String::from_utf8_lossy(&data[..data.len().min(4 * 1024 * 1024)]);
+    let lengths = text.lines().filter_map(|line| line.trim().strip_prefix("#EXTINF:"));
+    let lengths = lengths.filter_map(|line| line.split(',').next()?.trim().parse::<f64>().ok());
+    let seconds: f64 = lengths.filter(|length| length.is_finite() && *length > 0.).sum();
+    (seconds > 0.).then_some(seconds)
+}
+
+/// The kinds of places a playlist has its parts at (scheme and the end of the host), with their number.
+pub fn playlist_places(data: &[u8]) -> String {
+    let text = String::from_utf8_lossy(&data[..data.len().min(4 * 1024 * 1024)]);
+    let mut places: Vec<(String, u32)> = Vec::new();
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')) {
+        let place = match line.split_once("://") {
+            None => "relative".into(),
+            Some((scheme, rest)) => {
+                let host = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+                describe_url(&format!("{scheme}://{host}/"))
+            }
+        };
+        if let Some((_, count)) = places.iter_mut().find(|(known, _)| *known == place) {
+            *count += 1;
+        } else if places.len() < 8 {
+            places.push((place, 1));
+        }
+    }
+    places.iter().map(|(place, count)| format!("{count} x {place}")).collect::<Vec<_>>().join(", ")
 }
 
 /// The first address in a playlist.
@@ -314,8 +352,11 @@ mod tests {
         let master = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"avc1.4D401F,mp4a.40.2\",RESOLUTION=1280x720\nmlhls://localhost/itag/22/mediadata.m3u8\n#EXT-X-STREAM-INF:RESOLUTION=640x360\nx\n";
         assert_eq!(
             describe_playlist(master),
-            "playlist with 5 lines, 2 variants, 0 segments; codecs avc1.4D401F,mp4a.40.2; sizes 1280x720 | 640x360; first entry mlhls://localhost/(2 parts)/mediadata.m3u8"
+            "playlist with 5 lines, 2 variants, 0 segments; codecs avc1.4D401F,mp4a.40.2; sizes 1280x720 | 640x360; first entry mlhls://localhost/(2 parts)/mediadata.m3u8; places: 1 x mlhls://localhost/, 1 x relative"
         );
+        let media = b"#EXTM3U\n#EXTINF:5.5,\nhttps://rr3---sn-x.googlevideo.com/a?sig=1\n#EXTINF:4,x\nhttps://rr3---sn-x.googlevideo.com/b\n";
+        assert_eq!(playlist_places(media), "2 x https://(…).googlevideo.com/");
+        assert_eq!(playlist_seconds(media), Some(9.5));
         assert_eq!(first_entry(master).unwrap(), "mlhls://localhost/itag/22/mediadata.m3u8");
         assert_eq!(describe_playlist(b"<html>"), "not a playlist (6 bytes)");
     }

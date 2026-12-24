@@ -627,7 +627,7 @@ fn any_requests() {
     let of_screen = [("SETUP", "/1", &first), ("SETUP", "/1", &both), ("TEARDOWN", "/1", &both)];
     let known = [&of_screen[..], &known].concat();
     let (log, _) = test_log();
-    let video = VideoConfig { features: PROFILES[1].features, legacy: false, log };
+    let video = VideoConfig { features: PROFILES[0].features, legacy: false, log };
     any_requests_to(&service_of("", Some(Vec::new()), Some(video)), &known);
 }
 
@@ -666,13 +666,13 @@ fn any_requests_to((service, host): &(Ap2Service, Arc<Host>), known: &[(&str, &s
 #[test]
 fn takes_a_screen_and_music() {
     let (log, written) = test_log();
-    let video = VideoConfig { features: PROFILES[1].features, legacy: false, log };
+    let video = VideoConfig { features: PROFILES[0].features, legacy: false, log };
     let (service, host) = service_of("", None, Some(video));
     let mut connection = service.connection(1);
     pair(&service, &mut connection, "3939").unwrap();
     let secret = connection.pairing.shared_secret().unwrap().to_vec();
     let (_, info) = send(&service, &mut connection, &request("GET", "/info", None));
-    assert_eq!(info.get("features").as_uint(), Some(PROFILES[1].features));
+    assert_eq!(info.get("features").as_uint(), Some(PROFILES[0].features));
     assert_eq!(info.get("displays").as_array()[0].get("widthPixels").as_int(), Some(1920));
     assert!(
         info.get("supportedFormats").has("screenStream") && info.get("supportedFormats").has("bufferStream")
@@ -729,5 +729,48 @@ fn takes_a_screen_and_music() {
     assert!(host.has_session());
     assert_eq!(send(&service, &mut connection, &end(&[103])).0, 200);
     assert!(!host.has_session());
+    service.connection_closed(&mut connection);
+}
+
+/// The play queue for the videos of apps: its commands come on the same connection, its end isn't that of
+/// the music.
+#[test]
+fn takes_a_video_queue_beside_music() {
+    let (log, written) = test_log();
+    let video = VideoConfig { features: PROFILES[0].features, legacy: false, log };
+    let (service, host) = service_of("", None, Some(video));
+    let mut connection = service.connection(1);
+    pair(&service, &mut connection, "3939").unwrap();
+    let first = Plist::dict([("timingProtocol", "PTP".into())]);
+    assert_eq!(send(&service, &mut connection, &setup(&first)).0, 200);
+    let music = stream(&[("type", 103.into()), ("audioFormat", 0x40000.into()), ("ct", 2.into())]);
+    assert_eq!(send(&service, &mut connection, &music).0, 200);
+
+    let queue =
+        [("type", 130.into()), ("controlType", 1.into()), ("channelID", "AA:BB:CC:DD:EE:FF-RCS-1".into())];
+    let (status, answer) = send(&service, &mut connection, &stream(&queue));
+    let answer = &answer.get("streams").as_array()[0];
+    assert_eq!(
+        (status, answer.get("type").as_int(), answer.get("streamID").as_int()),
+        (200, Some(130), Some(1))
+    );
+    // (another kind of control isn't known)
+    let other = [("type", 130.into()), ("controlType", 2.into())];
+    assert_eq!(send(&service, &mut connection, &stream(&other)).0, 501);
+
+    let message = Plist::dict([("type", "setProperty".into()), ("property", "actionAtItemEnd".into())]);
+    let body = Plist::dict([("params", Plist::dict([("data", message.to_binary().into())]))]);
+    assert_eq!(send(&service, &mut connection, &request("POST", "/command", Some(&body))).0, 200);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !written.text().contains("property: \"actionAtItemEnd\"") {
+        assert!(Instant::now() < deadline, "{}", written.text());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(written.text().contains("ends with -RCS-1") && !written.text().contains("AA:BB"));
+
+    let end = Plist::dict([("streams", vec![Plist::dict([("type", 130.into())])].into())]);
+    let end = request("TEARDOWN", "rtsp://127.0.0.1/1", Some(&end));
+    assert_eq!(send(&service, &mut connection, &end).0, 200);
+    assert!(host.has_session() && connection.queue.is_none());
     service.connection_closed(&mut connection);
 }

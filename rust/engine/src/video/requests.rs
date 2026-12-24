@@ -162,6 +162,11 @@ impl VideoReceiver {
         Some(Answer { response: legacy.handle(&self.config, request, client), reverse: None })
     }
 
+    /// See [`AppVideo::without_reverse`].
+    pub fn without_reverse(&self, request: &Request) -> Option<String> {
+        self.app.without_reverse(request)
+    }
+
     pub fn serve_reverse(
         &self,
         stream: &mut RtspStream,

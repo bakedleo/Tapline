@@ -3,6 +3,7 @@
 //
 //   node sender.mjs [--host 127.0.0.1] [--port 5000] [--airplay1] [--seconds 10] [--lose 0] [--password X] [--pause 40 [--still | --leave]]
 //                   [--no-skip] [--fast] [--quiet] [--home] [--relay] [--screen] [--old-screen] [--app-video]
+//                   [--queue [--form 1]]
 //
 // AirPlay 2: transient pairing, encrypted control channel, a buffered ALAC stream, a song with a
 // cover, a pause, a skip to another song (new timeline) and the end. AirPlay 1: RTP over UDP, with
@@ -16,6 +17,8 @@
 // `--old-screen`: the same as to an old Apple TV: the old pairing, NTP, AES. (The receiver can't be checked
 // for the FairPlay key: that takes an Apple device. So it doesn't decrypt this one.)
 // `--app-video`: what YouTube is known to do: a reverse connection, /play and the playlists.
+// `--queue`: the same with the play queue: a stream of type 130, the commands of iOS on the encrypted
+// connection, and the playlists on the event channel. `--form N`: answers only the Nth way to ask for them.
 
 import {
     createCipheriv, createDecipheriv, createHash, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes, sign, verify,
@@ -234,9 +237,9 @@ class Rtsp {
         this.socket.on("close", () => clearInterval(timer));
     }
 
-    async #request(method, path, { body = Buffer.alloc(0), type, headers = {}, expect = 200 } = {}) {
+    async #request(method, path, { body = Buffer.alloc(0), type, headers = {}, expect = 200, protocol = "RTSP/1.0" } = {}) {
         const lines = [
-            `${method} ${path} RTSP/1.0`,
+            `${method} ${path} ${protocol}`,
             `CSeq: ${++this.#cseq}`,
             "User-Agent: AirPlay/550.10",
             "DACP-ID: 1A2B3C4D5E6F7788",
@@ -344,7 +347,9 @@ class Events {
                 const next = end + 4 + Number(/content-length: (\d+)/i.exec(head)?.[1]);
                 if (end < 0 || events.#plain.length < next) return;
                 const stream = Number(/x-apple-streamid: (\d+)/i.exec(head)?.[1] ?? 0);
-                events.commands.push({ stream, ...parsePlist(events.#plain.subarray(end + 4, next)) });
+                const body = events.#plain.subarray(end + 4, next);
+                const isXml = body.toString("latin1", 0, 5) === "<?xml";
+                events.commands.push({ stream, ...(isXml ? { xml: body.toString() } : parsePlist(body)) });
                 events.#plain = events.#plain.subarray(next);
                 const answer = Buffer.from("RTSP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n");
                 const size = Buffer.from([answer.length, 0]);
@@ -576,7 +581,7 @@ async function airplay2(connected = pair) {
     const rtsp = await Rtsp.open();
     const info = parsePlist((await rtsp.request("GET", "/info")).body);
     print(`  "${info.name}", features ${BigInt(info.features).toString(16)}`);
-    check((BigInt(info.features) >> 38n) & 1n && (BigInt(info.features) >> 40n) & 1n, "no buffered audio or PTP");
+    check((BigInt(info.features) >> 40n) & 1n, "no buffered audio or PTP");
     await connected(rtsp);
     const { eventPort } = await rtsp.plist("SETUP", {
         timingProtocol: "PTP", groupUUID: "A-B", isMultiSelectAirPlay: true, deviceID: "AA:BB:CC:DD:EE:FF",
@@ -793,12 +798,17 @@ async function screen() {
     const id = randomBytes(8).readBigUInt64BE() | (1n << 63n);
     const { streams } = await rtsp.plist("SETUP", { streams: [{ type: 110, streamConnectionID: id }] });
     const key = Buffer.from(hkdfSync("sha512", rtsp.secret, `DataStream-Salt${id}`, "DataStream-Output-Encryption-Key", 32));
+    const soundKey = randomBytes(32);
     const sound = await rtsp.plist("SETUP", {
-        streams: [{ type: 96, ct: 8, audioFormat: 0x1000000, spf: 480, sr: RATE, shk: randomBytes(32), controlPort: 9 }],
+        streams: [{ type: 96, ct: 8, audioFormat: 0x1000000, spf: 480, sr: RATE, shk: soundKey, controlPort: 9 }],
     });
     const audio = createSocket("udp4");
     for (let n = 0; n < 20; n++) {
-        audio.send(Buffer.concat([Buffer.from([0x80, 0x60, 0, n]), randomBytes(200)]), sound.streams[0].dataPort, HOST);
+        const header = Buffer.from([0x80, 0x60, 0, n, 0, 0, n, 0, 1, 2, 3, 4]);
+        const nonce = counterNonce(n);
+        const packet = Buffer.concat([header, seal(soundKey, nonce, randomBytes(200), header.subarray(4)), nonce.subarray(4)]);
+        audio.send(packet, sound.streams[0].dataPort, HOST);
+        await sleep(5);
     }
     const { data, count } = await sendScreen(streams[0].dataPort, 16, (header, frame, n) => seal(key, counterNonce(n), frame, header));
     print(`  ${count} frames sent`);
@@ -913,6 +923,103 @@ async function appVideo() {
     for (const { socket } of [control, reverse]) socket.destroy();
 }
 
-const KINDS = { "--home": appleHome, "--airplay1": airplay1, "--screen": screen, "--old-screen": oldScreen, "--app-video": appVideo };
+/** The video of an app with the play queue, as iOS 27 begins it. */
+async function videoQueue() {
+    const rtsp = await Rtsp.open();
+    const info = parsePlist((await rtsp.request("GET", "/info")).body);
+    check((BigInt(info.features) >> 49n) & 1n, "the receiver doesn't have the play queue");
+    await pair(rtsp);
+    const { eventPort } = await rtsp.plist("SETUP", {
+        timingProtocol: "PTP", deviceID: "AA:BB:CC:DD:EE:FF", sessionUUID: "S-1", timingPeerInfo: { Addresses: ["127.0.0.1"], ID: "x" },
+    });
+    const events = await Events.open(eventPort, rtsp.secret);
+    await rtsp.request("RECORD", "rtsp://127.0.0.1/1");
+    rtsp.signsOfLife();
+    const { streams } = await rtsp.plist("SETUP", {
+        streams: [{
+            type: 130, controlType: 1, clientTypeUUID: "A6B27562-B43A-4F2D-B75F-82391E250194",
+            clientUUID: "0F1E2D3C-AAAA-BBBB-CCCC-001122334455", channelID: "AA:BB:CC:DD:EE:FF-RCS-1",
+        }],
+    });
+    const stream = Number(streams[0].streamID);
+    check(Number(streams[0].type) === 130 && stream > 0, "the queue has no number");
+    const command = (message, wrapped = true) =>
+        rtsp.request("POST", "/command", {
+            body: plist(wrapped ? { params: { data: plist(message) } } : message),
+            type: "application/x-apple-binary-plist", protocol: "HTTP/1.1",
+            headers: { "X-Apple-ProtocolVersion": 1, "X-Apple-Session-ID": "0F1E2D3C-AAAA-BBBB-CCCC-001122334456", "X-Apple-StreamID": stream },
+        });
+    /** The next message of the receiver, and how it came. */
+    const heard = async () => {
+        const raw = await events.next();
+        check(raw.stream === stream, `a message for the stream ${raw.stream}`);
+        if (raw.xml) return { form: 4, url: /<string>(mlhls:[^<]+)</.exec(raw.xml)[1], id: Number(/RequestID<\/key>\s*<integer>(\d+)/.exec(raw.xml)[1]) };
+        const wrapped = raw.params?.data;
+        const message = wrapped ? parsePlist(wrapped) : raw;
+        const { FCUP_Response_URL: url, FCUP_Response_RequestID: id } = message.request ?? {};
+        const form = message.type === "unhandledURL" ? 1 : wrapped ? 2 : 3;
+        return url ? { form, url, id: Number(id) } : message;
+    };
+    /** Waits for a message of the kind, "playbackState/playing". */
+    const wait = async (wanted) => {
+        for (;;) {
+            const message = await heard();
+            const name = message.url ? "question" : `${message.type}/${message.name ?? message.kind}`;
+            print(`  the receiver says ${name}${message.form ? ` (way ${message.form})` : ""}`);
+            if (name === wanted) return message;
+        }
+    };
+    const uuid = "0F1E2D3C-AAAA-BBBB-CCCC-001122334457";
+    const time = (seconds) => ({ value: Math.round(seconds * 1000), timescale: 1000, flags: 1, epoch: 0 });
+    const seconds = ({ value, timescale }) => Number(value) / Number(timescale);
+    const master = "mlhls://localhost/master.m3u8";
+    await command({
+        type: "insertPlayQueueItem",
+        item: { uuid, mediaType: "streaming", "Content-Location": master, "Start-Position": time(30), clientProcName: "YouTube" },
+    });
+    await command({ type: "setProperty", property: "actionAtItemEnd", value: 1 });
+    await command({ type: "setRate", rate: 1.0 });
+    check((await wait("notification/currentItemChanged")).itemCurrent.uuid === uuid, "another item");
+    const media = "mlhls://localhost/itag/234/mediadata.m3u8";
+    const lists = [
+        [master, `#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=1280x720\n${media}\n`],
+        [media, `#EXTM3U\n${"#EXTINF:60.0,\nhttps://rr1.example.googlevideo.com/videoplayback/id/1/file/seg.ts?key=1\n".repeat(3)}#EXT-X-ENDLIST\n`],
+    ];
+    const form = Number(option("--form", 1));
+    for (const [url, list] of lists) {
+        let question;
+        do question = await wait("question"); while (question.form !== form);
+        check(question.url === url, `${question.url} was asked for`);
+        const params = { FCUP_Response_URL: url, FCUP_Response_RequestID: question.id, FCUP_Response_StatusCode: 200, FCUP_Response_Data: Buffer.from(list) };
+        await command({ type: "unhandledURLResponse", params }, form !== 3);
+    }
+    await wait("playbackState/playing");
+    let number = 0;
+    const position = async () => {
+        await command({ type: "playbackInfo", kind: "request", messageID: ++number });
+        const answer = await wait("playbackInfo/response");
+        check(Number(answer.messageID) === number, "the answer to another question");
+        return { at: seconds(answer.info.position), length: seconds(answer.info.duration), state: answer.info.playbackState };
+    };
+    const first = await position();
+    check(first.length === 180 && first.at >= 30 && first.at < 33 && first.state === "playing", `odd: ${JSON.stringify(first)}`);
+    await sleep(1000);
+    check((await position()).at > first.at + 0.8, "the video doesn't go on");
+    await command({ type: "setRate", rate: 0.0 });
+    await wait("playbackState/paused");
+    await command({ type: "seek", kind: "request", messageID: ++number, item: { uuid }, time: time(100) });
+    await wait("seek/response");
+    const later = await position();
+    check(later.at === 100 && later.state === "paused", `odd after a seek: ${JSON.stringify(later)}`);
+    await command({ type: "somethingNew", value: 1 });
+    await command({ type: "stop" });
+    await wait("playbackState/stopped");
+    await rtsp.plist("TEARDOWN", { streams: [{ type: 130 }] });
+    await rtsp.request("POST", "/feedback");
+    await rtsp.request("TEARDOWN", "rtsp://127.0.0.1/1");
+    for (const socket of [events.socket, rtsp.socket]) socket.destroy();
+}
+
+const KINDS = { "--home": appleHome, "--airplay1": airplay1, "--screen": screen, "--old-screen": oldScreen, "--app-video": appVideo, "--queue": videoQueue };
 await (Object.entries(KINDS).find(([name]) => has(name))?.[1] ?? (() => airplay2()))();
 print("the session worked");

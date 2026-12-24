@@ -2,8 +2,8 @@ use super::*;
 use crate::airplay1::crypto::tests::{authorization, encrypt_for_receiver};
 use crate::output::pipe::AudioPipe;
 use crate::test_fuzz::{fuzz, spare_ports};
-use crate::video::PROFILES;
 use crate::video::log::tests::{Written, test_log};
+use crate::video::{OLD_RECEIVER, PROFILES, Profile};
 use std::time::Instant;
 
 const LOCAL: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -507,7 +507,7 @@ fn any_connection() {
 
 #[test]
 fn any_connection_with_video() {
-    any_connection_to(video_config(1).0);
+    any_connection_to(video_config(&PROFILES[0]).0);
 }
 
 fn any_connection_to(config: ReceiverConfig) {
@@ -569,9 +569,8 @@ fn any_connection_to(config: ReceiverConfig) {
 }
 
 /// One of the test receivers, and what it writes.
-fn video_config(profile: usize) -> (ReceiverConfig, Written) {
+fn video_config(profile: &Profile) -> (ReceiverConfig, Written) {
     let (log, written) = test_log();
-    let profile = &PROFILES[profile];
     let video = VideoConfig { features: profile.features, legacy: profile.legacy, log };
     let home = profile.home.then(Vec::new);
     (ReceiverConfig { name: profile.name.into(), home, video: Some(video), ..config() }, written)
@@ -590,7 +589,7 @@ fn read_until(stream: &mut TcpStream, end: &str) -> String {
 /// What YouTube does: a reverse connection, /play with an address on the phone, and the playlist.
 #[test]
 fn an_app_offers_a_video() {
-    for profile in [1, 3] {
+    for profile in [&PROFILES[1], &OLD_RECEIVER] {
         let (config, written) = video_config(profile);
         let (receiver, _) = start(config);
         let open = || Sender::connect(&receiver).0;
@@ -632,7 +631,7 @@ fn an_app_offers_a_video() {
 #[test]
 fn the_old_receiver_takes_a_screen() {
     use crate::airplay2::plist::Plist;
-    let (config, written) = video_config(3);
+    let (config, written) = video_config(&OLD_RECEIVER);
     let (receiver, _) = start(config);
     assert!(receiver.shared.services().iter().any(|(_, records)| {
         records.iter().any(|(key, value)| *key == "features" && value == "0x527FFEF7,0x0")
@@ -659,7 +658,7 @@ fn the_old_receiver_takes_a_screen() {
 
 #[test]
 fn any_connection_to_the_old_receiver() {
-    let (receiver, _) = start(video_config(3).0);
+    let (receiver, _) = start(video_config(&OLD_RECEIVER).0);
     let known =
         [("/pair-setup", 32), ("/pair-verify", 68), ("/fp-setup", 16), ("/fp-setup", 164), ("/info", 9)];
     fuzz(80, |random| {

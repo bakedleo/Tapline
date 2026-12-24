@@ -133,10 +133,28 @@ impl ScreenSession {
         Ok(answer)
     }
 
-    /// The sound of the screen: it's counted, not played.
+    /// The sound of the screen: it's decrypted and counted, not played.
     pub fn add_audio(&mut self, stream: &Plist, client: IpAddr) -> Result<Plist, u16> {
-        let open = |name| CountingPort::open(client, self.reporter.clone(), name);
-        let ports = open("sound of the screen").and_then(|data| Ok((data, open("control of the sound")?)));
+        let key = <[u8; 32]>::try_from(stream.get("shk").as_data()).ok();
+        let number = |name| stream.get(name).as_uint().map_or("?".into(), |value| value.to_string());
+        self.reporter.say(format!(
+            "the sound of the screen: {} (ct {}, audioFormat {}), {} Hz, {} frames per packet, {}",
+            match stream.get("ct").as_int() {
+                Some(1) => "PCM",
+                Some(2) => "ALAC",
+                Some(4) => "AAC",
+                Some(8) => "AAC-ELD",
+                _ => "an unknown format",
+            },
+            number("ct"),
+            number("audioFormat"),
+            number("sr"),
+            number("spf"),
+            if key.is_some() { "with a key" } else { "without a key" }
+        ));
+        let open = |name, key| CountingPort::open(client, self.reporter.clone(), name, key);
+        let ports =
+            open("sound of the screen", key).and_then(|data| Ok((data, open("control of the sound", None)?)));
         let (data, control) = ports.map_err(|e| failed(&self.reporter, &e))?;
         let mut answer = Plist::dict([("type", AUDIO_STREAM.into())]);
         if stream.has("streamConnections") {

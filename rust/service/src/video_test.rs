@@ -1,4 +1,4 @@
-//! The video experiment (`--video-test`): four receivers side by side which announce different things, and a
+//! The video experiment (`--video-test`): three receivers side by side which announce different things, and a
 //! log of what a sender does with each. Music plays on the default device. It uses none of the files of the
 //! installed Tapline: everything is in the folder it is given.
 
@@ -196,7 +196,7 @@ pub fn run(folder: &Path, for_time: Option<Duration>) -> io::Result<()> {
         log.line(profile.name, &text);
         receivers.push(receiver);
     }
-    println!("\r\nThe four receivers are running. PRESS ENTER HERE to end the test.\r\n");
+    println!("\r\nThe three receivers are running. PRESS ENTER HERE to end the test.\r\n");
     std::thread::spawn(move || {
         // (0: there is no console to type in)
         if matches!(io::stdin().lock().read_line(&mut String::new()), Ok(1..)) {
@@ -250,7 +250,7 @@ mod tests {
         assert_eq!(ids(identities(&folder).unwrap()), first);
         std::fs::write(folder.join(IDENTITIES), "damaged").unwrap();
         let other = ids(identities(&folder).unwrap());
-        assert!(other.len() == 4 && other != first);
+        assert!(other.len() == PROFILES.len() && other != first);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }

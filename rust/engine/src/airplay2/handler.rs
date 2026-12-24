@@ -17,7 +17,9 @@ use crate::net::addresses_with;
 use crate::receiver::ReceiverConfig;
 use crate::rtsp::{Request, Response};
 use crate::session::{AudioHost, AudioSession};
+use crate::video::describe::safe_text;
 use crate::video::log::Reporter;
+use crate::video::queue::{VIDEO_CONTROL, VideoQueue};
 use crate::video::session::{AUDIO_STREAM, SCREEN_STREAM, ScreenSession, stream_kinds};
 use crate::video::{SCREEN_AUDIO_FORMATS, displays};
 use std::net::IpAddr;
@@ -196,6 +198,7 @@ pub struct Ap2Connection {
     controller: Option<relay::Controller>,
     /// for the video experiment only
     screen: Option<ScreenSession>,
+    queue: Option<VideoQueue>,
     closing: Arc<AtomicBool>,
 }
 
@@ -206,6 +209,24 @@ impl Ap2Connection {
     }
 
     /// Once, after the pairing: everything after the current response is encrypted.
+    /// An answer to a question for a playlist, for the videos of apps.
+    pub fn offer_action(&self, body: &[u8]) {
+        if let Some(queue) = &self.queue {
+            queue.take(body);
+        }
+    }
+
+    /// A /play of the old way without a reverse connection: its playlist is asked for on the event channel.
+    pub fn play_old(&mut self, url: String) {
+        let Some(screen) = self.screen.as_ref().filter(|_| self.events.is_some()) else { return };
+        if self.queue.is_none() {
+            self.queue = VideoQueue::start(0, self.channel.clone(), screen.reporter().clone()).ok();
+        }
+        if let Some(queue) = &self.queue {
+            queue.play_old(url);
+        }
+    }
+
     pub fn take_encryption_secret(&mut self) -> Option<Vec<u8>> {
         self.pairing.take_encryption_secret()
     }
@@ -292,6 +313,12 @@ fn stream_format(stream: &Plist) -> Option<AudioFormat> {
         .then_some(format)
 }
 
+/// The stream for the videos of apps.
+fn is_video_control(stream: &Plist) -> bool {
+    stream.get("type").as_int() == Some(REMOTE_CONTROL_STREAM)
+        && stream.get("controlType").as_int() == Some(VIDEO_CONTROL)
+}
+
 impl Ap2Service {
     pub fn new(config: Arc<ReceiverConfig>, host: Weak<dyn Ap2Host>, audio: Arc<dyn AudioHost>) -> Self {
         let home = config
@@ -333,6 +360,7 @@ impl Ap2Service {
                 .video
                 .as_ref()
                 .map(|video| ScreenSession::new(Reporter::new(video.log.clone(), &self.config.name, id))),
+            queue: None,
             closing: Arc::default(),
         }
     }
@@ -661,6 +689,7 @@ impl Ap2Service {
         self.end_session(connection);
         self.release_control(connection.id);
         self.relay.end_stream(connection.id, None);
+        connection.queue = None;
         connection.events = None;
         connection.screen = None;
     }
@@ -668,7 +697,10 @@ impl Ap2Service {
     /// Messages between the sender that plays and other devices that control it.
     fn command(&self, connection: &Ap2Connection, request: &Request, response: &mut Response) {
         let stream = request.headers.get("X-Apple-StreamID").parse().ok().filter(|&stream| stream > 0);
-        if let Some(controller) = &connection.controller {
+        let is_for = |queue: &&VideoQueue| stream.is_none_or(|stream| stream == queue.stream());
+        if let Some(queue) = connection.queue.as_ref().filter(is_for) {
+            queue.take(&request.body);
+        } else if let Some(controller) = &connection.controller {
             self.relay.from_controller(connection.id, controller, stream.unwrap_or(1), &request.body);
         } else if let Some(stream) = stream.filter(|_| self.relay.is_sender(connection.id)) {
             self.relay.from_sender(stream, &request.body);
@@ -753,7 +785,11 @@ impl Ap2Service {
             log::error!("AirPlay2: SETUP without a valid plist");
             400u16
         })?;
-        if connection.screen.is_some() && connection.controller.is_none() && setup.has("streams") {
+        let has_video = || setup.get("streams").as_array().iter().any(is_video_control);
+        if connection.screen.is_some()
+            && setup.has("streams")
+            && (connection.controller.is_none() || has_video())
+        {
             return self.setup_streams(connection, client, &setup, response);
         }
         if let Some(stream) = setup.get("streams").as_array().first() {
@@ -973,6 +1009,13 @@ impl Ap2Service {
         let mut failure = 400;
         for stream in setup.get("streams").as_array().iter().take(4) {
             let kind = stream.get("type").as_int().unwrap_or(0);
+            if is_video_control(stream) {
+                match Self::setup_queue(connection, stream) {
+                    Ok(answer) => answers.push(answer),
+                    Err(status) => failure = status,
+                }
+                continue;
+            }
             let secret = connection.pairing.shared_secret();
             let answer = match &mut connection.screen {
                 Some(screen) if kind == SCREEN_STREAM => screen.add_screen(stream, client, secret),
@@ -995,10 +1038,38 @@ impl Ap2Service {
         Ok(())
     }
 
-    /// True: the TEARDOWN was only about the streams of a screen.
+    /// The videos of apps: there is no port, the commands come on this connection.
+    fn setup_queue(connection: &mut Ap2Connection, stream: &Plist) -> Result<Plist, u16> {
+        let Some(screen) = &connection.screen else { return Err(501) };
+        let id = connection.controller.as_mut().map_or(1, relay::Controller::add_stream);
+        // (the kind of client is a constant of Apple's, the others are ids)
+        let kind = Some(stream.get("clientTypeUUID").as_str());
+        let kind =
+            kind.filter(|kind| kind.len() <= 36 && kind.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'));
+        let channel = stream.get("channelID").as_str();
+        let ending = channel.find("-RCS-").and_then(|at| channel.get(at..)).unwrap_or("");
+        screen.reporter().say(format!(
+            "VIDEO QUEUE: the sender opens a stream for videos (number {id}), clientTypeUUID {}, channelID with {} characters{}",
+            kind.unwrap_or("(odd)"),
+            channel.chars().count(),
+            if ending.is_empty() { String::new() } else { format!(", ends with {}", safe_text(ending, 12)) }
+        ));
+        let queue = VideoQueue::start(id, connection.channel.clone(), screen.reporter().clone());
+        connection.queue = Some(queue.map_err(|_| 500u16)?);
+        Ok(Plist::dict([("type", REMOTE_CONTROL_STREAM.into()), ("streamID", id.into())]))
+    }
+
+    /// True: the TEARDOWN was only about the streams of a screen, or of videos.
     fn end_screen(connection: &mut Ap2Connection, request: &Request) -> bool {
         let Some(screen) = &mut connection.screen else { return false };
-        screen.end(&read_dict(request).map(|teardown| stream_kinds(&teardown)).unwrap_or_default())
+        let mut kinds = read_dict(request).map(|teardown| stream_kinds(&teardown)).unwrap_or_default();
+        let is_all = kinds.is_empty();
+        let had_queue =
+            (is_all || kinds.contains(&REMOTE_CONTROL_STREAM)) && connection.queue.take().is_some();
+        if had_queue {
+            kinds.retain(|kind| *kind != REMOTE_CONTROL_STREAM);
+        }
+        (had_queue && !is_all && kinds.is_empty()) || screen.end(&kinds)
     }
 
     fn set_rate_anchor(connection: &Ap2Connection, request: &Request) -> Result<(), u16> {

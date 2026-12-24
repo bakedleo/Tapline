@@ -116,16 +116,16 @@ impl AudioFrame {
     }
 }
 
-struct Packet {
+pub(crate) struct Packet {
     seq: u32,
     timestamp: u32,
     ssrc: u32,
-    payload: Vec<u8>,
+    pub(crate) payload: Vec<u8>,
 }
 
 /// [4 seq/flags][4 timestamp][4 ssrc][ciphertext][16 tag][8 nonce]; timestamp and ssrc are
 /// authenticated.
-fn decrypt_packet(packet: &[u8], key: &[u8; 32]) -> Option<Packet> {
+pub(crate) fn decrypt_packet(packet: &[u8], key: &[u8; 32]) -> Option<Packet> {
     let (header, rest) = packet.split_first_chunk::<12>()?;
     let (rest, nonce) = rest.split_last_chunk::<8>()?;
     let (cipher, tag) = rest.split_last_chunk::<16>()?;
