@@ -1,0 +1,360 @@
+//! The pairing state machine of one connection: "transient" pair-setup (SRP with a fixed PIN), the full
+//! (HomeKit) pair-setup without remembering the controllers, and pair-verify.
+//!
+//! As in shairport-sync only a completed transient pair-setup switches the control channel's encryption on:
+//! senders run pair-verify (and a full pair-setup) on the plain connection before it.
+
+use super::crypto::{self, Ed25519Key};
+use super::srp::SrpServer;
+use super::tlv8::{Tlv8, TlvError, TlvType};
+
+pub const SETUP_USER: &str = "Pair-Setup";
+pub const SETUP_PIN: &str = "3939";
+const FLAG_TRANSIENT: u8 = 0x10;
+
+/// The request couldn't be understood at all (answered with 400).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Malformed;
+
+pub struct Pairing {
+    identity: Ed25519Key,
+    device_id: String,
+    srp: Option<SrpServer>,
+    transient: bool,
+    secret: Option<[u8; 64]>,
+    enable_encryption: bool,
+    /// SRP session key of a full pair-setup between M4 and M5
+    setup_key: Option<[u8; 64]>,
+    verify_shared: Option<[u8; 32]>,
+}
+
+fn error_response(state: u8, error: TlvError) -> Vec<u8> {
+    Tlv8::new().with_byte(TlvType::State, state).with_byte(TlvType::Error, error as u8).encode()
+}
+
+fn verify_key(shared: &[u8; 32]) -> [u8; 32] {
+    crypto::hkdf_sha512(shared, "Pair-Verify-Encrypt-Salt", "Pair-Verify-Encrypt-Info")
+}
+
+impl Pairing {
+    pub fn new(identity: Ed25519Key, device_id: String) -> Self {
+        Self {
+            identity,
+            device_id,
+            srp: None,
+            transient: false,
+            secret: None,
+            enable_encryption: false,
+            setup_key: None,
+            verify_shared: None,
+        }
+    }
+
+    /// The secret, once, if the control channel has to be encrypted after the current response.
+    pub fn take_encryption_secret(&mut self) -> Option<[u8; 64]> {
+        std::mem::take(&mut self.enable_encryption).then_some(self.secret).flatten()
+    }
+
+    /// The shared secret of the session, if paired.
+    pub fn shared_secret(&self) -> Option<&[u8; 64]> {
+        self.secret.as_ref()
+    }
+
+    /// Handles the body of a POST /pair-setup and returns the response's body.
+    pub fn handle_pair_setup(&mut self, data: &[u8]) -> Result<Vec<u8>, Malformed> {
+        let request = Tlv8::decode(data).ok_or(Malformed)?;
+        match request.byte(TlvType::State) {
+            Some(1) => Ok(self.setup_m1(&request)),
+            Some(3) => Ok(self.setup_m3(&request)),
+            Some(5) => Ok(self.setup_m5(&request).unwrap_or_else(|reason| {
+                log::warn!("AirPlay2: pair-setup M5: {reason}");
+                error_response(6, TlvError::Authentication)
+            })),
+            _ => Err(Malformed),
+        }
+    }
+
+    /// Handles the body of a POST /pair-verify and returns the response's body.
+    pub fn handle_pair_verify(&mut self, data: &[u8]) -> Result<Vec<u8>, Malformed> {
+        let request = Tlv8::decode(data).ok_or(Malformed)?;
+        match request.byte(TlvType::State) {
+            Some(1) => Ok(self.verify_m1(&request)),
+            Some(3) => Ok(self.verify_m3(&request)),
+            _ => Err(Malformed),
+        }
+    }
+
+    fn setup_m1(&mut self, request: &Tlv8) -> Vec<u8> {
+        let flags = request.byte(TlvType::Flags).unwrap_or(0);
+        self.transient = flags & FLAG_TRANSIENT != 0;
+        self.setup_key = None;
+        if !self.transient {
+            log::info!("AirPlay2: full pair-setup requested (flags {flags:#x})");
+        }
+        let srp = self.srp.insert(SrpServer::new(SETUP_USER, SETUP_PIN));
+        Tlv8::new()
+            .with_byte(TlvType::State, 2)
+            .with(TlvType::PublicKey, srp.public_key())
+            .with(TlvType::Salt, srp.salt())
+            .encode()
+    }
+
+    fn setup_m3(&mut self, request: &Tlv8) -> Vec<u8> {
+        let (Some(srp), Some(a), Some(proof)) =
+            (&self.srp, request.get(TlvType::PublicKey), request.get(TlvType::Proof))
+        else {
+            return error_response(4, TlvError::Authentication);
+        };
+        let session = srp.verify_client(a, proof);
+        // one attempt per M1
+        self.srp = None;
+        let Some(session) = session else {
+            log::warn!("AirPlay2: pair-setup SRP verification failed");
+            return error_response(4, TlvError::Authentication);
+        };
+        if self.transient {
+            // this response is still sent unencrypted, everything afterwards is encrypted
+            self.secret = Some(session.key);
+            self.enable_encryption = true;
+            log::info!("AirPlay2: transient pair-setup completed");
+        } else {
+            // the full pair-setup continues with M5/M6 on the plain connection
+            self.setup_key = Some(session.key);
+        }
+        Tlv8::new().with_byte(TlvType::State, 4).with(TlvType::Proof, session.server_proof).encode()
+    }
+
+    fn setup_m5(&mut self, request: &Tlv8) -> Result<Vec<u8>, &'static str> {
+        let encrypted = request.get(TlvType::EncryptedData).ok_or("no data")?;
+        let setup_key = self.setup_key.take().ok_or("unexpected")?;
+        let key = crypto::hkdf_sha512(&setup_key, "Pair-Setup-Encrypt-Salt", "Pair-Setup-Encrypt-Info");
+        let plain = crypto::open(&key, &crypto::label_nonce(b"PS-Msg05"), encrypted).ok_or("decryption failed")?;
+        let sub = Tlv8::decode(&plain).ok_or("invalid content")?;
+
+        let id = sub.get(TlvType::Identifier).ok_or("no controller identity")?;
+        let public: &[u8; 32] =
+            sub.get(TlvType::PublicKey).and_then(|k| k.try_into().ok()).ok_or("no controller key")?;
+        let signature: &[u8; 64] =
+            sub.get(TlvType::Signature).and_then(|s| s.try_into().ok()).ok_or("no controller signature")?;
+        let controller_x =
+            crypto::hkdf_sha512(&setup_key, "Pair-Setup-Controller-Sign-Salt", "Pair-Setup-Controller-Sign-Info");
+        if !Ed25519Key::verify(public, &[&controller_x[..], id, public].concat(), signature) {
+            return Err("signature verification failed");
+        }
+
+        // M6: our long-term identity, signed and encrypted
+        let accessory_x =
+            crypto::hkdf_sha512(&setup_key, "Pair-Setup-Accessory-Sign-Salt", "Pair-Setup-Accessory-Sign-Info");
+        let our_id = self.device_id.as_bytes();
+        let our_key = self.identity.public_key();
+        let accessory = Tlv8::new()
+            .with(TlvType::Identifier, our_id)
+            .with(TlvType::PublicKey, our_key)
+            .with(TlvType::Signature, self.identity.sign(&[&accessory_x[..], our_id, &our_key].concat()))
+            .encode();
+        // the controller isn't remembered (see docs/AirPlay2-OptionalFeatures.md)
+        log::info!("AirPlay2: full pair-setup completed");
+        Ok(Tlv8::new()
+            .with_byte(TlvType::State, 6)
+            .with(TlvType::EncryptedData, crypto::seal(&key, &crypto::label_nonce(b"PS-Msg06"), &accessory))
+            .encode())
+    }
+
+    fn verify_m1(&mut self, request: &Tlv8) -> Vec<u8> {
+        self.verify_shared = None;
+        let peer: Option<&[u8; 32]> = request.get(TlvType::PublicKey).and_then(|k| k.try_into().ok());
+        let (private, public) = crypto::x25519_generate();
+        // (no secret for a low order point)
+        let Some((peer, shared)) = peer.and_then(|p| Some((p, crypto::x25519_shared(&private, p)?))) else {
+            log::warn!("AirPlay2: pair-verify with an invalid public key");
+            return error_response(2, TlvError::Authentication);
+        };
+        self.verify_shared = Some(shared);
+
+        let id = self.device_id.as_bytes();
+        let sub = Tlv8::new()
+            .with(TlvType::Identifier, id)
+            .with(TlvType::Signature, self.identity.sign(&[&public[..], id, peer].concat()))
+            .encode();
+        Tlv8::new()
+            .with_byte(TlvType::State, 2)
+            .with(TlvType::PublicKey, public)
+            .with(
+                TlvType::EncryptedData,
+                crypto::seal(&verify_key(&shared), &crypto::label_nonce(b"PV-Msg02"), &sub),
+            )
+            .encode()
+    }
+
+    fn verify_m3(&mut self, request: &Tlv8) -> Vec<u8> {
+        let opened = self.verify_shared.as_ref().zip(request.get(TlvType::EncryptedData)).and_then(
+            |(shared, encrypted)| crypto::open(&verify_key(shared), &crypto::label_nonce(b"PV-Msg03"), encrypted),
+        );
+        if opened.is_none() {
+            log::warn!("AirPlay2: pair-verify M3 failed");
+            return error_response(4, TlvError::Authentication);
+        }
+        // We keep no list of paired controllers, so the controller's signature can't be checked against a
+        // long-term key. The connection stays unencrypted, the transient pair-setup follows.
+        log::info!("AirPlay2: pair-verify completed");
+        Tlv8::new().with_byte(TlvType::State, 4).encode()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::srp::SrpClient;
+    use super::*;
+
+    const DEVICE_ID: &str = "AA:BB:CC:DD:EE:FF";
+
+    fn pairing() -> (Pairing, Ed25519Key) {
+        let identity = Ed25519Key::generate();
+        (Pairing::new(identity.clone(), DEVICE_ID.into()), identity)
+    }
+
+    /// Runs M1 to M4; the session key, or the error of M4.
+    fn setup_m1_to_m4(pairing: &mut Pairing, flags: u8, pin: &str) -> Result<[u8; 64], u8> {
+        let m1 = Tlv8::new()
+            .with_byte(TlvType::Method, 0)
+            .with_byte(TlvType::State, 1)
+            .with_byte(TlvType::Flags, flags)
+            .encode();
+        let m2 = Tlv8::decode(&pairing.handle_pair_setup(&m1).unwrap()).unwrap();
+        assert_eq!(m2.byte(TlvType::State), Some(2));
+        let client = SrpClient::new(SETUP_USER, pin);
+        let (proof, session) = client
+            .process_challenge(m2.get(TlvType::Salt).unwrap(), m2.get(TlvType::PublicKey).unwrap())
+            .unwrap();
+        assert_eq!(pairing.take_encryption_secret(), None);
+        let m3 = Tlv8::new()
+            .with_byte(TlvType::State, 3)
+            .with(TlvType::PublicKey, client.public_key())
+            .with(TlvType::Proof, proof)
+            .encode();
+        let m4 = Tlv8::decode(&pairing.handle_pair_setup(&m3).unwrap()).unwrap();
+        assert_eq!(m4.byte(TlvType::State), Some(4));
+        if let Some(error) = m4.byte(TlvType::Error) {
+            return Err(error);
+        }
+        assert_eq!(m4.get(TlvType::Proof), Some(&session.server_proof[..]));
+        Ok(session.key)
+    }
+
+    #[test]
+    fn transient_pair_setup() {
+        let (mut pairing, _) = pairing();
+        let key = setup_m1_to_m4(&mut pairing, FLAG_TRANSIENT, SETUP_PIN).unwrap();
+        assert_eq!(pairing.take_encryption_secret(), Some(key));
+        assert_eq!(pairing.take_encryption_secret(), None);
+        assert_eq!(pairing.shared_secret(), Some(&key));
+    }
+
+    #[test]
+    fn wrong_pin_is_rejected() {
+        let (mut pairing, _) = pairing();
+        assert_eq!(
+            setup_m1_to_m4(&mut pairing, FLAG_TRANSIENT, "0000"),
+            Err(TlvError::Authentication as u8)
+        );
+        assert_eq!(pairing.take_encryption_secret(), None);
+    }
+
+    #[test]
+    fn full_pair_setup() {
+        let (mut pairing, identity) = pairing();
+        let controller = Ed25519Key::generate();
+        let m5 = |setup_key: &[u8; 64], signed_key: &[u8; 32]| {
+            let key = crypto::hkdf_sha512(setup_key, "Pair-Setup-Encrypt-Salt", "Pair-Setup-Encrypt-Info");
+            let x =
+                crypto::hkdf_sha512(setup_key, "Pair-Setup-Controller-Sign-Salt", "Pair-Setup-Controller-Sign-Info");
+            let sub = Tlv8::new()
+                .with(TlvType::Identifier, *b"controller")
+                .with(TlvType::PublicKey, controller.public_key())
+                .with(TlvType::Signature, controller.sign(&[&x[..], b"controller", signed_key].concat()))
+                .encode();
+            Tlv8::new()
+                .with_byte(TlvType::State, 5)
+                .with(TlvType::EncryptedData, crypto::seal(&key, &crypto::label_nonce(b"PS-Msg05"), &sub))
+                .encode()
+        };
+        let setup_key = setup_m1_to_m4(&mut pairing, 0, SETUP_PIN).unwrap();
+        assert_eq!(pairing.take_encryption_secret(), None);
+        let request = m5(&setup_key, &controller.public_key());
+        let m6 = Tlv8::decode(&pairing.handle_pair_setup(&request).unwrap()).unwrap();
+        assert_eq!(m6.byte(TlvType::State), Some(6));
+        assert_eq!(m6.byte(TlvType::Error), None);
+
+        let key = crypto::hkdf_sha512(&setup_key, "Pair-Setup-Encrypt-Salt", "Pair-Setup-Encrypt-Info");
+        let plain =
+            crypto::open(&key, &crypto::label_nonce(b"PS-Msg06"), m6.get(TlvType::EncryptedData).unwrap()).unwrap();
+        let sub = Tlv8::decode(&plain).unwrap();
+        assert_eq!(sub.get(TlvType::Identifier), Some(DEVICE_ID.as_bytes()));
+        assert_eq!(sub.get(TlvType::PublicKey), Some(&identity.public_key()[..]));
+        let x = crypto::hkdf_sha512(&setup_key, "Pair-Setup-Accessory-Sign-Salt", "Pair-Setup-Accessory-Sign-Info");
+        assert!(Ed25519Key::verify(
+            &identity.public_key(),
+            &[&x[..], DEVICE_ID.as_bytes(), &identity.public_key()].concat(),
+            sub.get(TlvType::Signature).unwrap().try_into().unwrap(),
+        ));
+        assert_eq!(pairing.take_encryption_secret(), None);
+
+        // M5 can't be repeated
+        let again = Tlv8::decode(&pairing.handle_pair_setup(&request).unwrap()).unwrap();
+        assert_eq!(again.byte(TlvType::Error), Some(TlvError::Authentication as u8));
+
+        // the right session key, but a signature over another key
+        let setup_key = setup_m1_to_m4(&mut pairing, 0, SETUP_PIN).unwrap();
+        let request = m5(&setup_key, &Ed25519Key::generate().public_key());
+        let m6 = Tlv8::decode(&pairing.handle_pair_setup(&request).unwrap()).unwrap();
+        assert_eq!(m6.byte(TlvType::Error), Some(TlvError::Authentication as u8));
+    }
+
+    #[test]
+    fn pair_verify() {
+        let (mut pairing, identity) = pairing();
+        let (private, public) = crypto::x25519_generate();
+        let m1 = Tlv8::new().with_byte(TlvType::State, 1).with(TlvType::PublicKey, public).encode();
+        let m2 = Tlv8::decode(&pairing.handle_pair_verify(&m1).unwrap()).unwrap();
+        let server_public: [u8; 32] = m2.get(TlvType::PublicKey).unwrap().try_into().unwrap();
+        let key = verify_key(&crypto::x25519_shared(&private, &server_public).unwrap());
+        let plain =
+            crypto::open(&key, &crypto::label_nonce(b"PV-Msg02"), m2.get(TlvType::EncryptedData).unwrap()).unwrap();
+        let sub = Tlv8::decode(&plain).unwrap();
+        assert_eq!(sub.get(TlvType::Identifier), Some(DEVICE_ID.as_bytes()));
+        assert!(Ed25519Key::verify(
+            &identity.public_key(),
+            &[&server_public[..], DEVICE_ID.as_bytes(), &public].concat(),
+            sub.get(TlvType::Signature).unwrap().try_into().unwrap(),
+        ));
+
+        let m3 = Tlv8::new()
+            .with_byte(TlvType::State, 3)
+            .with(TlvType::EncryptedData, crypto::seal(&key, &crypto::label_nonce(b"PV-Msg03"), b"\x01\x01c"))
+            .encode();
+        let m4 = Tlv8::decode(&pairing.handle_pair_verify(&m3).unwrap()).unwrap();
+        assert_eq!(m4.byte(TlvType::State), Some(4));
+        assert_eq!(m4.byte(TlvType::Error), None);
+
+        // the encryption is only switched on by the transient pair-setup that follows
+        assert_eq!(pairing.take_encryption_secret(), None);
+        let key = setup_m1_to_m4(&mut pairing, FLAG_TRANSIENT, SETUP_PIN).unwrap();
+        assert_eq!(pairing.take_encryption_secret(), Some(key));
+    }
+
+    #[test]
+    fn pair_verify_rejects_bad_requests() {
+        let (mut pairing, _) = pairing();
+        for key in [vec![0; 32], vec![1; 31]] {
+            let m1 = Tlv8::new().with_byte(TlvType::State, 1).with(TlvType::PublicKey, key).encode();
+            let m2 = Tlv8::decode(&pairing.handle_pair_verify(&m1).unwrap()).unwrap();
+            assert_eq!(m2.byte(TlvType::Error), Some(TlvError::Authentication as u8));
+        }
+        // M3 without M1
+        let m3 = Tlv8::new().with_byte(TlvType::State, 3).with(TlvType::EncryptedData, [0; 40]).encode();
+        let m4 = Tlv8::decode(&pairing.handle_pair_verify(&m3).unwrap()).unwrap();
+        assert_eq!(m4.byte(TlvType::Error), Some(TlvError::Authentication as u8));
+        assert_eq!(pairing.handle_pair_verify(&[6]), Err(Malformed));
+        assert_eq!(pairing.handle_pair_setup(&[]), Err(Malformed));
+    }
+}
