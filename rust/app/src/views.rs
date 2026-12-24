@@ -540,7 +540,7 @@ pub fn updates(status: &Value, settings: &Value) -> ui::Updates {
     let choice = |key: &str| string(&settings[key]);
     if status["supported"] != true {
         return ui::Updates {
-            title: format!("Tapline {VERSION} (Rust test version)").into(),
+            title: format!("Tapline {VERSION} (test version)").into(),
             detail: "It doesn't look for updates or install any. To go back, run the installer of the earlier version".into(),
             ..Default::default()
         };

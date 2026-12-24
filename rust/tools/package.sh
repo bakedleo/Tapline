@@ -1,10 +1,10 @@
 #!/bin/bash
 # Makes the installer of the Rust version (Git Bash):
 #   tools/package.sh OBS_PLUGIN_FOLDER [updates]
-# Needs Inno Setup 6. OBS_PLUGIN_FOLDER: "tapline-airplay" of the released 0.1.26, e.g. unpacked with
-#   msiexec /a Tapline-0.1.26-x64.msi /qn TARGETDIR=...   (PFiles64\Tapline\obs-plugin\tapline-airplay)
-# Not for the releases page: the installed copies would take it as an update.
-# "updates": with the updater, as a release will have it.
+# Needs Inno Setup 6. OBS_PLUGIN_FOLDER: "tapline-airplay" of the released 0.1.27, e.g. unpacked with
+#   msiexec /a Tapline-0.1.27-x64.msi /qn TARGETDIR=...   (PFiles64\Tapline\obs-plugin\tapline-airplay)
+# Without "updates" it is a test build: not for the releases page, the installed copies would take it as an update.
+# With it, tools/sign-release.sh comes next.
 set -e
 plugin=$(realpath "$1")
 cd "$(dirname "$0")/.."

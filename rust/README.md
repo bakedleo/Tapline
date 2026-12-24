@@ -1,7 +1,7 @@
 # Tapline in Rust
 
-The AirPlay engine, the Windows service and the app, rewritten in Rust. Test builds only: 0.1.x is the released
-version. The OBS plugin stays in C++ and is the released one.
+The AirPlay engine, the Windows service and the app, rewritten in Rust: Tapline since 0.3.0. 0.1.x is the
+C++ version in the rest of this repository. The OBS plugin stays in C++.
 
 | Crate | What it is |
 | --- | --- |
@@ -30,7 +30,12 @@ never change their meaning or type: uninstalling and the installer of 0.1.x are 
 ## Updates
 
 Test builds are built without the updater. The feature `updates` (of `tapline-service` and `tapline-app`) and
-`tools/package.sh … updates` add it, for a release later. Never put a test build on the releases page: the
-installed copies would take it as an update.
+`tools/package.sh … updates` add it. Never put a test build on the releases page: the installed copies would take
+it as an update.
+
+A release: `tools/package.sh OBS_PLUGIN_FOLDER updates`, then `tools/sign-release.sh` (needs the release key of this
+Windows user), then a release with the tag `v<version>` and the three files `Tapline-<version>-x64-setup.exe`,
+`SHA256SUMS` and `SHA256SUMS.minisig`. Copies of 0.1.x only take releases with an MSI: they skip these, and their
+users run the Setup.exe once. The way back to 0.1.x: uninstall Tapline (the settings stay), then run its MSI.
 
 Unsafe code is limited to calls of Windows and to shared memory. Each block says why it is sound.

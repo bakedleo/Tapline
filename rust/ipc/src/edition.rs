@@ -2,7 +2,7 @@
 //!
 //! The Rust version replaces an installed 0.1.x (C++): same service, pipe, folders and settings, and
 //! its installer replaces it or is replaced by it. Test builds take no part in the updates, and must not
-//! be published as a release: the installed copies would take them. A release is built with the feature
+//! be published as a release: the installed copies would take them (0.1.x only takes an MSI). A release is built with the feature
 //! "updates".
 
 /// The names of the pipe, the service and the data folder.

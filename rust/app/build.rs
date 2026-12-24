@@ -1,9 +1,11 @@
 fn main() {
     let config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
     slint_build::compile_with_config("ui/app.slint", config).expect("the user interface compiles");
+    let is_release = std::env::var_os("CARGO_FEATURE_UPDATES").is_some();
+    let description = if is_release { "Tapline" } else { "Tapline (test version)" };
     winresource::WindowsResource::new()
         .set_icon("ui/assets/Tapline.ico")
-        .set("FileDescription", "Tapline (Rust test version)")
+        .set("FileDescription", description)
         .set("ProductName", "Tapline")
         .set("CompanyName", "Zehner Software")
         // Windows Installer doesn't put an older file in the place of a newer one: with a version below
