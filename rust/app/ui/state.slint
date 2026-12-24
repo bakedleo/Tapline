@@ -168,6 +168,9 @@ export struct Updates {
 export global State {
     in property <bool> connected;
     in property <string> service-note;
+    /// As the dot in the tray.
+    in property <string> app-state;
+    in property <color> app-state-color;
     in property <[string]> receivers;
     in property <int> selected;
     in property <bool> can-add;

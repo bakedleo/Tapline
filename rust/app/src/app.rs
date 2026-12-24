@@ -8,7 +8,7 @@ use crate::now_playing::{
     MUTE, NowPlaying, format_db, format_time, level, limit_volume, percent, step_volume,
 };
 use crate::obs::Plugin;
-use crate::{data_dir, desktop, shortcuts, toast, tray, ui, views};
+use crate::{appearance, data_dir, desktop, shortcuts, toast, tray, ui, views};
 use base64::Engine;
 use serde_json::{Map, Value, json};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
@@ -1097,7 +1097,9 @@ impl App {
     /// Windows draws it.
     fn show_title_bar(&self) {
         if let Some(hwnd) = desktop::handle(self.main.window()) {
-            desktop::set_dark(hwnd, self.main.global::<Theme>().get_colors().dark);
+            let colors = self.main.global::<Theme>().get_colors();
+            desktop::set_dark(hwnd, colors.dark);
+            desktop::color_title_bar(hwnd, colors.pane, colors.text);
         }
     }
 
@@ -1181,6 +1183,9 @@ impl App {
         if SHOWN.replace(wanted) != wanted {
             self.tray.set_picture(tray::picture(icon, desktop::tray_icon_size(), Some(state)));
         }
+        let shown = self.main.global::<State>();
+        shown.set_app_state(views::app_state(state, self.connected.get()).into());
+        shown.set_app_state_color(appearance::color(state.color()));
     }
 
     // --- the players ---

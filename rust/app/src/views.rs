@@ -399,6 +399,17 @@ pub fn tray_state(playing: &NowPlaying, is_connected: bool, is_starting: bool) -
     }
 }
 
+/// Beside the dot at the top of the window.
+pub fn app_state(state: tray::State, is_connected: bool) -> &'static str {
+    match (state, is_connected) {
+        (tray::State::Playing, _) => "Playing",
+        (tray::State::Ready, true) => "Ready",
+        (tray::State::Ready, false) => "Starting",
+        (tray::State::Stopped, true) => "Not working",
+        (tray::State::Stopped, false) => "Service stopped",
+    }
+}
+
 /// OBS Studio, the plugin, and the portable copies.
 pub fn obs() -> ui::ObsState {
     let found = Plugin::new();

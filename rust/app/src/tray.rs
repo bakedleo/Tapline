@@ -16,7 +16,7 @@ pub enum State {
 const RING: u32 = 0x11181c;
 
 impl State {
-    const fn color(self) -> u32 {
+    pub const fn color(self) -> u32 {
         match self {
             Self::Playing => 0x4ade60,
             Self::Ready => 0xb0b8be,

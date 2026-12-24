@@ -159,6 +159,13 @@ pub fn set_dark(hwnd: HWND, is_dark: bool) {
     set_dwm(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, is_dark.into());
 }
 
+/// The title bar gets the colours of the window, with and without the focus (Windows 11; 10 keeps its own).
+pub fn color_title_bar(hwnd: HWND, background: slint::Color, text: slint::Color) {
+    let bgr = |color: slint::Color| i32::from_le_bytes([color.red(), color.green(), color.blue(), 0]);
+    set_dwm(hwnd, DWMWA_CAPTION_COLOR, bgr(background));
+    set_dwm(hwnd, DWMWA_TEXT_COLOR, bgr(text));
+}
+
 pub fn round_corners(hwnd: HWND) {
     set_dwm(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0);
 }
