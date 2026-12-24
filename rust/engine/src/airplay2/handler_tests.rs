@@ -268,8 +268,7 @@ fn only_a_stream_takes_the_control() {
 }
 
 /// Runs the transient pair-setup; whether the answer to the proof is the receiver's, or its error.
-/// Gives the shared secret.
-fn pair(service: &Ap2Service, connection: &mut Ap2Connection, password: &str) -> Result<Vec<u8>, u8> {
+fn pair(service: &Ap2Service, connection: &mut Ap2Connection, password: &str) -> Result<(), u8> {
     let mut post = |tlv: Tlv8| {
         let mut request = request("POST", "/pair-setup", None);
         request.body = tlv.encode();
@@ -282,14 +281,14 @@ fn pair(service: &Ap2Service, connection: &mut Ap2Connection, password: &str) ->
     let m2 = post(Tlv8::new().with_byte(TlvType::State, 1).with_byte(TlvType::Flags, 0x10))?;
     let client = SrpClient::new("Pair-Setup", password);
     let (salt, key) = (m2.get(TlvType::Salt).unwrap(), m2.get(TlvType::PublicKey).unwrap());
-    let (proof, secret) = client.process_challenge(salt, key).unwrap();
+    let (proof, _) = client.process_challenge(salt, key).unwrap();
     post(
         Tlv8::new()
             .with_byte(TlvType::State, 3)
             .with(TlvType::PublicKey, client.public_key())
             .with(TlvType::Proof, proof),
     )
-    .map(|_| secret.to_vec())
+    .map(|_| ())
 }
 
 #[test]
@@ -619,7 +618,7 @@ fn any_requests() {
     any_requests_to(&service_in("", Some(Vec::new())), &known);
     let screen = Plist::dict([("streamConnectionID", (-5).into()), ("type", 110.into())]);
     let sound = Plist::dict([("type", 96.into()), ("streamConnections", Plist::dict([])), ("ct", 8.into())]);
-    let mut first = first;
+    let mut first = first.clone();
     first.set("isScreenMirroringSession", true);
     first.set("combinedGetInfoWithControlSetup", true);
     first.set("ekey", vec![1u8; 72]);
@@ -670,7 +669,8 @@ fn takes_a_screen_and_music() {
     let video = VideoConfig { features: PROFILES[1].features, legacy: false, log };
     let (service, host) = service_of("", None, Some(video));
     let mut connection = service.connection(1);
-    let secret = pair(&service, &mut connection, "3939").unwrap();
+    pair(&service, &mut connection, "3939").unwrap();
+    let secret = connection.pairing.shared_secret().unwrap().to_vec();
     let (_, info) = send(&service, &mut connection, &request("GET", "/info", None));
     assert_eq!(info.get("features").as_uint(), Some(PROFILES[1].features));
     assert_eq!(info.get("displays").as_array()[0].get("widthPixels").as_int(), Some(1920));

@@ -45,6 +45,11 @@ fn is_mac(word: &str) -> bool {
 
 /// Long numbers, UUIDs, tokens.
 fn is_id(word: &str) -> bool {
+    // the size of a picture
+    let is_side = |side: &str| (2..=4).contains(&side.len()) && side.bytes().all(|b| b.is_ascii_digit());
+    if word.split_once('x').is_some_and(|(wide, high)| is_side(wide) && is_side(high)) {
+        return false;
+    }
     let digits = word.bytes().filter(u8::is_ascii_digit).count();
     let is_hex = word.len() >= 10 && word.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
     digits >= 7 || (is_hex && digits > 0) || (word.len() >= 16 && digits >= 3) || word.len() > 48
