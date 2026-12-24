@@ -18,7 +18,7 @@ export struct Song {
 
 component SmallText inherits Text {
     font-size: 12px;
-    color: Theme.dark ? #a3b0a9 : #5d6862;
+    color: Theme.colors.flyout-dim;
     overflow: elide;
     vertical-alignment: center;
 }
@@ -70,7 +70,7 @@ export component Flyout inherits Window {
     height: panel.preferred-height;
     default-font-family: "Segoe UI Variable Text";
     default-font-size: 14px;
-    background: Theme.dark ? @linear-gradient(180deg, #1c2a24 0%, #1d2220 100%) : @linear-gradient(180deg, #f0f8f4 0%, #f8fbf9 100%);
+    background: @linear-gradient(180deg, Theme.colors.flyout-top 0%, Theme.colors.flyout-bottom 100%);
     forward-focus: keys;
     keys := FocusScope {
         key-pressed(event) => {
@@ -86,7 +86,7 @@ export component Flyout inherits Window {
         padding-bottom: 8px;
         HorizontalLayout {
             spacing: 10px;
-            Image { source: @image-url("assets/Tapline.png"); width: 32px; height: 32px; }
+            Image { source: Theme.app-icon; width: 32px; height: 32px; }
             VerticalLayout {
                 horizontal-stretch: 1;
                 alignment: center;
@@ -95,7 +95,7 @@ export component Flyout inherits Window {
                     spacing: 6px;
                     VerticalLayout {
                         alignment: center;
-                        Rectangle { width: 8px; height: 8px; border-radius: 4px; background: root.state-kind == "on" ? Theme.accent : root.state-kind == "idle" ? #8a9690 : #e0a030; }
+                        Rectangle { width: 8px; height: 8px; border-radius: 4px; background: root.state-kind == "on" ? #2fb84c : root.state-kind == "idle" ? #8a9690 : #e0a030; }
                     }
                     SmallText { text: root.state; horizontal-stretch: 1; }
                 }
@@ -106,8 +106,8 @@ export component Flyout inherits Window {
         Rectangle {
             border-radius: 8px;
             border-width: 1px;
-            border-color: Theme.dark ? #36443d : #d5e2db;
-            background: Theme.dark ? #28332e : #ffffff;
+            border-color: Theme.colors.flyout-line;
+            background: Theme.colors.flyout-card;
             VerticalLayout {
                 padding: 12px;
                 HorizontalLayout {
@@ -180,7 +180,7 @@ export component Flyout inherits Window {
         Rectangle { height: 8px; }
         Rectangle {
             height: 1px;
-            background: Theme.dark ? #36443d : #d5e2db;
+            background: Theme.colors.flyout-line;
         }
         HorizontalLayout {
             padding-top: 6px;
@@ -357,7 +357,7 @@ export component SongPopup inherits Window {
     width: 330px;
     height: 80px;
     default-font-family: "Segoe UI Variable Text";
-    background: Theme.dark ? #2c2c2c : #f9f9f9;
+    background: Theme.page;
     HorizontalLayout {
         padding: 12px;
         spacing: 12px;

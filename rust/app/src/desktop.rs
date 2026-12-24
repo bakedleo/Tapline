@@ -49,6 +49,25 @@ pub fn icon_font() -> &'static str {
     if is_there { "Segoe Fluent Icons" } else { "Segoe MDL2 Assets" }
 }
 
+/// Windows' theme for apps.
+pub fn is_dark() -> bool {
+    let mut is_light = 1u32;
+    let mut size = 4;
+    // SAFETY: the value goes to a u32, whose size is given
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut is_light).cast()),
+            Some(&mut size),
+        )
+    };
+    result.is_ok() && is_light == 0
+}
+
 /// In pixels: 16 on a screen without scaling.
 pub fn tray_icon_size() -> u32 {
     // SAFETY: plain calls; without a taskbar the DPI is 0

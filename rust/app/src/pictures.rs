@@ -2,7 +2,7 @@
 //! an example song. The windows are beside the screen meanwhile, and nothing is changed or saved.
 
 use super::{App, Cover, with};
-use crate::{tray, ui, views};
+use crate::{ui, views};
 use serde_json::json;
 use slint::platform::WindowEvent;
 use slint::{ComponentHandle, Image, PhysicalPosition, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode};
@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-const PAGES: [&str; 8] = ["overview", "routing", "obs", "receiver", "share", "player", "updates", "advanced"];
+const PAGES: [&str; 9] =
+    ["overview", "routing", "obs", "receiver", "share", "player", "appearance", "updates", "advanced"];
 
 fn save(window: &slint::Window, file: &Path) {
     match window.take_snapshot() {
@@ -68,25 +69,22 @@ impl App {
                 for (index, window) in windows.into_iter().enumerate() {
                     window.set_position(PhysicalPosition::new(-20_000, 1000 * index as i32));
                 }
-                self.main.global::<ui::Theme>().invoke_use_dark(dark);
-                self.flyout.global::<ui::Theme>().invoke_use_dark(dark);
-                self.mini.global::<ui::Theme>().invoke_use_dark(dark);
-                self.popup.global::<ui::Theme>().invoke_use_dark(dark);
+                self.show_theme(dark);
                 self.example(true);
                 self.main.global::<ui::State>().set_page(PAGES[0].into());
             }
-            1..=8 => {
+            1..=9 => {
                 save(self.main.window(), &name(PAGES[step - 1]));
-                if step < 8 {
+                if step < 9 {
                     self.main.global::<ui::State>().set_page(PAGES[step].into());
                 }
                 self.example(true);
             }
-            9 => {
+            10 => {
                 self.show_look();
                 self.fill_popup();
             }
-            10 => {
+            11 => {
                 save(self.flyout.window(), &name("flyout"));
                 save(self.mini.window(), &name("mini"));
                 save(self.popup.window(), &name("popup"));
@@ -102,21 +100,14 @@ impl App {
                 for kind in crate::app_settings::OUTLINES {
                     settings.set(&format!("outline_{kind}_width"), 2);
                 }
-                let (look, _) = views::look(&settings, dark);
+                let (look, _) = views::look(&settings, &self.main.global::<ui::Theme>().get_colors());
                 self.mini.set_look(look);
             }
-            11 => {
+            12 => {
                 save(self.flyout.window(), &name("flyout-stopped"));
                 save(self.mini.window(), &name("mini-own"));
                 self.settings.borrow_mut().reset_look();
                 self.save_timer.stop();
-                for state in [tray::State::Playing, tray::State::Ready, tray::State::Stopped] {
-                    for size in [16, 24, 32] {
-                        if let Some(picture) = tray::picture(size, state).to_rgba8() {
-                            write(&picture, &folder.join(format!("tray-{state:?}-{size}.bmp")));
-                        }
-                    }
-                }
             }
             19 if dark => return false,
             _ => {}

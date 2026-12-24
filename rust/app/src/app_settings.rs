@@ -45,6 +45,7 @@ impl AppSettings {
     pub fn text(&self, key: &str) -> &str {
         self.values.get(key).and_then(Value::as_str).unwrap_or(match key {
             "miniTheme" => "system",
+            "theme" => "windows",
             "popup" => "off",
             "popupPosition" => "tray",
             _ => "",

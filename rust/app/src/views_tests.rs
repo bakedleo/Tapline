@@ -33,14 +33,14 @@ fn addresses_name_the_receiver() {
 fn look_of_the_mini_player() {
     let dir = std::env::temp_dir();
     let mut settings = AppSettings::load(dir.join("tapline-no-such-file.json"));
-    let (look_now, has_blur) = look(&settings, true);
+    let (look_now, has_blur) = look(&settings, &Appearance::new(&settings).colors(true));
     assert!(look_now.dark && has_blur && look_now.background.alpha() == 0);
     settings.set("miniBackgroundOpacity", 0);
-    let (look_now, has_blur) = look(&settings, false);
+    let (look_now, has_blur) = look(&settings, &Appearance::new(&settings).colors(false));
     assert!(!look_now.dark && !has_blur && look_now.background.alpha() == 0);
     settings.set("miniBackground", "#102030");
     settings.set("miniBackgroundOpacity", 50);
-    let (look_now, _) = look(&settings, false);
+    let (look_now, _) = look(&settings, &Appearance::new(&settings).colors(false));
     assert_eq!(look_now.background, Color::from_argb_u8(127, 0x10, 0x20, 0x30));
     assert_eq!(look_now.corners, 8.0);
 }

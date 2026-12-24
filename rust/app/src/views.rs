@@ -1,6 +1,7 @@
 //! From the service's answers to what the windows show.
 
 use crate::app_settings::{AppSettings, OUTLINES, parse_color};
+use crate::appearance::{Appearance, ICONS, IconStyle};
 use crate::desktop;
 use crate::now_playing::{MUTE, NowPlaying, format_db};
 use crate::obs::{self, Outcome, Plugin};
@@ -226,7 +227,7 @@ fn choice(settings: &AppSettings, key: &str, default: &str) -> (Color, SharedStr
 pub fn player_settings(settings: &AppSettings) -> ui::PlayerSettings {
     let (background, background_text) = choice(settings, "miniBackground", "Blurred (default)");
     let (text, text_text) = choice(settings, "miniText", "Theme (default)");
-    let (accent, accent_text) = choice(settings, "miniAccent", "Green (default)");
+    let (accent, accent_text) = choice(settings, "miniAccent", "App color (default)");
     let number = |key| settings.number(key) as f32;
     ui::PlayerSettings {
         shown: settings.is_on("miniPlayer"),
@@ -252,6 +253,31 @@ pub fn player_settings(settings: &AppSettings) -> ui::PlayerSettings {
     }
 }
 
+pub fn appearance(settings: &AppSettings) -> ui::AppearanceSettings {
+    let look = Appearance::new(settings);
+    let index = |of: &IconStyle| ICONS.iter().position(|icon| icon.id == of.id).unwrap_or(0) as i32;
+    ui::AppearanceSettings {
+        theme: settings.text("theme").into(),
+        match_icon: look.match_icon,
+        scheme: look.scheme.map_or(0, |scheme| index(scheme) + 1),
+        icon: index(look.icon),
+        large: tray::picture(look.icon, 112, None),
+        small: tray::picture(look.icon, 16, Some(tray::State::Playing)),
+    }
+}
+
+pub fn icons() -> Vec<ui::IconChoice> {
+    ICONS
+        .iter()
+        .map(|icon| ui::IconChoice { name: icon.name.into(), picture: tray::picture(icon, 96, None) })
+        .collect()
+}
+
+/// The names in the list; the first is the default.
+pub fn schemes() -> Vec<SharedString> {
+    std::iter::once("Default").chain(ICONS.iter().map(|icon| icon.name)).map(Into::into).collect()
+}
+
 pub fn outlines(settings: &AppSettings) -> Vec<ui::Outline> {
     let texts = [
         ("\u{E8D2}", "Text outline", "Like subtitles: the title, artist and times"),
@@ -275,12 +301,14 @@ pub fn outlines(settings: &AppSettings) -> Vec<ui::Outline> {
 }
 
 /// How the mini player looks, and if Windows' blur is its background.
-pub fn look(settings: &AppSettings, is_windows_dark: bool) -> (ui::Look, bool) {
+pub fn look(settings: &AppSettings, app: &ui::Colors) -> (ui::Look, bool) {
     let dark = match settings.text("miniTheme") {
         "light" => false,
         "dark" => true,
-        _ => is_windows_dark,
+        _ => app.dark,
     };
+    // (the app's accent colour is made for its own theme)
+    let accent = if dark == app.dark { app.accent } else { Appearance::new(settings).colors_in(dark).accent };
     let rgb = Color::from_rgb_u8;
     let opacity = settings.number("miniBackgroundOpacity").clamp(0.0, 100.0);
     // without a colour of its own, a clearer background has the theme's
@@ -295,11 +323,7 @@ pub fn look(settings: &AppSettings, is_windows_dark: bool) -> (ui::Look, bool) {
         } else {
             rgb(26, 26, 26)
         }),
-        accent: color(settings.text("miniAccent")).unwrap_or(if dark {
-            rgb(0x3E, 0xCF, 0x97)
-        } else {
-            rgb(0x00, 0x87, 0x5A)
-        }),
+        accent: color(settings.text("miniAccent")).unwrap_or(accent),
         background: background.map_or(Color::default(), |color| color.with_alpha(opacity as f32 / 100.0)),
         corners: if background.is_some() {
             settings.number("miniCorners").clamp(0.0, 30.0) as f32

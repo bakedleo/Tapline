@@ -11,6 +11,7 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod appearance;
 mod app_settings;
 mod client;
 mod desktop;
@@ -18,6 +19,7 @@ mod keys;
 mod now_playing;
 mod obs;
 mod toast;
+mod shortcuts;
 mod tray;
 mod views;
 

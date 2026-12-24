@@ -96,6 +96,23 @@ export struct PlayerSettings {
     volume-keys: bool,
 }
 
+/// Theme, colours and icon.
+export struct AppearanceSettings {
+    theme: string,
+    match-icon: bool,
+    /// Index in `schemes`; the first is the default.
+    scheme: int,
+    /// Index in `icons`
+    icon: int,
+    large: image,
+    small: image,
+}
+
+export struct IconChoice {
+    name: string,
+    picture: image,
+}
+
 export struct Health {
     label: string,
     ok: bool,
@@ -162,6 +179,9 @@ export global State {
     in property <float> obs-level;
     in property <PlayerSettings> player;
     in property <[Outline]> outlines;
+    in property <AppearanceSettings> appearance;
+    in property <[IconChoice]> icons;
+    in property <[string]> schemes;
     in property <[Health]> health;
     in property <ObsState> obs;
     in-out property <Outcome> obs-result;

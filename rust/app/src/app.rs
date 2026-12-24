@@ -1,13 +1,14 @@
 //! The windows, and what happens in them. All of it runs on the thread of the user interface.
 
 use crate::app_settings::{AppSettings, format_color, parse_color};
+use crate::appearance::{Appearance, ICONS};
 use crate::client::{Client, Event};
 use crate::keys::{Key, Keys};
 use crate::now_playing::{
     MUTE, NowPlaying, format_db, format_time, level, limit_volume, percent, step_volume,
 };
 use crate::obs::Plugin;
-use crate::{data_dir, desktop, toast, tray, ui, views};
+use crate::{data_dir, desktop, shortcuts, toast, tray, ui, views};
 use base64::Engine;
 use serde_json::{Map, Value, json};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
@@ -58,6 +59,8 @@ struct App {
     settings: RefCell<AppSettings>,
 
     connected: Cell<bool>,
+    /// The appearance the windows have, and Windows' theme at that time.
+    shown_theme: Cell<Option<(Appearance, bool)>>,
     receivers: RefCell<Vec<Listed>>,
     selected: RefCell<Option<String>>,
     /// Settings by receiver, as far as they are known.
@@ -135,6 +138,12 @@ fn is_visible(window: &slint::Window) -> bool {
     window.is_visible()
 }
 
+/// "" is the default.
+fn icon_id(index: Option<f64>) -> &'static str {
+    let index = index.filter(|index| *index >= 0.0).map(|index| index as usize);
+    index.and_then(|index| ICONS.get(index)).map_or("", |icon| icon.id)
+}
+
 fn show(window: &impl ComponentHandle) {
     if let Err(e) = window.show() {
         log::error!("can't show a window: {e}");
@@ -157,6 +166,7 @@ impl App {
                 .ok(),
             settings: RefCell::new(settings),
             connected: Cell::default(),
+            shown_theme: Cell::default(),
             receivers: RefCell::default(),
             selected: RefCell::default(),
             entries: RefCell::default(),
@@ -199,7 +209,11 @@ impl App {
         self.mini.global::<Theme>().set_icon_font(font.into());
         self.popup.global::<Theme>().set_icon_font(font.into());
 
-        self.main.global::<State>().set_log_dir(Self::log_dir().into());
+        self.show_theme(desktop::is_dark());
+        let state = self.main.global::<State>();
+        state.set_icons(ModelRc::new(VecModel::from(views::icons())));
+        state.set_schemes(ModelRc::new(VecModel::from(views::schemes())));
+        state.set_log_dir(Self::log_dir().into());
         self.show_updates();
         let act = self.main.global::<Do>();
         act.on_set_bool(|path, value| with(|app| app.set(&path, value.into(), false)));
@@ -582,6 +596,9 @@ impl App {
                         (None, "") => "".into(),
                         (None, _) => return self.show_app_settings(),
                     },
+                    // (from lists; the first scheme is the default)
+                    _ if key == "icon" => icon_id(value.as_f64()).into(),
+                    _ if key == "scheme" => icon_id(value.as_f64().map(|index| index - 1.0)).into(),
                     _ => value,
                 };
                 self.set_app(key, value);
@@ -953,6 +970,9 @@ impl App {
             state.set_page(page.into());
         }
         show(&self.main);
+        self.show_title_bar();
+        // (a new window exists only after a moment)
+        Timer::single_shot(Duration::from_millis(50), || with(Self::show_title_bar));
         self.main.window().set_minimized(false);
         self.load();
         self.show_obs();
@@ -1050,7 +1070,49 @@ impl App {
 
     // --- the app's own settings ---
 
+    /// Gives the windows their colours and their icon.
+    fn show_theme(&self, is_windows_dark: bool) {
+        let look = Appearance::new(&self.settings.borrow());
+        let colors = look.colors(is_windows_dark);
+        let icon = tray::picture(look.icon, 64, None);
+        let (main, flyout) = (self.main.global::<Theme>(), self.flyout.global::<Theme>());
+        let (mini, popup) = (self.mini.global::<Theme>(), self.popup.global::<Theme>());
+        for theme in [&main, &flyout, &mini, &popup] {
+            theme.set_colors(colors.clone());
+            theme.set_app_icon(icon.clone());
+        }
+        // (the mini player has a theme of its own, see show_look)
+        for theme in [&main, &flyout, &popup] {
+            theme.invoke_use_dark(colors.dark);
+        }
+        self.main.global::<State>().set_appearance(views::appearance(&self.settings.borrow()));
+        let earlier = self.shown_theme.replace(Some((look, is_windows_dark)));
+        // (also at every start: a shortcut may be new)
+        if earlier.is_none_or(|(earlier, _)| earlier.icon != look.icon) && !IS_QUIET.get() {
+            shortcuts::use_icon(look.icon, data_dir(PRODUCT).join("icons"));
+        }
+        self.show_title_bar();
+    }
+
+    /// Windows draws it.
+    fn show_title_bar(&self) {
+        if let Some(hwnd) = desktop::handle(self.main.window()) {
+            desktop::set_dark(hwnd, self.main.global::<Theme>().get_colors().dark);
+        }
+    }
+
+    /// After a change here or in Windows.
+    fn update_theme(&self) {
+        let wanted = (Appearance::new(&self.settings.borrow()), desktop::is_dark());
+        if self.shown_theme.get() != Some(wanted) {
+            self.show_theme(wanted.1);
+            self.show_look();
+            self.show_tray_state();
+        }
+    }
+
     fn show_app_settings(&'static self) {
+        self.update_theme();
         {
             let settings = self.settings.borrow();
             let state = self.main.global::<State>();
@@ -1089,8 +1151,7 @@ impl App {
 
     fn show_look(&self) {
         let settings = self.settings.borrow();
-        let is_dark = self.main.global::<Theme>().get_dark();
-        let (look, has_blur) = views::look(&settings, is_dark);
+        let (look, has_blur) = views::look(&settings, &self.main.global::<Theme>().get_colors());
         if let Some(hwnd) = desktop::handle(self.mini.window()) {
             desktop::set_dark(hwnd, look.dark);
             let (corners, opacity) = (settings.number("miniCorners"), settings.number("miniOpacity"));
@@ -1112,11 +1173,13 @@ impl App {
     }
 
     fn show_tray_state(&self) {
-        thread_local!(static SHOWN: Cell<Option<(u32, tray::State)>> = const { Cell::new(None) });
+        type Shown = (&'static str, u32, tray::State);
+        thread_local!(static SHOWN: Cell<Option<Shown>> = const { Cell::new(None) });
+        let icon = Appearance::new(&self.settings.borrow()).icon;
         let state = views::tray_state(&self.playing.borrow(), self.connected.get(), self.starting.get());
-        let wanted = Some((desktop::tray_icon_size(), state));
+        let wanted = Some((icon.id, desktop::tray_icon_size(), state));
         if SHOWN.replace(wanted) != wanted {
-            self.tray.set_picture(tray::picture(desktop::tray_icon_size(), state));
+            self.tray.set_picture(tray::picture(icon, desktop::tray_icon_size(), Some(state)));
         }
     }
 
@@ -1212,6 +1275,7 @@ impl App {
     fn on_tick(&'static self) {
         self.show_tray_state();
         self.show_position();
+        self.update_theme();
         if !is_visible(self.mini.window()) {
             return;
         }
