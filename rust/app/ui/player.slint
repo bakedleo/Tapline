@@ -190,7 +190,7 @@ export component Flyout inherits Window {
         }
         HorizontalLayout {
             alignment: space-between;
-            Btn { plain: true; font-size: 13px; glyph: "\u{E8BB}"; text: "Close app"; clicked => { root.run("quit"); } }
+            Btn { plain: true; font-size: 13px; glyph: "\u{E711}"; text: "Close app"; clicked => { root.run("quit"); } }
             Btn { plain: true; font-size: 13px; glyph: "\u{E7E8}"; text: root.stopping ? "Stopping…" : "Quit and stop AirPlay"; enabled: !root.stopping; clicked => { root.run("quit-all"); } }
         }
     }
