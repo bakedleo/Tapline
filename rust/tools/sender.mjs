@@ -2,14 +2,18 @@
 // Needs Node.js 20 or newer:
 //
 //   node sender.mjs [--host 127.0.0.1] [--port 5000] [--airplay1] [--seconds 10] [--lose 0] [--password X] [--pause 40 [--still | --leave]]
-//                   [--no-skip] [--fast] [--quiet]
+//                   [--no-skip] [--fast] [--quiet] [--home]
 //
 // AirPlay 2: transient pairing, encrypted control channel, a buffered ALAC stream, a song with a
 // cover, a pause, a skip to another song (new timeline) and the end. AirPlay 1: RTP over UDP, with
 // answers to requests for lost packets (`--lose N`: every Nth packet gets lost at first).
 // The tone: 440 Hz, then 660 Hz for the second song.
+// `--home`: what the Home app does. The receiver ("Allow adding to Apple Home" is on) is added to a home,
+// a device of the home plays, and the receiver is removed again.
 
-import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
+import {
+    createCipheriv, createDecipheriv, createHash, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes, sign, verify,
+} from "node:crypto";
 import { createSocket } from "node:dgram";
 import { createConnection } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -287,6 +291,88 @@ async function pair(rtsp) {
     rtsp.keys = { write: key("Control-Write-Encryption-Key"), read: key("Control-Read-Encryption-Key") };
 }
 
+// --- Apple Home ---
+
+const rawKey = (key) => key.export({ format: "der", type: "spki" }).subarray(-32);
+const publicKey = (raw, prefix) => createPublicKey({ key: Buffer.concat([Buffer.from(prefix, "hex"), raw]), format: "der", type: "spki" });
+
+/** A device which manages homes, with its long-term key. */
+function controller(id) {
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    return { id: Buffer.from(id), key: rawKey(publicKey), privateKey };
+}
+
+/** An encrypted connection by the long-term keys. */
+async function pairVerify(rtsp, device, receiver) {
+    const post = async (...items) =>
+        parseTlv((await rtsp.request("POST", "/pair-verify", { body: tlv(...items), type: "application/octet-stream" })).body);
+    const own = generateKeyPairSync("x25519");
+    const ownKey = rawKey(own.publicKey);
+    const { 3: theirKey, 5: encrypted } = await post([6, Buffer.from([1])], [3, ownKey]);
+    const shared = diffieHellman({ privateKey: own.privateKey, publicKey: publicKey(theirKey, "302a300506032b656e032100") });
+    const key = Buffer.from(hkdfSync("sha512", shared, "Pair-Verify-Encrypt-Salt", "Pair-Verify-Encrypt-Info", 32));
+    const label = (text) => Buffer.concat([Buffer.alloc(4), Buffer.from(text)]);
+    const proof = parseTlv(open(key, label("PV-Msg02"), encrypted, Buffer.alloc(0)));
+    check(proof[1].toString() === receiver.Identifier, "the receiver has another id than in /configure");
+    const signed = Buffer.concat([theirKey, proof[1], ownKey]);
+    check(verify(null, signed, publicKey(receiver.PublicKey, "302a300506032b6570032100"), proof[10]), "the receiver's signature is wrong");
+    const signature = sign(null, Buffer.concat([ownKey, device.id, theirKey]), device.privateKey);
+    const answer = await post(
+        [6, Buffer.from([3])],
+        [5, seal(key, label("PV-Msg03"), tlv([1, device.id], [10, signature]), Buffer.alloc(0))],
+    );
+    if (answer[7]) return false;
+    const control = (info) => Buffer.from(hkdfSync("sha512", shared, "Control-Salt", info, 32));
+    rtsp.keys = { write: control("Control-Write-Encryption-Key"), read: control("Control-Read-Encryption-Key") };
+    return true;
+}
+
+const IN_HOME = 1 << 10;
+
+async function appleHome() {
+    const ask = async (rtsp, path, ...items) =>
+        parseTlv((await rtsp.request("POST", path, { body: tlv([6, Buffer.from([1])], ...items), type: "application/octet-stream" })).body);
+    const entry = (device, admin) => [[1, device.id], [3, device.key], [11, Buffer.from([admin])]];
+    const inHome = async (rtsp) => (Number(parsePlist((await rtsp.request("GET", "/info")).body).statusFlags) & IN_HOME) !== 0;
+    const [owner, guest] = [controller("owner-0001"), controller("guest-0002")];
+
+    const first = await Rtsp.open();
+    const info = parsePlist((await first.request("GET", "/info")).body);
+    check((BigInt(info.features) >> 46n) & 1n, "\"Allow adding to Apple Home\" is off");
+    check(!(await inHome(first)), "the receiver is in a home already");
+    await pair(first);
+    const receiver = await first.plist("POST", { ConfigurationDictionary: {} }, "/configure");
+    check(!(await ask(first, "/pair-add", ...entry(owner, 1)))[7], "the receiver refused to be added");
+    check(await inHome(first), "the receiver doesn't say that it's in a home");
+
+    const stranger = await Rtsp.open();
+    await pair(stranger);
+    check((await ask(stranger, "/pair-add", ...entry(guest, 1)))[7], "a stranger could add a device to the home");
+    check((await ask(stranger, "/pair-list"))[7], "a stranger could see the home");
+    stranger.socket.destroy();
+
+    const admin = await Rtsp.open();
+    check(await pairVerify(admin, owner, receiver), "the receiver doesn't know the owner any more");
+    check(!(await ask(admin, "/pair-add", ...entry(guest, 0)))[7], "the owner couldn't add a guest");
+    const list = (await admin.request("POST", "/pair-list", { body: tlv([6, Buffer.from([1])]) })).body;
+    check(list.includes(owner.id) && list.includes(guest.key), "the list of the home is incomplete");
+    const visitor = await Rtsp.open();
+    check(await pairVerify(visitor, guest, receiver), "the receiver doesn't know the guest");
+    check((await ask(visitor, "/pair-remove", [1, owner.id]))[7], "a guest could remove the owner");
+    visitor.socket.destroy();
+    const impostor = await Rtsp.open();
+    check(!(await pairVerify(impostor, { ...controller("x"), id: owner.id }, receiver)), "a wrong signature was accepted");
+    impostor.socket.destroy();
+
+    print("  a device of the home plays");
+    await airplay2((rtsp) => pairVerify(rtsp, guest, receiver));
+
+    check(!(await ask(admin, "/pair-remove", [1, guest.id]))[7], "the guest couldn't be removed");
+    await admin.plist("POST", { ConfigurationDictionary: { Enable_HK_Access_Control: false } }, "/configure");
+    check(!(await inHome(admin)), "the receiver is still in the home");
+    for (const rtsp of [first, admin]) rtsp.socket.destroy();
+}
+
 // --- the songs ---
 
 /** A stereo ALAC frame which isn't compressed. */
@@ -380,12 +466,12 @@ const clock = {
     stop() { clearInterval(this.timer); this.socket.close(); },
 };
 
-async function airplay2() {
+async function airplay2(connected = pair) {
     const rtsp = await Rtsp.open();
     const info = parsePlist((await rtsp.request("GET", "/info")).body);
     print(`  "${info.name}", features ${BigInt(info.features).toString(16)}`);
     check((BigInt(info.features) >> 38n) & 1n && (BigInt(info.features) >> 40n) & 1n, "no buffered audio or PTP");
-    await pair(rtsp);
+    await connected(rtsp);
     const { eventPort } = await rtsp.plist("SETUP", {
         timingProtocol: "PTP", groupUUID: "A-B", isMultiSelectAirPlay: true, deviceID: "AA:BB:CC:DD:EE:FF",
         sessionUUID: "S-1", timingPeerInfo: { Addresses: ["127.0.0.1"], ID: "x" },
@@ -545,5 +631,5 @@ async function airplay1() {
     rtsp.socket.destroy();
 }
 
-await (has("--airplay1") ? airplay1() : airplay2());
+await (has("--home") ? appleHome() : has("--airplay1") ? airplay1() : airplay2());
 print("the session worked");
