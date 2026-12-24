@@ -17,7 +17,7 @@ pub fn strings(list: impl IntoIterator<Item = String>) -> ModelRc<SharedString> 
 }
 
 fn is_on(value: &Value) -> bool {
-    value == &true
+    *value == true
 }
 
 /// Where sound can go, as the list shows it: the choice may be of a speaker that isn't there now.

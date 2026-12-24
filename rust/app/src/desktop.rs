@@ -124,8 +124,8 @@ pub fn style_mini_player(hwnd: HWND, has_blur: bool, corners: f64, opacity: f64)
     set_dwm(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, corner.0);
     let kind = if has_blur { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_NONE };
     set_dwm(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, kind.0);
-    let edge = if has_blur { -1 } else { 0 };
-    let margins = MARGINS { cxLeftWidth: edge, cxRightWidth: edge, cyTopHeight: edge, cyBottomHeight: edge };
+    // all of it, but from the bottom: from the top, Windows would draw its own buttons, too
+    let margins = MARGINS { cyBottomHeight: if has_blur { 4000 } else { 0 }, ..Default::default() };
     // SAFETY: the window is ours; the pointers are to locals.
     unsafe {
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);

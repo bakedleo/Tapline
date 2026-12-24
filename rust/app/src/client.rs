@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 use tapline_ipc::{PIPE_NAME, RpcClient};
 
@@ -15,6 +15,7 @@ pub enum Event {
 }
 
 type Answer = Result<Value, String>;
+type Waiting = HashMap<u64, Box<dyn FnOnce(Answer)>>;
 
 struct Call {
     id: u64,
@@ -29,7 +30,7 @@ pub struct Client {
 
 thread_local! {
     /// What the callers wait for; only on the thread of the user interface.
-    static WAITING: RefCell<HashMap<u64, Box<dyn FnOnce(Answer)>>> = RefCell::default();
+    static WAITING: RefCell<Waiting> = RefCell::default();
 }
 
 const NOT_RUNNING: &str = "The Tapline service is not running.";
@@ -59,7 +60,7 @@ fn run(calls: &Receiver<Call>, on_event: Arc<dyn Fn(Event) + Send + Sync>) {
                     Ok(call) => {
                         answer(call.id, client.call(&call.method, call.params).map_err(|e| e.message))
                     }
-                    Err(e) if e == std::sync::mpsc::RecvTimeoutError::Disconnected => return,
+                    Err(RecvTimeoutError::Disconnected) => return,
                     Err(_) => {}
                 }
             }
@@ -69,7 +70,7 @@ fn run(calls: &Receiver<Call>, on_event: Arc<dyn Fn(Event) + Send + Sync>) {
         while let Some(rest) = again.checked_duration_since(Instant::now()) {
             match calls.recv_timeout(rest) {
                 Ok(call) => answer(call.id, Err(NOT_RUNNING.into())),
-                Err(e) if e == std::sync::mpsc::RecvTimeoutError::Disconnected => return,
+                Err(RecvTimeoutError::Disconnected) => return,
                 Err(_) => {}
             }
         }

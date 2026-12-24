@@ -21,7 +21,9 @@ fn save(window: &slint::Window, file: &Path) {
     // a BMP from top to bottom, in the byte order of the picture
     let size = picture.as_bytes().len() as u32;
     let mut data = b"BM".to_vec();
-    for number in [size + 122, 0, 122, 108, picture.width(), picture.height().wrapping_neg(), 32 << 16 | 1, 3, size] {
+    for number in
+        [size + 122, 0, 122, 108, picture.width(), picture.height().wrapping_neg(), 32 << 16 | 1, 3, size]
+    {
         data.extend(number.to_le_bytes());
     }
     for number in [2835, 2835, 0, 0, 0xFF, 0xFF00, 0x00FF_0000, 0xFF00_0000, 0x7352_4742u32] {
@@ -58,7 +60,8 @@ impl App {
         let name = |what: &str| folder.join(format!("{what}-{}.bmp", if dark { "dark" } else { "light" }));
         match step {
             0 => {
-                let windows = [self.main.window(), self.flyout.window(), self.mini.window(), self.popup.window()];
+                let windows =
+                    [self.main.window(), self.flyout.window(), self.mini.window(), self.popup.window()];
                 for (index, window) in windows.into_iter().enumerate() {
                     window.set_position(PhysicalPosition::new(-20_000, 1000 * index as i32));
                 }
@@ -87,7 +90,9 @@ impl App {
                 self.example(false);
                 self.flyout.set_running(false);
                 let mut settings = self.settings.borrow_mut();
-                for (key, value) in [("miniBackground", "#203040"), ("miniAccent", "#FFB000"), ("miniText", "#FFFFFF")] {
+                for (key, value) in
+                    [("miniBackground", "#203040"), ("miniAccent", "#FFB000"), ("miniText", "#FFFFFF")]
+                {
                     settings.set(key, value);
                 }
                 settings.set("miniBackgroundOpacity", 60);
