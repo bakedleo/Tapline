@@ -50,7 +50,9 @@ fn defaults() -> Value {
         "airplay1": true,
         "password": "",
         // it can be added to an Apple Home
-        "appleHome": false,
+        "appleHome": true,
+        // (0.2.0 to 0.2.3 had it off, without anyone's choice: it's switched on once)
+        "appleHomeDefault": true,
         // other Apple devices see and control what plays
         "relay": true,
         "speakers": {
@@ -91,6 +93,9 @@ pub fn conform_entry(value: &Value, id: &str) -> Value {
     let mut entry = conform(&defaults(), value);
     entry["id"] = id.into();
     entry["identity"] = value["identity"].as_str().unwrap_or("").into();
+    if value["appleHomeDefault"].is_null() {
+        entry["appleHome"] = true.into();
+    }
     let in_use = is_true(&entry["appleHome"]);
     entry["homeControllers"] = value["homeControllers"].as_str().filter(|_| in_use).unwrap_or("").into();
     let name = entry["name"].as_str().unwrap_or("").trim().to_owned();
@@ -106,6 +111,7 @@ pub fn conform_entry(value: &Value, id: &str) -> Value {
 pub fn public_entry(mut entry: Value) -> Value {
     if let Value::Object(fields) = &mut entry {
         fields.remove("identity");
+        fields.remove("appleHomeDefault");
         let controllers = fields.remove("homeControllers");
         fields.insert("inHome".into(), controllers.is_some_and(|list| list != "").into());
         let has_password = fields.get("password").and_then(Value::as_str).is_some_and(|p| !p.is_empty());
@@ -512,6 +518,17 @@ impl Receiver {
         {
             self.request_restart();
         }
+    }
+
+    /// An Apple Home may take the receiver for a while.
+    pub fn open_home(&self) {
+        if let Some(engine) = self.engine() {
+            engine.open_home(Duration::from_secs(600));
+        }
+    }
+
+    pub fn is_home_open(&self) -> bool {
+        self.engine().is_some_and(|engine| engine.is_home_open())
     }
 
     /// Also ends the session. It happens in the next tick.

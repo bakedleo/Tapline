@@ -969,6 +969,17 @@ impl Receiver {
         self.shared.volume.store(milli_db.clamp(-144_000, 0), Relaxed);
     }
 
+    /// Lets an Apple Home take the receiver for a while.
+    pub fn open_home(&self, time: Duration) {
+        if let Some(home) = self.shared.airplay2.home() {
+            home.open(time);
+        }
+    }
+
+    pub fn is_home_open(&self) -> bool {
+        self.shared.airplay2.home().is_some_and(|home| home.is_open())
+    }
+
     // --- remote control ---
 
     pub fn remote(&self) -> Option<Remote> {

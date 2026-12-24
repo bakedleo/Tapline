@@ -121,3 +121,16 @@ fn song_and_status() {
     assert_eq!(service.call("airplay.remote", json!({ "command": "play" })).unwrap()["ok"], false);
     assert_eq!(service.call("audio.devices", json!({})).unwrap()[0]["id"], "default");
 }
+
+#[test]
+fn apple_home_is_switched_on_once() {
+    use crate::receiver::conform_entry;
+    // new, from 0.1.x, and from 0.2.0 to 0.2.3
+    for old in [json!({}), json!({ "name": "Office" }), json!({ "name": "Office", "appleHome": false })] {
+        assert_eq!(conform_entry(&old, "a")["appleHome"], true);
+    }
+    // somebody's choice stays
+    let mut entry = conform_entry(&json!({ "appleHome": false }), "a");
+    entry["appleHome"] = false.into();
+    assert_eq!(conform_entry(&entry, "a")["appleHome"], false);
+}

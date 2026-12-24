@@ -687,6 +687,7 @@ impl App {
             "open" if argument.starts_with("https://") => desktop::open(argument),
             "logs" => desktop::open(&Self::log_dir()),
             "restart" => self.call("airplay.restart", receiver, true, |_, _| {}),
+            "open-home" => self.call("receiver.openHome", receiver, true, |app, _| app.load()),
             "chime" => self.call("obs.testChime", receiver, true, |_, _| {}),
             "test-announce" => self.call("share.testAnnounce", receiver, true, |_, _| {}),
             "add-receiver" => {

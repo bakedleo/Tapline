@@ -75,6 +75,7 @@ pub fn receiver(entry: &Value, devices: &Value) -> ui::ReceiverSettings {
         apple_home: is_on(&entry["appleHome"]),
         relay: is_on(&entry["relay"]),
         in_home: is_on(&entry["inHome"]),
+        home_open: is_on(&entry["homeOpen"]),
         device: outputs.chosen as i32,
         device_note: outputs.note.into(),
         devices: strings(outputs.list.into_iter().map(|(_, name)| name)),

@@ -443,7 +443,7 @@ mod tests {
     #[test]
     fn devices_of_the_home_are_known() {
         let controller = Ed25519Key::generate();
-        let home = Arc::new(Home::default());
+        let home = Arc::new(Home::new(Vec::new(), true));
         assert!(home.add_first("phone", controller.public_key()));
         let verify = |id: &str, signer: &Ed25519Key| {
             let mut pairing =

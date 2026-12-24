@@ -289,7 +289,10 @@ fn stream_format(stream: &Plist) -> Option<AudioFormat> {
 
 impl Ap2Service {
     pub fn new(config: Arc<ReceiverConfig>, host: Weak<dyn Ap2Host>, audio: Arc<dyn AudioHost>) -> Self {
-        let home = config.home.clone().map(|controllers| Arc::new(Home::new(controllers)));
+        let home = config
+            .home
+            .clone()
+            .map(|controllers| Arc::new(Home::new(controllers, !config.password.is_empty())));
         Self {
             home,
             config,
@@ -332,6 +335,10 @@ impl Ap2Service {
 
     fn features_text(&self) -> String {
         format!("0x{:X},0x{:X}", self.features() as u32, self.features() >> 32)
+    }
+
+    pub fn home(&self) -> Option<&Home> {
+        self.home.as_deref()
     }
 
     fn is_in_home(&self) -> bool {

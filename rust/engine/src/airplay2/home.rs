@@ -3,10 +3,14 @@
 //! The Home app adds a speaker with /pair-add on a connection with a transient pairing, or with a full
 //! pair-setup. The first controller is an administrator; from then on only administrators, whose
 //! signature pair-verify has checked, can change the list. Who may play doesn't depend on it.
+//!
+//! Without a password every device in the network can do a transient pairing. So that nobody else takes
+//! the receiver first, it is then only added within a few minutes after its owner has asked for it.
 
 use super::tlv8::{Tlv8, TlvError, TlvType};
 use std::sync::atomic::{AtomicBool, Ordering::*};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 const MAX_CONTROLLERS: usize = 32;
 const MAX_ID: usize = 64;
@@ -23,6 +27,8 @@ pub struct Controller {
 pub struct Home {
     controllers: Mutex<Vec<Controller>>,
     changed: AtomicBool,
+    has_password: bool,
+    open_until: Mutex<Option<Instant>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,8 +61,19 @@ fn read_id(request: &Tlv8) -> Option<String> {
 }
 
 impl Home {
-    pub fn new(controllers: Vec<Controller>) -> Self {
-        Self { controllers: Mutex::new(controllers), changed: AtomicBool::new(false) }
+    pub fn new(controllers: Vec<Controller>, has_password: bool) -> Self {
+        Self { controllers: Mutex::new(controllers), has_password, ..Self::default() }
+    }
+
+    /// The owner of the receiver wants to add it to a home now.
+    pub fn open(&self, time: Duration) {
+        *self.open_until.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now().checked_add(time);
+    }
+
+    /// Whether a home may take the receiver, which is in none. (Who knows the password may.)
+    pub fn is_open(&self) -> bool {
+        let until = *self.open_until.lock().unwrap_or_else(PoisonError::into_inner);
+        self.has_password || until.is_some_and(|until| Instant::now() < until)
     }
 
     fn lock(&self) -> MutexGuard<'_, Vec<Controller>> {
@@ -83,7 +100,7 @@ impl Home {
     /// The first controller, an administrator. False if there is one already.
     pub fn add_first(&self, id: &str, key: [u8; 32]) -> bool {
         let mut list = self.lock();
-        let is_first = list.is_empty() && !id.is_empty() && id.len() <= MAX_ID;
+        let is_first = self.is_open() && list.is_empty() && !id.is_empty() && id.len() <= MAX_ID;
         if is_first {
             list.push(Controller { id: id.to_owned(), key, admin: true });
             self.changed.store(true, Release);
@@ -133,6 +150,10 @@ impl Home {
                 return Ok(());
             }
             if requester != Requester::Paired || !list.is_empty() {
+                return Err(TlvError::Authentication);
+            }
+            if !self.is_open() {
+                log::warn!("AirPlay2: Apple Home: not asked for in Tapline");
                 return Err(TlvError::Authentication);
             }
             list.push(Controller { admin: true, ..new });
@@ -204,6 +225,12 @@ mod tests {
         use {Request::*, Requester::*};
         let refused = Some(TlvError::Authentication as u8);
         let home = Home::default();
+        // the owner of the receiver has to ask for it
+        assert_eq!(ask(&home, Add, &body("a", 1, false), Paired), refused);
+        assert!(!home.add_first("a", [1; 32]));
+        home.open(Duration::ZERO);
+        assert_eq!(ask(&home, Add, &body("a", 1, false), Paired), refused);
+        home.open(Duration::from_secs(60));
         assert_eq!(ask(&home, Add, &body("a", 1, false), Unknown), refused);
         assert_eq!(ask(&home, List, &Tlv8::new(), Paired), refused);
         assert!(!home.take_changed());
@@ -243,7 +270,8 @@ mod tests {
 
     #[test]
     fn a_home_has_a_limit() {
-        let home = Home::default();
+        // (the password is enough)
+        let home = Home::new(Vec::new(), true);
         assert!(home.add_first("a", [1; 32]));
         for i in 1..MAX_CONTROLLERS {
             let new = body(&format!("c{i}"), 1, false);

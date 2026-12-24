@@ -296,6 +296,10 @@ fn a_home_adds_and_removes_the_receiver() {
     assert!(ask(&mut connection, "/pair-add").is_some());
     assert_eq!(send(&service, &mut connection, &request("POST", "/configure", None)).0, 470);
     assert_eq!(pair(&service, &mut connection, "3939"), Ok(()));
+    // not without the owner of the receiver
+    assert!(ask(&mut connection, "/pair-add").is_some());
+    assert!(lock(&host.homes).is_empty());
+    service.home().unwrap().open(std::time::Duration::from_secs(60));
     assert_eq!(ask(&mut connection, "/pair-add"), None);
     assert_eq!(*lock(&host.homes), [[Controller { id: "phone".into(), key: [1; 32], admin: true }]]);
     assert_eq!(record(&service.airplay_records(), "flags"), "0x404");
