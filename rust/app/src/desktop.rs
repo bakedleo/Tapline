@@ -18,13 +18,14 @@ use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::Registry::*;
+use windows::Win32::System::Services::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{BOOL, HSTRING, Owned, PCWSTR, w};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 /// The window, once it is shown.
@@ -230,8 +231,104 @@ fn run_elevated(program: &str, args: &str) -> io::Result<u32> {
     Ok(code)
 }
 
+/// The installer allows the signed-in users to start and stop the service.
+fn open_service(access: u32) -> windows::core::Result<Owned<SC_HANDLE>> {
+    // SAFETY: the handles are closed by their owners.
+    unsafe {
+        let manager = Owned::new(OpenSCManagerW(None, None, SC_MANAGER_CONNECT)?);
+        let name = HSTRING::from(tapline_ipc::edition::PRODUCT);
+        Ok(Owned::new(OpenServiceW(*manager, &name, access)?))
+    }
+}
+
+/// Without a question from Windows; does nothing if that isn't possible, or if the service runs already.
+pub fn start_stopped_service() {
+    // SAFETY: a valid handle
+    let result = open_service(SERVICE_START).and_then(|service| unsafe { StartServiceW(*service, None) });
+    match result {
+        Ok(()) => log::info!("the service has been started"),
+        Err(e) if e.code() == ERROR_SERVICE_ALREADY_RUNNING.to_hresult() => {}
+        Err(e) => log::info!("the service can't be started without permission: {e}"),
+    }
+}
+
+/// Blocks until it has stopped.
+pub fn stop_service() -> Result<(), String> {
+    let mut status = SERVICE_STATUS::default();
+    // SAFETY: a valid handle and an own structure
+    let stopped = open_service(SERVICE_STOP | SERVICE_QUERY_STATUS).and_then(|service| unsafe {
+        ControlService(*service, SERVICE_CONTROL_STOP, &mut status)?;
+        for _ in 0..100 {
+            QueryServiceStatus(*service, &mut status)?;
+            if status.dwCurrentState == SERVICE_STOPPED {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        Ok(())
+    });
+    let is = |e: &windows::core::Error, code: WIN32_ERROR| e.code() == code.to_hresult();
+    match stopped {
+        Ok(()) => Ok(()),
+        Err(e) if is(&e, ERROR_SERVICE_NOT_ACTIVE) || is(&e, ERROR_SERVICE_DOES_NOT_EXIST) => Ok(()),
+        // installed without that right: Windows asks
+        Err(e) if is(&e, ERROR_ACCESS_DENIED) => {
+            match run_elevated("sc.exe", &format!("stop {}", tapline_ipc::edition::PRODUCT)) {
+                Ok(0) => Ok(()),
+                Ok(code) => Err(format!("The service did not stop (error {code})")),
+                Err(_) => Err("Stopping AirPlay needs your permission".into()),
+            }
+        }
+        Err(e) => Err(format!("The service did not stop: {}", e.message())),
+    }
+}
+
+/// The right mouse button on the tray icon does what the left one does: Slint only opens a menu with it, and
+/// tells nobody without one. False while there is no icon yet; may be called again.
+pub fn join_tray_buttons() -> bool {
+    /// The message and the id of the icon in Slint.
+    const TRAY_MESSAGE: u32 = WM_APP + 1;
+    const TRAY_ID: usize = 1;
+    unsafe extern "system" fn on_message(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        _data: usize,
+    ) -> LRESULT {
+        let is_right =
+            message == TRAY_MESSAGE && wparam.0 == TRAY_ID && lparam.0 as u32 & 0xffff == WM_RBUTTONUP;
+        let lparam = if is_right { LPARAM(WM_LBUTTONUP as isize) } else { lparam };
+        // SAFETY: the message as it came, or another one of the same window
+        unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+    }
+    unsafe extern "system" fn on_window(hwnd: HWND, found: LPARAM) -> BOOL {
+        let mut name = [0; 64];
+        // SAFETY: `found` is the local below
+        unsafe {
+            let length = GetClassNameW(hwnd, &mut name) as usize;
+            if String::from_utf16_lossy(&name[..length]) == "SlintSystemTrayWindow" {
+                *(found.0 as *mut bool) = SetWindowSubclass(hwnd, Some(on_message), 1, 0).as_bool();
+            }
+        }
+        true.into()
+    }
+    let mut found = false;
+    // SAFETY: windows of this thread only; the pointer is used during the call
+    unsafe {
+        let found = LPARAM(&raw mut found as isize);
+        let _ = EnumThreadWindows(GetCurrentThreadId(), Some(on_window), found);
+    }
+    found
+}
+
 /// Blocks. The text says what went wrong.
 pub fn start_service() -> Result<(), String> {
+    // SAFETY: a valid handle
+    if open_service(SERVICE_START).and_then(|service| unsafe { StartServiceW(*service, None) }).is_ok() {
+        return Ok(());
+    }
     match run_elevated("sc.exe", &format!("start {}", tapline_ipc::edition::PRODUCT)) {
         Ok(0) => Ok(()),
         Ok(code) if code == ERROR_SERVICE_ALREADY_RUNNING.0 => Ok(()),

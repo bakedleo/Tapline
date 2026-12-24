@@ -253,9 +253,10 @@ component Receiver inherits Page {
             Toggle { label: "AirPlay 1"; enabled: State.connected; checked: State.receiver.airplay1; toggled(on) => { Do.set-bool("receiver/airplay1", on); } }
         }
     }
-    // (not tried with a real home yet: only there once it's turned on in the settings file)
-    if State.receiver.apple-home: Section { title: "Apple Home"; }
-    if State.receiver.apple-home: Card {
+    // (not tried with a real home yet, and off. It may also bring the usual speaker icon in the AirPlay list: the
+    // other makers' speakers all announce it)
+    Section { title: "Apple Home (experimental)"; }
+    Card {
         Row {
             first: true;
             glyph: "\u{E80F}";
@@ -568,7 +569,7 @@ component Player inherits Page {
             first: true;
             glyph: "\u{E8A7}";
             title: "Show mini player";
-            description: "Same toggle as the tray icon menu and Ctrl+Alt+M. It stays on screen until you turn it off";
+            description: "Same toggle as the tray popup and Ctrl+Alt+M. It stays on screen until you turn it off";
             Toggle { label: "Show mini player"; checked: State.player.shown; toggled(on) => { Do.set-bool("app/miniPlayer", on); } }
         }
         Row {

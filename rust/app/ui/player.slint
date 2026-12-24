@@ -51,6 +51,7 @@ export component Flyout inherits Window {
     in property <string> length-text;
     in property <bool> running;
     in property <bool> starting;
+    in property <bool> stopping;
     in property <float> speakers;
     in property <string> speakers-text;
     in property <float> stream;
@@ -186,7 +187,11 @@ export component Flyout inherits Window {
             alignment: space-between;
             Btn { plain: true; font-size: 13px; glyph: "\u{E8A7}"; text: root.mini-player ? "Hide player" : "Mini player"; clicked => { root.run("mini-player"); } }
             Btn { plain: true; font-size: 13px; glyph: "\u{E8CD}"; text: "Disconnect"; enabled: root.running && root.song.connected; clicked => { root.run("disconnect"); } }
-            Btn { plain: true; font-size: 13px; glyph: "\u{E7E8}"; text: "Quit"; clicked => { root.run("quit"); } }
+        }
+        HorizontalLayout {
+            alignment: space-between;
+            Btn { plain: true; font-size: 13px; glyph: "\u{E8BB}"; text: "Close app"; clicked => { root.run("quit"); } }
+            Btn { plain: true; font-size: 13px; glyph: "\u{E7E8}"; text: root.stopping ? "Stopping…" : "Quit and stop AirPlay"; enabled: !root.stopping; clicked => { root.run("quit-all"); } }
         }
     }
 }
@@ -372,16 +377,10 @@ export component SongPopup inherits Window {
 }
 
 export component Tray inherits SystemTrayIcon {
-    in property <bool> mini-player;
     in property <image> picture;
     callback run(command: string);
     icon: picture;
     tooltip: "Tapline";
+    // (the right button, too: desktop::join_tray_buttons)
     clicked => { root.run("flyout"); }
-    Menu {
-        MenuItem { title: "Open Tapline"; activated => { root.run("settings"); } }
-        MenuItem { title: "Show mini player"; checkable: true; checked: root.mini-player; activated => { root.run("mini-player"); } }
-        MenuSeparator { }
-        MenuItem { title: "Exit (reception continues)"; activated => { root.run("quit"); } }
-    }
 }

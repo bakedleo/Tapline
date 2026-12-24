@@ -263,6 +263,8 @@ impl App {
     fn start(&'static self) {
         self.connect_windows();
         self.show_tray_icon();
+        // it has been stopped with the app
+        std::thread::spawn(desktop::start_stopped_service);
         self.show_app_settings();
         self.show_status();
         self.show_players();
@@ -752,6 +754,7 @@ impl App {
                 let _ = self.tray.hide();
                 let _ = slint::quit_event_loop();
             }
+            "quit-all" => self.stop_service_and_quit(),
             "playpause" | "previtem" | "nextitem" => self.remote(command),
             _ => log::error!("no such command: {command}"),
         }
@@ -810,6 +813,28 @@ impl App {
             self.before_mute.set(db);
         }
         self.set_volume(if db <= MUTE { self.before_mute.get() } else { MUTE }, false);
+    }
+
+    /// "Quit and stop AirPlay": opening Tapline starts the service again.
+    fn stop_service_and_quit(&'static self) {
+        self.flyout.set_stopping(true);
+        std::thread::spawn(|| {
+            let result = desktop::stop_service();
+            let _ = slint::invoke_from_event_loop(move || {
+                with(|app| {
+                    app.flyout.set_stopping(false);
+                    match result {
+                        Ok(()) => app.run_player("quit"),
+                        // (it goes on, so the app stays, too)
+                        Err(e) => {
+                            log::warn!("the service goes on: {e}");
+                            app.start_error.replace(e);
+                            app.show_players();
+                        }
+                    }
+                });
+            });
+        });
     }
 
     fn start_service(&'static self) {
@@ -961,7 +986,6 @@ impl App {
                 state.set_outlines(ModelRc::new(VecModel::from(rows)));
             }
             let is_shown = settings.is_on("miniPlayer");
-            self.tray.set_mini_player(is_shown);
             self.flyout.set_mini_player(is_shown);
             self.mini.set_on_top(settings.is_on("miniPlayerOnTop"));
             if let Some(keys) = &self.keys {
@@ -1009,6 +1033,12 @@ impl App {
                 Err(e) => log::error!("the tray icon: {e}"),
             }
         }
+        // (the icon comes with the event loop)
+        Timer::single_shot(Duration::from_millis(100), || {
+            if !desktop::join_tray_buttons() {
+                log::warn!("no tray icon yet");
+            }
+        });
     }
 
     // --- the players ---
@@ -1051,6 +1081,7 @@ impl App {
             flyout.set_state_kind(kind.into());
             let start_error = self.start_error.borrow();
             let hint = match (connected, playing.is_connected(), start_error.as_str()) {
+                (true, _, error) if !error.is_empty() => error.into(),
                 (true, true, _) => String::new(),
                 (true, false, _) => match playing.receiver_name.as_str() {
                     "" => "Pick Tapline in the AirPlay list of an iPhone or Mac".into(),
@@ -1144,6 +1175,9 @@ impl App {
         // the press on the tray icon has just closed it: this click means "close"
         if self.flyout_closed.get().is_some_and(|at| at.elapsed() < Duration::from_millis(400)) {
             return;
+        }
+        if self.connected.get() {
+            self.start_error.take();
         }
         self.place_flyout();
         show(&self.flyout);

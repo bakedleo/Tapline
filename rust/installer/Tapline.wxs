@@ -15,7 +15,8 @@
   <Package Name="Tapline" Manufacturer="Tapline" Version="$(Version)" UpgradeCode="5E2B8E1C-6D0A-4C55-9A57-0B1F6F3B9C21"
            Scope="perMachine" Compressed="yes">
     <!-- downgrades are allowed: the updater's "Reinstall previous version" installs the earlier MSI -->
-    <MajorUpgrade AllowDowngrades="yes" />
+    <!-- (right after StopOld, see there) -->
+    <MajorUpgrade AllowDowngrades="yes" Schedule="afterInstallExecute" />
     <Property Id="REINSTALLMODE" Value="amus" />
     <MediaTemplate EmbedCab="yes" />
     <Icon Id="Tapline.ico" SourceFile="$(IconFile)" />
@@ -120,6 +121,18 @@
                  Value="&quot;[System64Folder]icacls.exe&quot; &quot;[TaplineData].&quot; /grant &quot;NT SERVICE\Tapline:(OI)(CI)M&quot;" />
     <CustomAction Id="GrantData" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64" Execute="deferred" Impersonate="no" Return="ignore" />
 
+    <!-- upgrade: end the old service before the old version is removed. Its removal looks for files in use, and by
+         their names alone: 0.2.0 to 0.2.2 have vcruntime140.dll, used by the service, and Windows Installer then
+         asks to close every program with a file of that name (the launcher of Epic Games, Razer's programs). -->
+    <SetProperty Id="StopOld" Sequence="execute" Before="StopOld" Value="&quot;[System64Folder]net.exe&quot; stop Tapline /y" />
+    <CustomAction Id="StopOld" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64" Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <!-- the signed-in users may start and stop the service (RP and WP for IU, the rest is Windows' default):
+         "Quit and stop AirPlay" in the app, without a question from Windows -->
+    <SetProperty Id="GrantControl" Sequence="execute" Before="GrantControl"
+                 Value="&quot;[System64Folder]sc.exe&quot; sdset Tapline D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWRPWPLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)" />
+    <CustomAction Id="GrantControl" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64" Execute="deferred" Impersonate="no" Return="ignore" />
+
     <!-- upgrade/uninstall: end the tray app before Windows Installer looks for files in use, so there is no
          "close applications" prompt and every file (service included) is replaced now, not at the next restart.
          The tray app keeps no unsaved state; the finish page offers to open it again. -->
@@ -136,7 +149,10 @@
 
     <InstallExecuteSequence>
       <Custom Action="KillTray" Before="InstallValidate" />
+      <Custom Action="StopOld" After="InstallInitialize" Condition="NOT REMOVE" />
+      <InstallExecute After="StopOld" />
       <Custom Action="GrantData" After="InstallServices" Condition="NOT REMOVE" />
+      <Custom Action="GrantControl" After="GrantData" Condition="NOT REMOVE" />
     </InstallExecuteSequence>
 
     <UI>

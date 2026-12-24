@@ -15,9 +15,12 @@ mkdir -p "$stage/obs-plugin"
 cp target/release/TaplineService.exe target/release/Tapline.exe "$stage/"
 cp ../LICENSE "$stage/LICENSE.txt"
 cp -r "$plugin" "$stage/obs-plugin/tapline-airplay"
-# the Visual C++ runtime, next to the programs
-crt=$(ls -d "/c/Program Files (x86)/Microsoft Visual Studio/2022/"*/VC/Redist/MSVC/*/x64/*.CRT | tail -n 1)
-cp "$crt/vcruntime140.dll" "$crt/vcruntime140_1.dll" "$crt/msvcp140.dll" "$stage/"
+# no file that other programs have, too: Windows Installer looks for files in use by their names, and would ask
+# to close those programs (see .cargo/config.toml)
+if grep -qiaE "vcruntime140|msvcp140" "$stage"/*.exe; then
+    echo "the programs need the Visual C++ runtime as files" >&2
+    exit 1
+fi
 wix build installer/Tapline.wxs -arch x64 -d "Version=$version" -d "StageDir=$(cygpath -w "$PWD/$stage")" \
     -d "IconFile=$(cygpath -w "$PWD/app/ui/assets/Tapline.ico")" -ext WixToolset.Firewall.wixext \
     -ext WixToolset.Util.wixext -ext WixToolset.UI.wixext -pdbtype none -o "$out"
