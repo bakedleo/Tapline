@@ -7,7 +7,10 @@ use crate::fuzz_tests::random_plist;
 use crate::output::pipe::AudioPipe;
 use crate::receiver::Identity;
 use crate::rtsp::Headers;
-use crate::test_fuzz::{Fuzzer, fuzz};
+use crate::test_fuzz::{Fuzzer, fuzz, spare_ports};
+use crate::video::log::tests::test_log;
+use crate::video::{PROFILES, VideoConfig, screen};
+use std::io::Write;
 use std::net::{Ipv4Addr, TcpStream};
 use std::sync::atomic::AtomicUsize;
 
@@ -65,6 +68,14 @@ fn service_with(password: &str) -> (Ap2Service, Arc<Host>) {
 }
 
 fn service_in(password: &str, home: Option<Vec<Controller>>) -> (Ap2Service, Arc<Host>) {
+    service_of(password, home, None)
+}
+
+fn service_of(
+    password: &str,
+    home: Option<Vec<Controller>>,
+    video: Option<VideoConfig>,
+) -> (Ap2Service, Arc<Host>) {
     let config = ReceiverConfig {
         name: "Test".into(),
         identity: Identity { hw_address: [0x00, 0x11, 0x22, 0xaa, 0xbb, 0xcc], ..Identity::generate() },
@@ -75,6 +86,7 @@ fn service_in(password: &str, home: Option<Vec<Controller>>) -> (Ap2Service, Arc
         password: password.into(),
         home,
         relay: true,
+        video,
     };
     let host = Arc::new(Host::default());
     let weak: Weak<Host> = Arc::downgrade(&host);
@@ -256,7 +268,8 @@ fn only_a_stream_takes_the_control() {
 }
 
 /// Runs the transient pair-setup; whether the answer to the proof is the receiver's, or its error.
-fn pair(service: &Ap2Service, connection: &mut Ap2Connection, password: &str) -> Result<(), u8> {
+/// Gives the shared secret.
+fn pair(service: &Ap2Service, connection: &mut Ap2Connection, password: &str) -> Result<Vec<u8>, u8> {
     let mut post = |tlv: Tlv8| {
         let mut request = request("POST", "/pair-setup", None);
         request.body = tlv.encode();
@@ -269,14 +282,14 @@ fn pair(service: &Ap2Service, connection: &mut Ap2Connection, password: &str) ->
     let m2 = post(Tlv8::new().with_byte(TlvType::State, 1).with_byte(TlvType::Flags, 0x10))?;
     let client = SrpClient::new("Pair-Setup", password);
     let (salt, key) = (m2.get(TlvType::Salt).unwrap(), m2.get(TlvType::PublicKey).unwrap());
-    let (proof, _) = client.process_challenge(salt, key).unwrap();
+    let (proof, secret) = client.process_challenge(salt, key).unwrap();
     post(
         Tlv8::new()
             .with_byte(TlvType::State, 3)
             .with(TlvType::PublicKey, client.public_key())
             .with(TlvType::Proof, proof),
     )
-    .map(|_| ())
+    .map(|_| secret.to_vec())
 }
 
 #[test]
@@ -602,12 +615,30 @@ fn any_requests() {
         ("POST", "/pair-list", &Plist::Null),
         ("GET", "/info", &Plist::Null),
     ];
-    let (service, host) = service_in("", Some(Vec::new()));
+    // music only, and with a screen
+    any_requests_to(&service_in("", Some(Vec::new())), &known);
+    let screen = Plist::dict([("streamConnectionID", (-5).into()), ("type", 110.into())]);
+    let sound = Plist::dict([("type", 96.into()), ("streamConnections", Plist::dict([])), ("ct", 8.into())]);
+    let mut first = first;
+    first.set("isScreenMirroringSession", true);
+    first.set("combinedGetInfoWithControlSetup", true);
+    first.set("ekey", vec![1u8; 72]);
+    first.set("timingPort", 9);
+    let both = Plist::dict([("streams", vec![screen, sound].into())]);
+    let of_screen = [("SETUP", "/1", &first), ("SETUP", "/1", &both), ("TEARDOWN", "/1", &both)];
+    let known = [&of_screen[..], &known].concat();
+    let (log, _) = test_log();
+    let video = VideoConfig { features: PROFILES[1].features, legacy: false, log };
+    any_requests_to(&service_of("", Some(Vec::new()), Some(video)), &known);
+}
+
+fn any_requests_to((service, host): &(Ap2Service, Arc<Host>), known: &[(&str, &str, &Plist)]) {
     fuzz(60, |random| {
+        spare_ports();
         let mut connections = [service.connection(1), service.connection(2)];
         for _ in 0..12 {
             let connection = &mut connections[random.below(2)];
-            let (method, path, body) = random.pick(&known);
+            let (method, path, body) = random.pick(known);
             let mut body = (*body).clone();
             if !random.chance(3) {
                 change(&mut body, random);
@@ -630,4 +661,73 @@ fn any_requests() {
         }
         assert!(!host.has_session() && service.player().is_none());
     });
+}
+
+/// The screen with its sound beside the music, on the connection of an AirPlay 2 sender.
+#[test]
+fn takes_a_screen_and_music() {
+    let (log, written) = test_log();
+    let video = VideoConfig { features: PROFILES[1].features, legacy: false, log };
+    let (service, host) = service_of("", None, Some(video));
+    let mut connection = service.connection(1);
+    let secret = pair(&service, &mut connection, "3939").unwrap();
+    let (_, info) = send(&service, &mut connection, &request("GET", "/info", None));
+    assert_eq!(info.get("features").as_uint(), Some(PROFILES[1].features));
+    assert_eq!(info.get("displays").as_array()[0].get("widthPixels").as_int(), Some(1920));
+    assert!(
+        info.get("supportedFormats").has("screenStream") && info.get("supportedFormats").has("bufferStream")
+    );
+
+    let first = Plist::dict([
+        ("timingProtocol", "PTP".into()),
+        ("isScreenMirroringSession", true.into()),
+        ("combinedGetInfoWithControlSetup", true.into()),
+    ]);
+    let (status, answer) = send(&service, &mut connection, &setup(&first));
+    assert!(status == 200 && answer.get("eventPort").as_int() > Some(0));
+    assert_eq!(answer.get("info").get("name").as_str(), "Test");
+
+    // (a negative number is the same as the large one)
+    let id = -5i64;
+    let screen = Plist::dict([("type", 110.into()), ("streamConnectionID", id.into())]);
+    let unknown = Plist::dict([("type", 120.into())]);
+    let streams = Plist::dict([("streams", vec![screen.clone(), unknown.clone()].into())]);
+    let (status, answer) = send(&service, &mut connection, &setup(&streams));
+    assert_eq!((status, answer.get("streams").as_array().len()), (200, 1));
+    let port = answer.get("streams").as_array()[0].get("dataPort").as_int().unwrap() as u16;
+    let mut sender = TcpStream::connect((LOCAL, port)).unwrap();
+    for counter in 0..3 {
+        let frame = screen::tests::frame(0x65, 5000);
+        let (header, data) = screen::tests::sealed(&secret, id as u64, counter, &frame);
+        sender.write_all(&[&header[..], &data].concat()).unwrap();
+    }
+    drop(sender);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !written.text().contains("3 decrypted, 3 valid frames") {
+        assert!(Instant::now() < deadline, "{}", written.text());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let alone = |stream: Plist| setup(&Plist::dict([("streams", vec![stream].into())]));
+    let sound = Plist::dict([("type", 96.into()), ("ct", 8.into()), ("streamConnections", Plist::dict([]))]);
+    let (status, answer) = send(&service, &mut connection, &alone(sound));
+    let ports = answer.get("streams").as_array()[0].get("streamConnections").clone();
+    assert!(status == 200 && ports.has("streamConnectionTypeRTP") && ports.has("streamConnectionTypeRTCP"));
+    assert_eq!(send(&service, &mut connection, &alone(unknown)).0, 501);
+    assert!(!host.has_session());
+
+    let music = stream(&[("type", 103.into()), ("audioFormat", 0x40000.into()), ("ct", 2.into())]);
+    let (status, answer) = send(&service, &mut connection, &music);
+    assert!(status == 200 && answer.get("streams").as_array()[0].get("dataPort").as_int() > Some(0));
+    assert!(host.has_session());
+    // the end of the screen isn't that of the music
+    let end = |kinds: &[i64]| {
+        let streams = kinds.iter().map(|kind| Plist::dict([("type", (*kind).into())])).collect::<Vec<_>>();
+        request("TEARDOWN", "rtsp://127.0.0.1/1", Some(&Plist::dict([("streams", streams.into())])))
+    };
+    assert_eq!(send(&service, &mut connection, &end(&[110, 96])).0, 200);
+    assert!(host.has_session());
+    assert_eq!(send(&service, &mut connection, &end(&[103])).0, 200);
+    assert!(!host.has_session());
+    service.connection_closed(&mut connection);
 }

@@ -6,6 +6,7 @@
 //! TaplineService --install          registers the service (as administrator)
 //! TaplineService --uninstall        removes it
 //! TaplineService --call METHOD [JSON]  asks the running service
+//! TaplineService --video-test FOLDER [SECONDS]  the video experiment, see video_test.rs
 //! ```
 
 mod host;
@@ -21,6 +22,7 @@ mod shared_memory;
 mod song;
 mod song_server;
 mod updates;
+mod video_test;
 mod windows_service;
 
 use std::error::Error;
@@ -58,6 +60,10 @@ fn run(args: &[&str]) -> Result<ExitCode, Box<dyn Error>> {
             if !updates::installer::apply(action, installer, version) {
                 return Ok(ExitCode::FAILURE);
             }
+        }
+        ["--video-test", folder] => video_test::run(folder.as_ref(), None)?,
+        ["--video-test", folder, seconds] => {
+            video_test::run(folder.as_ref(), Some(Duration::from_secs(seconds.parse()?)))?;
         }
         ["--call", method] => call(method, None)?,
         ["--call", method, params] => call(method, Some(params))?,

@@ -17,6 +17,9 @@ use crate::dnssd::{Announcement, resolve_port, since_goodbye};
 use crate::net::{peer_address, remember_scope, wake_and_join};
 use crate::rtsp::{ReadError, Request, Response, RtspStream};
 use crate::session::{AudioHost, AudioSession};
+use crate::video::VideoConfig;
+use crate::video::app::Reverse;
+use crate::video::requests::{VideoConnection, VideoReceiver};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::*};
@@ -27,6 +30,8 @@ use std::time::{Duration, Instant};
 const PORTS: std::ops::RangeInclusive<u16> = 5000..=6000;
 const MAX_CONNECTIONS: usize = 16;
 const MAX_CONNECTIONS_PER_ADDRESS: usize = 6;
+/// An app with a video has several at the same time.
+const MAX_VIDEO_CONNECTIONS_PER_ADDRESS: usize = 12;
 const MUTE_DB: f64 = -144.;
 
 /// Who the receiver is for the senders. It has to stay the same.
@@ -75,6 +80,8 @@ pub struct ReceiverConfig {
     pub home: Option<Vec<Controller>>,
     /// Other Apple devices see and control what an AirPlay 2 sender plays here.
     pub relay: bool,
+    /// For the video experiment. None: a receiver for music.
+    pub video: Option<VideoConfig>,
 }
 
 /// The sender which can be controlled.
@@ -145,6 +152,7 @@ struct Shared {
     events: Arc<dyn ReceiverEvents>,
     rsa: AirportKey,
     airplay2: Ap2Service,
+    video: Option<VideoReceiver>,
     timeouts: Timeouts,
     state: Mutex<State>,
     /// one request at a time
@@ -208,6 +216,9 @@ struct Connection {
     nonce: String,
     announce: Option<Announce>,
     session: Option<Arc<Ap1Session>>,
+    video: Option<VideoConnection>,
+    /// after the response we are the one who sends requests
+    reverse: Option<Reverse>,
     close: bool,
 }
 
@@ -279,6 +290,23 @@ impl Shared {
 
     fn handle(&self, connection: &mut Connection, request: &Request) -> Response {
         let _one_at_a_time = lock(&self.requests);
+        let Some(video) = &self.video else { return self.handle_music(connection, request) };
+        let id = connection.id;
+        let mut log = connection.video.take().unwrap_or_else(|| video.connection(id));
+        log.request(request);
+        let response = match video.handle(&mut log, request, connection.client) {
+            Some(answer) => {
+                connection.reverse = answer.reverse;
+                answer.response
+            }
+            None => self.handle_music(connection, request),
+        };
+        log.response(request, &response);
+        connection.video = Some(log);
+        response
+    }
+
+    fn handle_music(&self, connection: &mut Connection, request: &Request) -> Response {
         let mut response = Response::default();
         response.headers.set("CSeq", request.headers.get("CSeq"));
         response.headers.set("Audio-Jack-Status", "connected; type=analog");
@@ -557,6 +585,8 @@ impl Shared {
             nonce: String::new(),
             announce: None,
             session: None,
+            video: None,
+            reverse: None,
             close: false,
         };
         let mut idle = self.timeouts.first_request;
@@ -590,6 +620,10 @@ impl Shared {
             if stream.write_response(&response, &request.version).is_err() {
                 break;
             }
+            if let Some((video, reverse)) = self.video.as_ref().zip(connection.reverse.take()) {
+                video.serve_reverse(&mut stream, &reverse, connection.video.as_ref());
+                break;
+            }
             if let Some(secret) = connection.airplay2.as_mut().and_then(Ap2Connection::take_encryption_secret)
             {
                 // the answer to the pairing was the last thing in plain text
@@ -614,7 +648,12 @@ impl Shared {
         let address = from.ip();
         let mut peers = lock(&self.peers);
         let from_address = peers.iter().filter(|peer| peer.1 == address).count();
-        if peers.len() >= MAX_CONNECTIONS || from_address >= MAX_CONNECTIONS_PER_ADDRESS {
+        let per_address = if self.video.is_some() {
+            MAX_VIDEO_CONNECTIONS_PER_ADDRESS
+        } else {
+            MAX_CONNECTIONS_PER_ADDRESS
+        };
+        if peers.len() >= MAX_CONNECTIONS || from_address >= per_address {
             log::warn!("too many connections: refused one from {address}");
             return Ok(());
         }
@@ -688,6 +727,9 @@ impl Shared {
     /// The services: names and records.
     fn services(&self) -> Vec<(String, TxtRecords)> {
         let ReceiverConfig { name, identity, .. } = &*self.config;
+        if let Some(records) = self.video.as_ref().and_then(VideoReceiver::legacy_services) {
+            return records;
+        }
         let raop = format!("{}@{name}._raop._tcp.local", hex(&identity.hw_address, ""));
         let mut services = vec![(raop, self.raop_records())];
         if self.config.airplay2 {
@@ -889,6 +931,7 @@ impl Receiver {
         let rsa = AirportKey::new()?;
         let shared = Arc::new_cyclic(|shared: &Weak<Shared>| Shared {
             airplay2: Ap2Service::new(config.clone(), shared.clone(), events.clone()),
+            video: config.video.clone().map(|video| VideoReceiver::new(config.clone(), video)),
             config,
             events,
             rsa,

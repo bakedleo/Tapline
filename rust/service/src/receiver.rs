@@ -122,7 +122,7 @@ pub fn public_entry(mut entry: Value) -> Value {
 }
 
 /// The identity as the settings have it: JSON as text, in the format of the C++ version.
-fn identity_to_text(identity: &Identity) -> String {
+pub fn identity_to_text(identity: &Identity) -> String {
     json!({
         "HWaddress": identity.hw_address,
         "AirPlay2Key": identity.key,
@@ -132,7 +132,7 @@ fn identity_to_text(identity: &Identity) -> String {
     .to_string()
 }
 
-fn identity_from_text(text: &str) -> Option<Identity> {
+pub fn identity_from_text(text: &str) -> Option<Identity> {
     fn bytes<const N: usize>(value: &Value) -> Option<[u8; N]> {
         let bytes = value.as_array()?.iter().map(|b| u8::try_from(b.as_u64()?).ok());
         bytes.collect::<Option<Vec<u8>>>()?.try_into().ok()
@@ -171,7 +171,7 @@ fn controllers_from_text(text: &str) -> Vec<Controller> {
 
 /// Maker and model. As other makers do it, Tapline announces its own name (iOS shows a speaker for every
 /// model it doesn't know); the HomePods have no maker in their announcement.
-fn maker_and_model(appear_as: &Value) -> (&'static str, &'static str) {
+pub fn maker_and_model(appear_as: &Value) -> (&'static str, &'static str) {
     match appear_as.as_str() {
         Some("homepod") => ("", "AudioAccessory1,1"),
         Some("homepodmini") => ("", "AudioAccessory5,1"),
@@ -568,6 +568,7 @@ impl Receiver {
             password,
             home,
             relay: is_true(&entry["relay"]),
+            video: None,
         };
         let volume = self.live.volume.load(Relaxed);
         let result = Engine::start(config, self.live.clone(), volume);

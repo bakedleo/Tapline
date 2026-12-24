@@ -2,6 +2,8 @@ use super::*;
 use crate::airplay1::crypto::tests::{authorization, encrypt_for_receiver};
 use crate::output::pipe::AudioPipe;
 use crate::test_fuzz::{fuzz, spare_ports};
+use crate::video::PROFILES;
+use crate::video::log::tests::{Written, test_log};
 use std::time::Instant;
 
 const LOCAL: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -53,6 +55,7 @@ fn config() -> ReceiverConfig {
         password: String::new(),
         home: None,
         relay: true,
+        video: None,
     }
 }
 
@@ -499,7 +502,16 @@ fn a_paused_iphone_stays_the_sender() {
 /// Many connections with anything on them, some closed in the middle: the receiver still takes a new sender.
 #[test]
 fn any_connection() {
-    let (receiver, _) = start(ReceiverConfig { home: Some(Vec::new()), ..config() });
+    any_connection_to(ReceiverConfig { home: Some(Vec::new()), ..config() });
+}
+
+#[test]
+fn any_connection_with_video() {
+    any_connection_to(video_config(1).0);
+}
+
+fn any_connection_to(config: ReceiverConfig) {
+    let (receiver, _) = start(config);
     let known: Vec<Vec<u8>> = [
         ("OPTIONS", "*", "Apple-Challenge: AAECAwQFBgcICQoLDA0ODw==\r\n", ""),
         ("ANNOUNCE", "rtsp://h/1", "Content-Type: application/sdp\r\n", SDP),
@@ -515,6 +527,10 @@ fn any_connection() {
         ("POST", "/pair-setup", "", "\u{6}\u{1}\u{1}\0\u{1}\0"),
         ("POST", "/pair-verify", "", "\u{6}\u{1}\u{1}"),
         ("TEARDOWN", "rtsp://h/1", "", ""),
+        ("POST", "/reverse", "X-Apple-Session-ID: 1\r\n", ""),
+        ("POST", "/play", "X-Apple-Session-ID: 1\r\n", "Content-Location: mlhls://localhost/master.m3u8\n"),
+        ("GET", "/server-info", "", ""),
+        ("POST", "/fp-setup2", "", "abc"),
     ]
     .iter()
     .map(|(method, target, headers, body)| {
@@ -550,4 +566,124 @@ fn any_connection() {
         std::thread::sleep(Duration::from_millis(20));
     }
     Sender::connect(&receiver).start_session(true);
+}
+
+/// One of the test receivers, and what it writes.
+fn video_config(profile: usize) -> (ReceiverConfig, Written) {
+    let (log, written) = test_log();
+    let profile = &PROFILES[profile];
+    let video = VideoConfig { features: profile.features, legacy: profile.legacy, log };
+    let home = profile.home.then(Vec::new);
+    (ReceiverConfig { name: profile.name.into(), home, video: Some(video), ..config() }, written)
+}
+
+fn read_until(stream: &mut TcpStream, end: &str) -> String {
+    let mut data = Vec::new();
+    while !data.ends_with(end.as_bytes()) {
+        let mut byte = [0];
+        stream.read_exact(&mut byte).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&data)));
+        data.push(byte[0]);
+    }
+    String::from_utf8(data).unwrap()
+}
+
+/// What YouTube does: a reverse connection, /play with an address on the phone, and the playlist.
+#[test]
+fn an_app_offers_a_video() {
+    for profile in [1, 3] {
+        let (config, written) = video_config(profile);
+        let (receiver, _) = start(config);
+        let open = || Sender::connect(&receiver).0;
+        let ask = |stream: &mut TcpStream, first: &str, body: &str| {
+            let head =
+                "X-Apple-Session-ID: 1bd6ceeb-fffd-456c-a09c-996053a7a08c\r\nUser-Agent: YouTube/1.2\r\n";
+            let size = body.len();
+            write!(stream, "{first} HTTP/1.1\r\n{head}Content-Length: {size}\r\n\r\n{body}").unwrap();
+            read_until(stream, "\r\n\r\n")
+        };
+        let mut reverse = open();
+        let answer = ask(&mut reverse, "POST /reverse", "");
+        assert!(answer.starts_with("HTTP/1.1 101 Switching Protocols\r\n"), "{answer}");
+        assert!(answer.contains("Upgrade: PTTH/1.0\r\n"), "{answer}");
+
+        let mut control = open();
+        let address = "Content-Location: mlhls://localhost/master.m3u8\nStart-Position: 0\n";
+        let answer = ask(&mut control, "POST /play", address);
+        assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+        let event = read_until(&mut reverse, "</plist>\n");
+        assert!(event.starts_with("POST /event HTTP/1.1\r\n"), "{event}");
+        assert!(event.contains("<string>mlhls://localhost/master.m3u8</string>"), "{event}");
+        reverse.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
+        reverse.write_all(b"POST /event EVENT/1.0\r\nCSeq: 4\r\nContent-Length: 0\r\n\r\n").unwrap();
+        assert!(read_until(&mut reverse, "\r\n\r\n").contains("CSeq: 4\r\n"));
+
+        // the receiver ends with both connections open
+        let begin = Instant::now();
+        drop(receiver);
+        assert!(begin.elapsed() < Duration::from_secs(3));
+        let text = written.text();
+        assert!(text.contains("APP VIDEO: an app wants to play mlhls://localhost/master.m3u8"), "{text}");
+        assert!(text.contains("the sender answers with 200"), "{text}");
+        assert!(!text.contains("1bd6ceeb") && !text.contains("127.0.0.1"), "{text}");
+    }
+}
+
+/// The old way with a screen, without a pairing (as UxPlay announces it).
+#[test]
+fn the_old_receiver_takes_a_screen() {
+    use crate::airplay2::plist::Plist;
+    let (config, written) = video_config(3);
+    let (receiver, _) = start(config);
+    assert!(receiver.shared.services().iter().any(|(_, records)| {
+        records.iter().any(|(key, value)| *key == "features" && value == "0x527FFEF7,0x0")
+    }));
+    let mut sender = Sender::connect(&receiver);
+    let kind = [("Content-Type", "application/x-apple-binary-plist")];
+    let first = Plist::dict([("timingProtocol", "NTP".into()), ("timingPort", 9.into())]);
+    let answer = sender.try_request("SETUP", &kind, &first.to_binary()).unwrap();
+    assert_eq!((answer.status, answer.header("Server")), (200, "AirTunes/220.68"));
+    let screen = Plist::dict([("type", 110.into()), ("streamConnectionID", 77.into())]);
+    let sound = Plist::dict([("type", 96.into()), ("ct", 8.into())]);
+    let streams = Plist::dict([("streams", vec![screen, sound].into())]);
+    assert_eq!(sender.try_request("SETUP", &kind, &streams.to_binary()).unwrap().status, 200);
+    assert_eq!(sender.status("RECORD", &[], ""), 200);
+    assert_eq!(sender.status("GET_PARAMETER", &[], "volume\r\n"), 200);
+    assert_eq!(sender.status("POST", &[], ""), 200);
+    assert_eq!(sender.status("BREW", &[], ""), 501);
+    assert_eq!(sender.status("TEARDOWN", &[], ""), 200);
+    drop(sender);
+    drop(receiver);
+    let text = written.text();
+    assert!(text.contains("SETUP") && text.contains("<-- 200") && text.contains("TEARDOWN"), "{text}");
+}
+
+#[test]
+fn any_connection_to_the_old_receiver() {
+    let (receiver, _) = start(video_config(3).0);
+    let known =
+        [("/pair-setup", 32), ("/pair-verify", 68), ("/fp-setup", 16), ("/fp-setup", 164), ("/info", 9)];
+    fuzz(80, |random| {
+        spare_ports();
+        let mut sender = Sender(TcpStream::connect((LOCAL, receiver.port())).unwrap());
+        sender.0.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        for _ in 0..random.below(8) {
+            let (path, size) = *random.pick(&known);
+            let mut body = random.bytes(size);
+            body.resize(size, 1);
+            let mut data =
+                format!("POST {path} RTSP/1.0\r\nCSeq: 1\r\nContent-Length: {size}\r\n\r\n").into_bytes();
+            data.extend(body);
+            if random.chance(3) {
+                random.damage(&mut data);
+            }
+            if sender.0.write_all(&data).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Sender::connect(&receiver).try_request("OPTIONS", &[], b"").is_err() {
+        assert!(Instant::now() < deadline, "no connection is possible any more");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

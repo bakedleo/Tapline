@@ -2,7 +2,7 @@
 // Needs Node.js 20 or newer:
 //
 //   node sender.mjs [--host 127.0.0.1] [--port 5000] [--airplay1] [--seconds 10] [--lose 0] [--password X] [--pause 40 [--still | --leave]]
-//                   [--no-skip] [--fast] [--quiet] [--home] [--relay]
+//                   [--no-skip] [--fast] [--quiet] [--home] [--relay] [--screen] [--old-screen] [--app-video]
 //
 // AirPlay 2: transient pairing, encrypted control channel, a buffered ALAC stream, a song with a
 // cover, a pause, a skip to another song (new timeline) and the end. AirPlay 1: RTP over UDP, with
@@ -11,6 +11,11 @@
 // `--home`: what the Home app does. The receiver ("Allow adding to Apple Home" is on) is added to a home,
 // a device of the home plays, and the receiver is removed again.
 // `--relay`: another device sees and controls what plays ("Other Apple devices" is on).
+// For the receivers of the video experiment (TaplineService --video-test); their log tells what they understood:
+// `--screen`: mirrors a screen the AirPlay 2 way: a stream of type 110 with encrypted frames, and its sound.
+// `--old-screen`: the same as to an old Apple TV: the old pairing, NTP, AES. (The receiver can't be checked
+// for the FairPlay key: that takes an Apple device. So it doesn't decrypt this one.)
+// `--app-video`: what YouTube is known to do: a reverse connection, /play and the playlists.
 
 import {
     createCipheriv, createDecipheriv, createHash, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes, sign, verify,
@@ -735,5 +740,179 @@ async function airplay1() {
     rtsp.socket.destroy();
 }
 
-await (has("--home") ? appleHome() : has("--airplay1") ? airplay1() : airplay2());
+// --- a screen, and the video of apps ---
+
+/** H.264, High 4.0 */
+const AVCC = Buffer.from([1, 100, 0, 40, 0xff, 0xe1, 0, 5, 0x67, 100, 0, 40, 0xac, 1, 0, 4, 0x68, 0xee, 0x3c, 0x80]);
+
+function screenHeader(size, kind, flags, option) {
+    const header = Buffer.alloc(128);
+    header.writeUInt32LE(size, 0);
+    header.set([kind, flags, option], 4);
+    for (const at of [16, 40, 56]) {
+        header.writeFloatLE(1920, at);
+        header.writeFloatLE(1080, at + 4);
+    }
+    return header;
+}
+
+/** Sends frames for some seconds. `encrypt(header, frame, n)` */
+async function sendScreen(port, size, encrypt) {
+    const data = await connect(port);
+    data.on("error", () => {});
+    const send = (header, payload) => data.write(Buffer.concat([header, payload]));
+    send(screenHeader(AVCC.length, 1, 0, 0x16), AVCC);
+    const count = SECONDS * 30;
+    for (let n = 0; n < count; n++) {
+        const isKey = n % 60 === 0;
+        const unit = randomBytes(isKey ? 100_000 : 5000);
+        unit[0] = isKey ? 0x65 : 0x41;
+        const length = Buffer.alloc(4);
+        length.writeUInt32BE(unit.length);
+        const header = screenHeader(unit.length + 4 + size, 0, isKey ? 0x10 : 0, 0);
+        send(header, encrypt(header, Buffer.concat([length, unit]), n));
+        if (n % 30 === 0) send(screenHeader(0, 2, 0, 0x1e), Buffer.alloc(0));
+        await sleep(1000 / 30);
+    }
+    return { data, count };
+}
+
+async function screen() {
+    const rtsp = await Rtsp.open();
+    await pair(rtsp);
+    const answer = await rtsp.plist("SETUP", {
+        timingProtocol: "PTP", isScreenMirroringSession: true, combinedGetInfoWithControlSetup: true,
+        deviceID: "AA:BB:CC:DD:EE:FF", sessionUUID: "S-1", timingPeerInfo: { Addresses: ["127.0.0.1"], ID: "x" },
+    });
+    check((BigInt(answer.info.features) >> 7n) & 1n, "the receiver doesn't take a screen");
+    check(answer.info.displays?.[0].widthPixels === 1920, "no displays");
+    const events = await Events.open(answer.eventPort, rtsp.secret);
+    await rtsp.request("RECORD", "rtsp://127.0.0.1/1");
+    rtsp.signsOfLife();
+    // (an iPhone writes it as a signed number)
+    const id = randomBytes(8).readBigUInt64BE() | (1n << 63n);
+    const { streams } = await rtsp.plist("SETUP", { streams: [{ type: 110, streamConnectionID: id }] });
+    const key = Buffer.from(hkdfSync("sha512", rtsp.secret, `DataStream-Salt${id}`, "DataStream-Output-Encryption-Key", 32));
+    const sound = await rtsp.plist("SETUP", {
+        streams: [{ type: 96, ct: 8, audioFormat: 0x1000000, spf: 480, sr: RATE, shk: randomBytes(32), controlPort: 9 }],
+    });
+    const audio = createSocket("udp4");
+    for (let n = 0; n < 20; n++) {
+        audio.send(Buffer.concat([Buffer.from([0x80, 0x60, 0, n]), randomBytes(200)]), sound.streams[0].dataPort, HOST);
+    }
+    const { data, count } = await sendScreen(streams[0].dataPort, 16, (header, frame, n) => seal(key, counterNonce(n), frame, header));
+    print(`  ${count} frames sent`);
+    await rtsp.plist("TEARDOWN", { streams: [{ type: 110 }, { type: 96 }] });
+    await rtsp.request("TEARDOWN", "rtsp://127.0.0.1/1");
+    audio.close();
+    for (const socket of [data, events.socket, rtsp.socket]) socket.destroy();
+}
+
+/** The pairing before HomeKit. Gives the shared secret. */
+async function oldPair(rtsp) {
+    const post = async (path, body) => (await rtsp.request("POST", path, { body, type: "application/octet-stream" })).body;
+    const device = controller("x");
+    const theirLongTerm = await post("/pair-setup", device.key);
+    const own = generateKeyPairSync("x25519");
+    const ownKey = rawKey(own.publicKey);
+    const answer = await post("/pair-verify", Buffer.concat([Buffer.from([1, 0, 0, 0]), ownKey, device.key]));
+    const theirKey = answer.subarray(0, 32);
+    const shared = diffieHellman({ privateKey: own.privateKey, publicKey: publicKey(theirKey, "302a300506032b656e032100") });
+    const part = (label) => sha(Buffer.from(label), shared).subarray(0, 16);
+    const cipher = createCipheriv("aes-128-ctr", part("Pair-Verify-AES-Key"), part("Pair-Verify-AES-IV"));
+    const signature = cipher.update(answer.subarray(32));
+    check(
+        verify(null, Buffer.concat([theirKey, ownKey]), publicKey(theirLongTerm, "302a300506032b6570032100"), signature),
+        "the receiver's signature is wrong",
+    );
+    const proof = cipher.update(sign(null, Buffer.concat([ownKey, theirKey]), device.privateKey));
+    await post("/pair-verify", Buffer.concat([Buffer.from([0, 0, 0, 0]), proof]));
+    return shared;
+}
+
+async function oldScreen() {
+    const rtsp = await Rtsp.open();
+    const info = parsePlist((await rtsp.request("GET", "/info")).body);
+    check(info.sourceVersion === "220.68", "this isn't the old receiver");
+    await oldPair(rtsp);
+    // the clock of the sender
+    const clock = createSocket("udp4");
+    let asked = 0;
+    clock.on("message", (message, from) => {
+        const reply = Buffer.from(message);
+        reply[1] = 0xd3;
+        message.copy(reply, 8, 24, 32);
+        const now = Date.now() / 1000 + 2208988800;
+        for (const at of [16, 24]) {
+            reply.writeUInt32BE(Math.floor(now), at);
+            reply.writeUInt32BE(Math.floor((now % 1) * 2 ** 32), at + 4);
+        }
+        clock.send(reply, from.port, from.address);
+        asked++;
+    });
+    await new Promise((resolve) => clock.bind(0, resolve));
+    await rtsp.plist("SETUP", { timingProtocol: "NTP", timingPort: clock.address().port, isScreenMirroringSession: true });
+    const { streams } = await rtsp.plist("SETUP", { streams: [{ type: 110, streamConnectionID: 77 }] });
+    await rtsp.request("RECORD", "rtsp://127.0.0.1/1");
+    const cipher = createCipheriv("aes-128-ctr", randomBytes(16), randomBytes(16));
+    const { data } = await sendScreen(streams[0].dataPort, 0, (_, frame) => cipher.update(frame));
+    check(asked > 0, "the receiver didn't ask for the time");
+    await rtsp.request("TEARDOWN", "rtsp://127.0.0.1/1");
+    clock.close();
+    for (const socket of [data, rtsp.socket]) socket.destroy();
+}
+
+async function appVideo() {
+    const session = "1bd6ceeb-fffd-456c-a09c-996053a7a08c";
+    const open = async () => {
+        const socket = await connect(PORT);
+        let text = "";
+        socket.on("data", (data) => (text += data));
+        /** Gives what has come up to `end`. */
+        const until = async (end) => {
+            for (let i = 0; i < 100 && !text.includes(end); i++) await sleep(50);
+            check(text.includes(end), `no "${end.trim()}" came`);
+            const at = text.indexOf(end) + end.length;
+            const result = text.slice(0, at);
+            text = text.slice(at);
+            return result;
+        };
+        const ask = async (method, path, body = Buffer.alloc(0), type = "application/x-apple-binary-plist") => {
+            const head = `${method} ${path} HTTP/1.1\r\nX-Apple-Session-ID: ${session}\r\nContent-Type: ${type}\r\n`;
+            socket.write(Buffer.concat([Buffer.from(`${head}Content-Length: ${body.length}\r\n\r\n`), body]));
+            const answer = await until("\r\n\r\n");
+            const size = Number(/content-length: (\d+)/i.exec(answer)?.[1] ?? 0);
+            for (let i = 0; i < 100 && text.length < size; i++) await sleep(50);
+            text = text.slice(size);
+            print(`  ${method} ${path} -> ${answer.split("\r\n")[0]}`);
+            return Number(answer.split(" ")[1]);
+        };
+        return { socket, until, ask };
+    };
+    const [control, reverse] = [await open(), await open()];
+    check((await control.ask("GET", "/server-info")) === 200, "no /server-info");
+    check((await reverse.ask("POST", "/reverse")) === 101, "no reverse connection");
+    const master = "mlhls://localhost/master.m3u8";
+    const play = plist({ "Content-Location": master, "Start-Position-Seconds": 0, clientProcName: "YouTube", uuid: session });
+    check((await control.ask("POST", "/play", play)) === 200, "/play was refused");
+    const media = "mlhls://localhost/itag/234/mediadata.m3u8";
+    const lists = [
+        [master, `#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=1280x720\n${media}\n`],
+        [media, "#EXTM3U\n#EXTINF:5.0,\nhttps://rr1.example.googlevideo.com/videoplayback/id/1/file/seg.ts?key=1\n#EXT-X-ENDLIST\n"],
+    ];
+    for (const [url, list] of lists) {
+        const event = await reverse.until("</plist>");
+        check(event.includes(`<string>${url}</string>`), `${url} wasn't asked for`);
+        reverse.socket.write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        const params = { FCUP_Response_URL: url, FCUP_Response_StatusCode: 200, FCUP_Response_Data: Buffer.from(list) };
+        check((await control.ask("POST", "/action", plist({ type: "unhandledURLResponse", params }))) === 200, "/action was refused");
+    }
+    for (const [method, path] of [["GET", "/playback-info"], ["POST", "/rate?value=1.000000"], ["PUT", "/setProperty?actionAtItemEnd"], ["POST", "/stop"]]) {
+        check((await control.ask(method, path)) === 200, `${path} was refused`);
+    }
+    for (const { socket } of [control, reverse]) socket.destroy();
+}
+
+const KINDS = { "--home": appleHome, "--airplay1": airplay1, "--screen": screen, "--old-screen": oldScreen, "--app-video": appVideo };
+await (Object.entries(KINDS).find(([name]) => has(name))?.[1] ?? (() => airplay2()))();
 print("the session worked");

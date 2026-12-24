@@ -17,3 +17,4 @@ pub mod session;
 mod test_fuzz;
 #[cfg(test)]
 mod test_output;
+pub mod video;

@@ -148,11 +148,13 @@ impl Response {
 
 fn reason(status: u16) -> &'static str {
     match status {
+        101 => "Switching Protocols",
         200 => "OK",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
         413 => "Payload Too Large",
+        421 => "Misdirected Request",
         455 => "Method Not Valid in This State",
         501 => "Not Implemented",
         503 => "Service Unavailable",
@@ -297,8 +299,27 @@ impl RtspStream {
         Ok(request)
     }
 
+    // --- for a connection which isn't one with requests any more ---
+
+    /// What has come and isn't used yet.
+    pub fn raw_buffer(&mut self) -> &mut Vec<u8> {
+        &mut self.buffer
+    }
+
+    /// Adds what comes to the buffer. False: nothing within the time.
+    pub fn wait_for_more(&mut self, timeout: Duration) -> Result<bool, ReadError> {
+        self.receive(timeout)
+    }
+
+    pub fn write_raw(&mut self, data: &[u8]) -> io::Result<()> {
+        self.write(data.to_vec())
+    }
+
     pub fn write_response(&mut self, response: &Response, version: &str) -> io::Result<()> {
-        let mut data = response.encode(if version.is_empty() { "RTSP/1.0" } else { version });
+        self.write(response.encode(if version.is_empty() { "RTSP/1.0" } else { version }))
+    }
+
+    fn write(&mut self, mut data: Vec<u8>) -> io::Result<()> {
         if let Some(channel) = &mut self.channel {
             let plain = std::mem::take(&mut data);
             channel.encrypt(&plain, &mut data);

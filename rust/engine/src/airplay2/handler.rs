@@ -17,6 +17,9 @@ use crate::net::addresses_with;
 use crate::receiver::ReceiverConfig;
 use crate::rtsp::{Request, Response};
 use crate::session::{AudioHost, AudioSession};
+use crate::video::log::Reporter;
+use crate::video::session::{AUDIO_STREAM, SCREEN_STREAM, ScreenSession, stream_kinds};
+use crate::video::{SCREEN_AUDIO_FORMATS, displays};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -24,7 +27,7 @@ use std::time::{Duration, Instant};
 
 /// As shairport-sync announces for buffered audio, with the metadata the AirPlay 1 way (DMAP,
 /// artwork, progress: bits 15, 16, 17). iOS hangs up after the pairing without bit 14 (FairPlay).
-const FEATURES: u64 = 0x0001_8340_405C_4A00 | 1 << 15 | 1 << 16 | 1 << 17;
+pub const FEATURES: u64 = 0x0001_8340_405C_4A00 | 1 << 15 | 1 << 16 | 1 << 17;
 
 /// SupportsHKPairingAndAccessControl: the Home app can add it.
 const FEATURE_HOME: u64 = 1 << 46;
@@ -41,7 +44,7 @@ const REMOTE_CONTROL_STREAM: i64 = 130;
 /// So many wrong passwords of an address, then it has to wait.
 const MAX_WRONG_PASSWORDS: u32 = 10;
 const WRONG_PASSWORD_WAIT: Duration = Duration::from_secs(60);
-const SOURCE_VERSION: &str = "366.0";
+pub const SOURCE_VERSION: &str = "366.0";
 /// The certified receivers announce "p20." and the version of their maker.
 const FIRMWARE_VERSION: &str = concat!("p20.", env!("CARGO_PKG_VERSION"));
 const PLIST_TYPE: &str = "application/x-apple-binary-plist";
@@ -191,6 +194,8 @@ pub struct Ap2Connection {
     supports_relay: bool,
     /// the connection is there for remote control only
     controller: Option<relay::Controller>,
+    /// for the video experiment only
+    screen: Option<ScreenSession>,
     closing: Arc<AtomicBool>,
 }
 
@@ -323,6 +328,11 @@ impl Ap2Service {
             timing_peers: None,
             supports_relay: false,
             controller: None,
+            screen: self
+                .config
+                .video
+                .as_ref()
+                .map(|video| ScreenSession::new(Reporter::new(video.log.clone(), &self.config.name, id))),
             closing: Arc::default(),
         }
     }
@@ -330,7 +340,8 @@ impl Ap2Service {
     // --- what the receiver announces ---
 
     fn features(&self) -> u64 {
-        FEATURES | if self.home.is_some() { FEATURE_HOME } else { 0 }
+        self.config.video.as_ref().map_or(FEATURES, |video| video.features)
+            | if self.home.is_some() { FEATURE_HOME } else { 0 }
     }
 
     fn features_text(&self) -> String {
@@ -470,6 +481,12 @@ impl Ap2Service {
             info.set("serialNumber", self.serial_number());
             info.set("firmwareRevision", env!("CARGO_PKG_VERSION"));
         }
+        if self.config.video.is_some() {
+            info.set("displays", displays(&identity.psi));
+            let mut formats = info.get("supportedFormats").clone();
+            formats.set("screenStream", SCREEN_AUDIO_FORMATS);
+            info.set("supportedFormats", formats);
+        }
         info
     }
 
@@ -603,7 +620,7 @@ impl Ap2Service {
                 }
                 result
             }
-            "SETUP" => self.setup(connection, request, client, local, response),
+            "SETUP" => self.setup(connection, request, (client, local), volume_db, response),
             "RECORD" => {
                 response.headers.set("Audio-Latency", "0");
                 Ok(())
@@ -615,6 +632,7 @@ impl Ap2Service {
                 self.relay.end_stream(connection.id, id);
                 Ok(())
             }
+            "TEARDOWN" if Self::end_screen(connection, request) => Ok(()),
             "TEARDOWN" => {
                 self.end_session(connection);
                 // (with "streams" only the stream is removed, the connection stays in place)
@@ -644,6 +662,7 @@ impl Ap2Service {
         self.release_control(connection.id);
         self.relay.end_stream(connection.id, None);
         connection.events = None;
+        connection.screen = None;
     }
 
     /// Messages between the sender that plays and other devices that control it.
@@ -666,6 +685,9 @@ impl Ap2Service {
         client: IpAddr,
         response: &mut Response,
     ) -> Result<(), u16> {
+        if let Some(screen) = connection.screen.as_mut().filter(|_| path == "/fp-setup") {
+            screen.read_fairplay(body);
+        }
         let answer = match path {
             "/pair-setup" => self.pair_setup(connection, body, client),
             "/pair-verify" => connection.pairing.handle_pair_verify(body).ok(),
@@ -723,18 +745,25 @@ impl Ap2Service {
         &self,
         connection: &mut Ap2Connection,
         request: &Request,
-        client: IpAddr,
-        local: IpAddr,
+        (client, local): (IpAddr, IpAddr),
+        volume_db: f64,
         response: &mut Response,
     ) -> Result<(), u16> {
         let setup = read_dict(request).ok_or_else(|| {
             log::error!("AirPlay2: SETUP without a valid plist");
             400u16
         })?;
+        if connection.screen.is_some() && connection.controller.is_none() && setup.has("streams") {
+            return self.setup_streams(connection, client, &setup, response);
+        }
         if let Some(stream) = setup.get("streams").as_array().first() {
             return match &mut connection.controller {
                 Some(controller) => Self::setup_control_stream(controller, stream, response),
-                None => self.setup_stream(connection, client, stream, response),
+                None => {
+                    let answer = self.setup_stream(connection, client, stream)?;
+                    set_plist(response, &Plist::dict([("streams", vec![answer].into())]));
+                    Ok(())
+                }
             };
         }
         if setup.get("isRemoteControlOnly").as_bool() == Some(true) {
@@ -781,9 +810,10 @@ impl Ap2Service {
         peers.push(setup.get("timingPeerInfo").clone());
         self.set_timing_peers(connection, client, &peers.into());
         let addresses = addresses_with(local.to_canonical()).iter().map(|a| a.to_string().into()).collect();
-        let answer = Plist::dict([
+        let timing_port = connection.screen.as_mut().map_or(0, |screen| screen.begin(&setup, client));
+        let mut answer = Plist::dict([
             ("eventPort", events.port().into()),
-            ("timingPort", 0.into()),
+            ("timingPort", timing_port.into()),
             (
                 "timingPeerInfo",
                 Plist::dict([
@@ -792,6 +822,10 @@ impl Ap2Service {
                 ]),
             ),
         ]);
+        if connection.screen.is_some() && setup.get("combinedGetInfoWithControlSetup").as_bool() == Some(true)
+        {
+            answer.set("info", self.info(client, volume_db));
+        }
         connection.events = Some(events);
         let owner = lock(&self.control).owner;
         let is_free = owner == 0 && !self.host.upgrade().is_some_and(|host| host.has_session());
@@ -867,8 +901,7 @@ impl Ap2Service {
         connection: &mut Ap2Connection,
         client: IpAddr,
         stream: &Plist,
-        response: &mut Response,
-    ) -> Result<(), u16> {
+    ) -> Result<Plist, u16> {
         let stream_type = stream.get("type").as_int().unwrap_or(0);
         let kind = match stream_type {
             96 => StreamType::Realtime,
@@ -925,8 +958,47 @@ impl Ap2Service {
             format.codec,
             format.sample_rate
         );
-        set_plist(response, &Plist::dict([("streams", vec![answer].into())]));
+        Ok(answer)
+    }
+
+    /// The video experiment: the streams of a screen, and music as usual. Those we don't know are left out.
+    fn setup_streams(
+        &self,
+        connection: &mut Ap2Connection,
+        client: IpAddr,
+        setup: &Plist,
+        response: &mut Response,
+    ) -> Result<(), u16> {
+        let mut answers = Vec::new();
+        let mut failure = 400;
+        for stream in setup.get("streams").as_array().iter().take(4) {
+            let kind = stream.get("type").as_int().unwrap_or(0);
+            let secret = connection.pairing.shared_secret();
+            let answer = match &mut connection.screen {
+                Some(screen) if kind == SCREEN_STREAM => screen.add_screen(stream, client, secret),
+                Some(screen)
+                    if kind == AUDIO_STREAM && (screen.is_active() || stream_format(stream).is_none()) =>
+                {
+                    screen.add_audio(stream, client)
+                }
+                _ => self.setup_stream(connection, client, stream),
+            };
+            match answer {
+                Ok(answer) => answers.push(answer),
+                Err(status) => failure = status,
+            }
+        }
+        if answers.is_empty() {
+            return Err(failure);
+        }
+        set_plist(response, &Plist::dict([("streams", answers.into())]));
         Ok(())
+    }
+
+    /// True: the TEARDOWN was only about the streams of a screen.
+    fn end_screen(connection: &mut Ap2Connection, request: &Request) -> bool {
+        let Some(screen) = &mut connection.screen else { return false };
+        screen.end(&read_dict(request).map(|teardown| stream_kinds(&teardown)).unwrap_or_default())
     }
 
     fn set_rate_anchor(connection: &Ap2Connection, request: &Request) -> Result<(), u16> {
