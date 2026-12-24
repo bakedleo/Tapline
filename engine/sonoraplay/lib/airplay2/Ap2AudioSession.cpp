@@ -671,11 +671,37 @@ namespace AirPlay2
         return anchor.localNs;
     }
 
+    bool Anchor::Follow(uint32_t position, int sampleRate) noexcept
+    {
+        constexpr int32_t FarFrames = 1 << 30;
+
+        if (sampleRate <= 0 || RtpDiff(position, rtp) < FarFrames)
+        {
+            return false;
+        }
+        const int64_t seconds = FarFrames / 2 / sampleRate;
+        rtp += static_cast<uint32_t>(seconds * sampleRate);
+
+        if (networkNs.has_value())
+        {
+            networkNs = networkNs.value() + seconds * NsPerSecond;
+        }
+        if (localNs.has_value())
+        {
+            localNs = localNs.value() + seconds * NsPerSecond;
+        }
+        return true;
+    }
+
     optional<int64_t> Ap2AudioSession::DueTime(uint32_t rtp)
     {
         if (!m_anchor.has_value())
         {
             return nullopt;
+        }
+        while (m_anchor->Follow(rtp, m_rtpRate))
+        {
+            spdlog::debug("AirPlay2: the anchor has moved up to rtp {}", m_anchor->rtp);
         }
         const auto base = AnchorBase(m_anchor.value());
 

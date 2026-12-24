@@ -126,6 +126,12 @@ namespace AirPlay2
         std::unique_ptr<sockpp::tcp_acceptor> m_eventAcceptor;
         std::thread                         m_eventThread;
         std::atomic_bool                    m_eventStop{ false };
+
+        // Tapline: this sender's own event channel (guarded by RemoteState::mtx) and group; they become the
+        // receiver's when the connection plays
+        std::shared_ptr<EventChannel>       m_eventChannel;
+        std::string                         m_groupId;
+        bool                                m_groupContainsLeader{ false };
     };
 
     // AirPlay 2 receiver service (one per RTSP server)
@@ -185,12 +191,16 @@ namespace AirPlay2
 
         static constexpr const char* SourceVersion = "366.0";
 
-        // the most recent event channel (shared with the event channel threads)
+        // the event channel of the sender that plays, or the most recent one if none does (shared with the
+        // event channel threads)
         struct RemoteState
         {
             std::mutex                      mtx;
             std::weak_ptr<EventChannel>     channel;
             IHost*                          host{ nullptr };
+            // Tapline: the connection that set up the last audio stream, until it ends (only compared, never
+            // used). Others may connect meanwhile (a sleeping Apple TV checks in): they don't get the controls
+            const Connection*               player{ nullptr };
         };
 
     private:
@@ -204,6 +214,10 @@ namespace AirPlay2
         std::shared_ptr<PtpClock> GetClock();
         void EndSession(Connection& connection);
         void LeaveGroup(const Connection& connection);
+        void JoinGroup(const Connection& connection);
+        bool AnotherPlays(const Connection& connection) const;
+        void SetPlayer(Connection& connection);
+        void EndPlayer(const Connection& connection);
 
         std::string PublicKeyHex() const;
 

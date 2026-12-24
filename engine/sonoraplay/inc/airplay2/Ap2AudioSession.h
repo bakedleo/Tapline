@@ -105,6 +105,11 @@ namespace AirPlay2
         uint64_t                clockId{ 0 };       // PTP clock (timeline) of networkNs
         std::optional<int64_t>  localNs;            // without PTP: local time (or the last conversion of networkNs)
         bool                    fromSender{ true }; // false: made up locally, the sender gave no usable timing
+
+        // Tapline: RTP timestamps can only be compared within 2^31 frames (13.5 hours at 44.1 kHz), and a sender
+        // may play that long without another anchor. An anchor far behind "rtp" moves up along its own timeline
+        // (by whole seconds: no rounding); true if it did
+        bool Follow(uint32_t rtp, int sampleRate) noexcept;
     };
 
     // AirPlay 2 audio stream: receives (buffered: TCP, realtime: RTP/UDP), decrypts and queues the

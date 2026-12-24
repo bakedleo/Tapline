@@ -161,3 +161,10 @@ Not yet done or not yet tested:
   Phase 2), "advertise on one adapter", "new sender is refused".
 * The tray speaker slider sets the receiver's own volume; sending it back to the iPhone is not done yet.
 * setup.exe (Burn bundle) and winget manifest: the MSI is self-contained, so the bundle is optional.
+
+## Remote control and long playback (0.1.27)
+
+The remote control (event channel) and the group belong to the AirPlay 2 connection that set up the last audio stream,
+until it ends. Another device that only connects (a sleeping Apple TV checking in) gets neither before it plays.
+RTP timestamps can only be compared within 2^31 frames (13.5 hours at 44.1 kHz): an anchor that is more than 2^30 frames
+behind moves up along its own timeline (`Anchor::Follow`), so one anchor lasts for any length of playback.

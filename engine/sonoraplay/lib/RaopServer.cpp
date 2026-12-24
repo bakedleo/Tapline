@@ -449,6 +449,17 @@ void RaopServer::OnRemoteControl(const string& remoteAddr, bool available)
 		return;
 	}
 	const string key = "ap2|"s + remoteAddr;
+
+	if (available)
+	{
+		// Tapline: an AirPlay 1 sender that plays stays the sender (an AirPlay 2 one is told again when it plays)
+		const shared_lock<shared_mutex> guard(m_mtxDecoder);
+
+		if (m_decoder && !dynamic_pointer_cast<AirPlay2::Ap2AudioSession>(m_decoder))
+		{
+			return;
+		}
+	}
 	{
 		const lock_guard<mutex> guard(m_mtxDacp);
 

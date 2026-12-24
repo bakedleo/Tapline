@@ -637,6 +637,71 @@ namespace AirPlay2
         }
     }
 
+    void Service::JoinGroup(const Connection& connection)
+    {
+        if (connection.m_groupId.empty())
+        {
+            return;
+        }
+        {
+            const lock_guard<mutex> guard(m_mtxGroup);
+
+            if (m_groupOwner == &connection && m_groupId == connection.m_groupId && m_groupContainsLeader == connection.m_groupContainsLeader)
+            {
+                return;
+            }
+            m_groupId = connection.m_groupId;
+            m_groupContainsLeader = connection.m_groupContainsLeader;
+            m_groupOwner = &connection;
+        }
+        spdlog::info("AirPlay2: joined group {}{}", connection.m_groupId, connection.m_groupContainsLeader ? " (with a group leader)" : "");
+    }
+
+    bool Service::AnotherPlays(const Connection& connection) const
+    {
+        const lock_guard<mutex> guard(m_remote->mtx);
+        return m_remote->player && m_remote->player != &connection;
+    }
+
+    // the connection has set up an audio stream: the group and the remote control are its own now
+    void Service::SetPlayer(Connection& connection)
+    {
+        JoinGroup(connection);
+
+        const lock_guard<mutex> guard(m_remote->mtx);
+        const auto previous = m_remote->channel.lock();
+        m_remote->player = &connection;
+
+        if (previous && previous == connection.m_eventChannel)
+        {
+            return;
+        }
+        m_remote->channel = connection.m_eventChannel;
+
+        if (m_remote->host)
+        {
+            if (connection.m_eventChannel)
+            {
+                m_remote->host->OnRemoteControl(connection.m_eventChannel->RemoteAddr(), true);
+            }
+            else if (previous)
+            {
+                // (its own comes in a moment)
+                m_remote->host->OnRemoteControl(previous->RemoteAddr(), false);
+            }
+        }
+    }
+
+    void Service::EndPlayer(const Connection& connection)
+    {
+        const lock_guard<mutex> guard(m_remote->mtx);
+
+        if (m_remote->player == &connection)
+        {
+            m_remote->player = nullptr;
+        }
+    }
+
     string Service::PublicKeyHex() const
     {
         return ToHex(m_identity.PublicKey());
@@ -762,7 +827,8 @@ namespace AirPlay2
         const auto dacpID = request.Header("dacp-id");
         const auto activeRemote = request.Header("active-remote");
 
-        if (!dacpID.empty() && !activeRemote.empty() && m_host)
+        // Tapline: not from another device than the one that plays; an event channel is the better remote control
+        if (!dacpID.empty() && !activeRemote.empty() && m_host && !AnotherPlays(connection) && !HasRemoteControl())
         {
             m_host->OnDacp(dacpID, activeRemote, request.remoteAddr);
         }
@@ -871,6 +937,7 @@ namespace AirPlay2
         EndSession(connection);
         LeaveGroup(connection);
         connection.StopEventChannel();
+        EndPlayer(connection);
     }
 
     void Service::HandleInfo(const Request& request, Response& response) const
@@ -973,7 +1040,7 @@ namespace AirPlay2
                 // the event channel is used to send commands to the client (remote control)
                 shared_ptr<EventChannel> channel;
 
-                const auto release = [&channel, &remote]()
+                const auto release = [&channel, &remote, conn]()
                     {
                         if (!channel)
                         {
@@ -982,6 +1049,7 @@ namespace AirPlay2
                         channel->Close();
 
                         const lock_guard<mutex> guard(remote->mtx);
+                        conn->m_eventChannel.reset();
 
                         if (remote->channel.lock() == channel)
                         {
@@ -1020,10 +1088,17 @@ namespace AirPlay2
                                     socket.close();
                                     continue;
                                 }
-                                spdlog::debug("AirPlay2: event channel connected, remote control of {} is available", remoteAddr);
                                 channel = make_shared<EventChannel>(move(socket), secret, remoteAddr);
 
                                 const lock_guard<mutex> guard(remote->mtx);
+                                conn->m_eventChannel = channel;
+
+                                if (remote->player && remote->player != conn)
+                                {
+                                    spdlog::info("AirPlay2: {} connected while another sender plays, which keeps the remote control", remoteAddr);
+                                    continue;
+                                }
+                                spdlog::debug("AirPlay2: event channel connected, remote control of {} is available", remoteAddr);
                                 remote->channel = channel;
 
                                 if (remote->host)
@@ -1098,14 +1173,14 @@ namespace AirPlay2
 
             if (IsValidGroupId(groupId))
             {
-                const bool containsLeader = setup.Get("groupContainsGroupLeader").AsBool(false);
+                connection.m_groupId = groupId;
+                connection.m_groupContainsLeader = setup.Get("groupContainsGroupLeader").AsBool(false);
+
+                // Tapline: while another sender plays, not before this one plays, too
+                if (!AnotherPlays(connection))
                 {
-                    const lock_guard<mutex> guard(m_mtxGroup);
-                    m_groupId = groupId;
-                    m_groupContainsLeader = containsLeader;
-                    m_groupOwner = &connection;
+                    JoinGroup(connection);
                 }
-                spdlog::info("AirPlay2: joined group {}{}", groupId, containsLeader ? " (with a group leader)" : "");
             }
             else
             {
@@ -1233,6 +1308,7 @@ namespace AirPlay2
         {
             m_host->OnSessionStarted(session);
         }
+        SetPlayer(connection);
         auto streamResult = Plist::Dict();
         streamResult.Set("type", Plist::Integer(type));
         streamResult.Set("dataPort", Plist::UInteger(session->GetDataPort()));
@@ -1284,6 +1360,8 @@ namespace AirPlay2
         EndSession(connection);
         LeaveGroup(connection);
         connection.StopEventChannel();
+        EndPlayer(connection);
+        connection.m_groupId.clear();
     }
 
     void Service::HandleSetRateAnchorTime(Connection& connection, const Request& request, Response& response)
