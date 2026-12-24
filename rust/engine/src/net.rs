@@ -1,5 +1,6 @@
 //! Sockets of the audio streams.
 
+use socket2::SockRef;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
@@ -142,6 +143,9 @@ pub fn any_address(peer: IpAddr) -> IpAddr {
     }
 }
 
+/// Room for more than 5 s of audio; Windows has 64 KB otherwise, half a second.
+const RECEIVE_BUFFER: usize = 1024 * 1024;
+
 /// Binds a UDP port for audio (6000 .. 12000, taking turns).
 fn bind_audio_port(peer: IpAddr) -> io::Result<UdpSocket> {
     static NEXT: AtomicU16 = AtomicU16::new(0);
@@ -189,6 +193,8 @@ impl BoundPort {
         let peer = peer.to_canonical();
         let socket = bind_audio_port(peer)?;
         socket.set_read_timeout(Some(Duration::from_millis(500)))?;
+        // (after a break of the Wi-Fi the packets come all at once)
+        SockRef::from(&socket).set_recv_buffer_size(RECEIVE_BUFFER)?;
         let port = socket.local_addr()?.port();
         Ok(Self { socket: Arc::new(socket), peer, port })
     }
@@ -299,6 +305,21 @@ mod tests {
             }
         });
         assert_eq!(attempts.get(), 3);
+    }
+
+    #[test]
+    fn a_burst_of_packets_fits() {
+        const PACKETS: usize = 400;
+        let port = BoundPort::new(Ipv4Addr::LOCALHOST.into()).unwrap();
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        for _ in 0..PACKETS {
+            peer.send_to(&[7; 1400], ("127.0.0.1", port.port())).unwrap();
+        }
+        // only now somebody reads
+        let (tx, rx) = mpsc::channel();
+        let _endpoint = port.receive("test", move |data| tx.send(data.len()).unwrap()).unwrap();
+        let received = (0..PACKETS).map_while(|_| rx.recv_timeout(Duration::from_secs(1)).ok()).count();
+        assert_eq!(received, PACKETS);
     }
 
     #[test]
