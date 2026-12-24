@@ -2,62 +2,34 @@
 //! sample conversion, timing arithmetic, drift correction, concealment of lost packets, flushes
 //! and the control packets of realtime streams.
 
-use super::decoder::{AudioCodec, AudioFormat, OUTPUT_CHANNELS};
+use super::decoder::{AudioCodec, AudioFormat};
 use crate::clock::NS_PER_SECOND;
+use crate::output::format::{PcmFormat, SampleType, from_float};
 use std::collections::VecDeque;
 use std::f64::consts::PI;
 
-/// PCM written to the audio output (interleaved, little endian; 24 bit samples are packed).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PcmFormat {
-    pub sample_rate: u32,
-    pub channels: usize,
-    pub bits_per_sample: u16,
-    pub is_float: bool,
+/// The output keeps the rate of the stream and its sample format: ALAC as integer PCM (which the
+/// audio output passes unchanged in exclusive mode with a gain of 1), AAC as float.
+pub fn output_format(format: &AudioFormat) -> PcmFormat {
+    let sample = match format.codec {
+        AudioCodec::Alac if format.bit_depth > 16 => SampleType::Int24,
+        AudioCodec::Alac => SampleType::Int16,
+        AudioCodec::Aac => SampleType::Float32,
+    };
+    PcmFormat::stereo(if format.sample_rate > 0 { format.sample_rate } else { 44100 }, sample)
 }
 
-impl PcmFormat {
-    pub fn bytes_per_frame(&self) -> usize {
-        self.channels * usize::from(self.bits_per_sample) / 8
-    }
-
-    /// The output keeps the rate of the stream and its sample format: ALAC as integer PCM (which
-    /// the audio output passes unchanged in exclusive mode with a gain of 1), AAC as float.
-    pub fn for_stream(format: &AudioFormat) -> Self {
-        let (bits_per_sample, is_float) = match format.codec {
-            AudioCodec::Alac if format.bit_depth > 16 => (24, false),
-            AudioCodec::Alac => (16, false),
-            AudioCodec::Aac => (32, true),
-        };
-        let sample_rate = if format.sample_rate > 0 { format.sample_rate } else { 44100 };
-        Self { sample_rate, channels: OUTPUT_CHANNELS, bits_per_sample, is_float }
-    }
-
-    pub fn describe(&self) -> &'static str {
-        match (self.is_float, self.bits_per_sample) {
-            (true, _) => "32-bit float",
-            (_, 24) => "24-bit",
-            (_, 32) => "32-bit",
-            _ => "16-bit",
-        }
-    }
-
-    /// Appends float samples in this format. Values which came from 16 or 24 bit integers are
-    /// converted back exactly; others are rounded and clipped.
-    pub fn convert(&self, samples: &[f32], out: &mut Vec<u8>) {
-        if self.is_float {
-            out.reserve(samples.len() * 4);
-            out.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
-            return;
-        }
-        let bytes = usize::from(self.bits_per_sample / 8);
-        let scale = (1i64 << (self.bits_per_sample - 1)) as f64;
-        out.reserve(samples.len() * bytes);
-
-        for &sample in samples {
-            // (a NaN becomes 0 with the conversion)
-            let v = (f64::from(sample) * scale).clamp(-scale, scale - 1.).round() as i32;
-            out.extend_from_slice(&v.to_le_bytes()[..bytes]);
+/// Appends float samples in the output format. Values which came from 16 or 24 bit integers are
+/// converted back exactly.
+pub fn convert_to_output(samples: &[f32], format: &PcmFormat, out: &mut Vec<u8>) {
+    let start = out.len();
+    out.resize(start + samples.len() * format.sample.bytes(), 0);
+    if format.is_integer() {
+        from_float(samples, &mut out[start..], format, None);
+    } else {
+        // not clipped yet: the volume may still bring it into the range
+        for (d, s) in out[start..].as_chunks_mut().0.iter_mut().zip(samples) {
+            *d = s.to_le_bytes();
         }
     }
 }
@@ -473,40 +445,40 @@ mod tests {
     use super::*;
 
     fn stream(bit: u64) -> PcmFormat {
-        PcmFormat::for_stream(&AudioFormat::from_airplay(bit).unwrap())
+        output_format(&AudioFormat::from_airplay(bit).unwrap())
     }
 
     #[test]
     fn output_format_follows_the_stream() {
-        let check = |bit, rate, bytes, name| {
+        let check = |bit, rate, bytes, sample| {
             let pcm = stream(bit);
-            assert_eq!((pcm.sample_rate, pcm.bytes_per_frame(), pcm.describe()), (rate, bytes, name));
+            assert_eq!((pcm.sample_rate, pcm.frame_bytes(), pcm.sample), (rate, bytes, sample));
         };
-        check(0x40000, 44100, 4, "16-bit");
-        check(0x200000, 48000, 6, "24-bit");
-        check(0x400000, 44100, 8, "32-bit float");
-        check(0x800000, 48000, 8, "32-bit float");
+        check(0x40000, 44100, 4, SampleType::Int16);
+        check(0x200000, 48000, 6, SampleType::Int24);
+        check(0x400000, 44100, 8, SampleType::Float32);
+        check(0x800000, 48000, 8, SampleType::Float32);
     }
 
     #[test]
     fn converts_to_the_output_format() {
         let s16: Vec<f32> = [0, 1, -32768, 32767, -12345].iter().map(|&v| v as f32 / 32768.).collect();
         let mut out = vec![0xAA]; // appended
-        stream(0x40000).convert(&s16, &mut out);
+        convert_to_output(&s16, &stream(0x40000), &mut out);
         assert_eq!(out[0], 0xAA);
         let values: Vec<i16> = out[1..].chunks(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
         assert_eq!(values, [0, 1, -32768, 32767, -12345]);
 
         out.clear();
-        stream(0x40000).convert(&[1.5, -1.5, f32::NAN], &mut out);
+        convert_to_output(&[1.5, -1.5, f32::NAN], &stream(0x40000), &mut out);
         assert_eq!(out, [0xff, 0x7f, 0x00, 0x80, 0, 0]);
 
         out.clear();
-        stream(0x200000).convert(&[0x123456 as f32 / 8388608., -1. / 8388608., -1.], &mut out);
+        convert_to_output(&[0x123456 as f32 / 8388608., -1. / 8388608., -1.], &stream(0x200000), &mut out);
         assert_eq!(out, [0x56, 0x34, 0x12, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x80]);
 
         out.clear();
-        stream(0x400000).convert(&s16, &mut out);
+        convert_to_output(&s16, &stream(0x400000), &mut out);
         assert_eq!(out[4..8], s16[1].to_le_bytes());
         assert_eq!(out.len(), s16.len() * 4);
     }

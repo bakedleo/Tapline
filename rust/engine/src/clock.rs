@@ -6,17 +6,17 @@ pub const NS_PER_SECOND: i64 = 1_000_000_000;
 /// which is also the time base of the shared memory read by the OBS plugin.
 pub fn local_time_ns() -> i64 {
     use std::sync::OnceLock;
-    use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+    use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
     static FREQUENCY: OnceLock<i64> = OnceLock::new();
     let frequency = *FREQUENCY.get_or_init(|| {
         let mut value = 0;
         // SAFETY: writes one i64; can't fail on the supported Windows versions
-        unsafe { QueryPerformanceFrequency(&mut value) };
+        let _ = unsafe { QueryPerformanceFrequency(&mut value) };
         value.max(1)
     });
     let mut counter = 0;
     // SAFETY: as above
-    unsafe { QueryPerformanceCounter(&mut counter) };
+    let _ = unsafe { QueryPerformanceCounter(&mut counter) };
     counter_to_ns(counter, frequency)
 }
 
