@@ -4,7 +4,7 @@ use crate::host::Host;
 use crate::{logging, paths};
 use std::ffi::OsString;
 use std::process::Command;
-use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 use tapline_ipc::edition::PRODUCT;
 use windows_service::service::{
@@ -26,7 +26,7 @@ pub fn run() -> Result<()> {
     service_dispatcher::start(PRODUCT, ffi_main)
 }
 
-fn report(handle: ServiceStatusHandle, state: ServiceState, error: u32) {
+pub fn report(handle: ServiceStatusHandle, state: ServiceState, error: u32) {
     let is_pending = matches!(state, ServiceState::StartPending | ServiceState::StopPending);
     let status = ServiceStatus {
         service_type: ServiceType::OWN_PROCESS,
@@ -48,8 +48,8 @@ fn report(handle: ServiceStatusHandle, state: ServiceState, error: u32) {
     }
 }
 
-fn service_main(_: Vec<OsString>) {
-    logging::init("service", false);
+/// Tells Windows that this process is the service. The channel gets something when it shall stop.
+pub fn until_stopped(name: &str) -> Result<(ServiceStatusHandle, Receiver<()>)> {
     let (stop, stopped) = channel();
     let handler = move |control| match control {
         ServiceControl::Stop | ServiceControl::Shutdown => {
@@ -59,8 +59,13 @@ fn service_main(_: Vec<OsString>) {
         ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
         _ => ServiceControlHandlerResult::NotImplemented,
     };
-    let handle = match service_control_handler::register(PRODUCT, handler) {
-        Ok(handle) => handle,
+    Ok((service_control_handler::register(name, handler)?, stopped))
+}
+
+fn service_main(_: Vec<OsString>) {
+    logging::init("service", false);
+    let (handle, stopped) = match until_stopped(PRODUCT) {
+        Ok(service) => service,
         Err(e) => return log::error!("can't register the service: {e}"),
     };
     report(handle, ServiceState::StartPending, 0);

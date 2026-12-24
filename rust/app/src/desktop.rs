@@ -6,12 +6,17 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::*;
+use windows::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS};
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
 };
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance, CoInitializeEx,
+    CoTaskMemFree, CoUninitialize,
 };
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::Diagnostics::ToolHelp::*;
@@ -20,6 +25,7 @@ use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Services::*;
 use windows::Win32::System::Threading::*;
+use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
@@ -208,7 +214,7 @@ pub fn open(what: &str) {
 }
 
 /// Runs a program as administrator (Windows asks the user) and waits for its end.
-fn run_elevated(program: &str, args: &str) -> io::Result<u32> {
+pub fn run_elevated(program: &str, args: &str) -> io::Result<u32> {
     let (program, args) = (HSTRING::from(program), HSTRING::from(args));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -229,6 +235,52 @@ fn run_elevated(program: &str, args: &str) -> io::Result<u32> {
         result?;
     }
     Ok(code)
+}
+
+/// The user said no to the question of Windows.
+pub fn is_cancelled(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(ERROR_CANCELLED.to_hresult().0)
+}
+
+/// Lets the user pick a folder. Blocks, so it has a thread of its own; the window `owner` waits meanwhile.
+pub fn pick_folder(owner: Option<isize>) -> Option<String> {
+    // SAFETY: COM is there for as long as its objects are; the name is freed once.
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).ok().ok()?;
+        let pick = || -> windows::core::Result<String> {
+            let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
+            dialog.Show(owner.map(|hwnd| HWND(hwnd as *mut c_void)))?;
+            let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let path = name.to_string();
+            CoTaskMemFree(Some(name.0.cast()));
+            Ok(path?)
+        };
+        let picked = pick();
+        CoUninitialize();
+        picked.ok()
+    }
+}
+
+/// Date and time the way Windows shows them to this user, from seconds since 1970.
+pub fn format_time(unix: i64) -> Option<String> {
+    let ticks = u64::try_from(unix).ok()?.checked_mul(10_000_000)?.checked_add(116_444_736_000_000_000)?;
+    let file_time = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    let (mut date, mut time) = ([0; 80], [0; 80]);
+    // SAFETY: the results go to locals, whose sizes are known.
+    let lengths = unsafe {
+        FileTimeToSystemTime(&file_time, &mut utc).ok()?;
+        SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).ok()?;
+        [
+            GetDateFormatEx(PCWSTR::null(), DATE_SHORTDATE, Some(&local), None, Some(&mut date), None),
+            GetTimeFormatEx(PCWSTR::null(), TIME_NOSECONDS, Some(&local), None, Some(&mut time)),
+        ]
+    };
+    // (with the 0 at the end)
+    let text =
+        |buffer: &[u16], length: i32| String::from_utf16_lossy(&buffer[..(length.max(1) - 1) as usize]);
+    Some(format!("{} {}", text(&date, lengths[0]), text(&time, lengths[1])))
 }
 
 /// The installer allows the signed-in users to start and stop the service.
@@ -339,9 +391,7 @@ pub fn start_service() -> Result<(), String> {
             Err("The Tapline service is disabled in Windows Services".into())
         }
         Ok(code) => Err(format!("The service did not start (error {code})")),
-        Err(e) if e.raw_os_error() == Some(ERROR_CANCELLED.to_hresult().0) => {
-            Err("Starting the service needs your permission".into())
-        }
+        Err(e) if is_cancelled(&e) => Err("Starting the service needs your permission".into()),
         Err(e) => Err(e.to_string()),
     }
 }

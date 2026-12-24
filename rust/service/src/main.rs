@@ -52,6 +52,13 @@ fn run(args: &[&str]) -> Result<ExitCode, Box<dyn Error>> {
             windows_service::uninstall()?;
             println!("The service is removed.");
         }
+        // (both are run by the updates, see there)
+        ["--update-service"] => updates::installer::run()?,
+        ["--apply-update", action, installer, version] => {
+            if !updates::installer::apply(action, installer, version) {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
         ["--call", method] => call(method, None)?,
         ["--call", method, params] => call(method, Some(params))?,
         _ => {

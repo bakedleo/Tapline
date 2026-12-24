@@ -6,6 +6,7 @@ use crate::keys::{Key, Keys};
 use crate::now_playing::{
     MUTE, NowPlaying, format_db, format_time, level, limit_volume, percent, step_volume,
 };
+use crate::obs::Plugin;
 use crate::{data_dir, desktop, toast, ui, views};
 use base64::Engine;
 use serde_json::{Map, Value, json};
@@ -16,7 +17,7 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use tapline_ipc::edition::{PRODUCT, VERSION};
+use tapline_ipc::edition::PRODUCT;
 use ui::{Do, State, Theme};
 use winit::platform::windows::WindowAttributesExtWindows;
 
@@ -63,6 +64,9 @@ struct App {
     entries: RefCell<HashMap<String, Value>>,
     devices: RefCell<Value>,
     share: RefCell<Value>,
+    update_status: RefCell<Value>,
+    update_settings: RefCell<Value>,
+    service_version: RefCell<String>,
     /// The last status of the selected receiver.
     status: RefCell<Value>,
     readers: RefCell<HashMap<String, i64>>,
@@ -76,6 +80,7 @@ struct App {
     volume_held: Cell<Option<Instant>>,
     before_mute: Cell<f64>,
     starting: Cell<bool>,
+    changing_plugin: Cell<bool>,
     start_error: RefCell<String>,
     flyout_closed: Cell<Option<Instant>>,
     popup_shows_song: Cell<bool>,
@@ -157,6 +162,9 @@ impl App {
             entries: RefCell::default(),
             devices: RefCell::default(),
             share: RefCell::default(),
+            update_status: RefCell::default(),
+            update_settings: RefCell::default(),
+            service_version: RefCell::default(),
             status: RefCell::default(),
             readers: RefCell::default(),
             hidden_by_windows: Cell::default(),
@@ -167,6 +175,7 @@ impl App {
             volume_held: Cell::default(),
             before_mute: Cell::new(-15.0),
             starting: Cell::default(),
+            changing_plugin: Cell::default(),
             start_error: RefCell::default(),
             flyout_closed: Cell::default(),
             popup_shows_song: Cell::default(),
@@ -190,13 +199,8 @@ impl App {
         self.mini.global::<Theme>().set_icon_font(font.into());
         self.popup.global::<Theme>().set_icon_font(font.into());
 
-        let state = self.main.global::<State>();
-        state.set_version(VERSION.into());
-        state.set_update_text(
-            "It doesn't look for updates or install any. To go back, run the installer of the earlier version"
-                .into(),
-        );
-        state.set_log_dir(Self::log_dir().into());
+        self.main.global::<State>().set_log_dir(Self::log_dir().into());
+        self.show_updates();
         let act = self.main.global::<Do>();
         act.on_set_bool(|path, value| with(|app| app.set(&path, value.into(), false)));
         act.on_set_number(|path, value| with(|app| app.set(&path, f64::from(value).into(), true)));
@@ -264,7 +268,10 @@ impl App {
         self.connect_windows();
         self.show_tray_icon();
         // it has been stopped with the app
-        std::thread::spawn(desktop::start_stopped_service);
+        std::thread::spawn(|| {
+            desktop::start_stopped_service();
+            Plugin::new().update_portable();
+        });
         self.show_app_settings();
         self.show_status();
         self.show_players();
@@ -329,6 +336,9 @@ impl App {
                     self.readers.take();
                     self.entries.take();
                     self.covers.take();
+                    self.service_version.take();
+                    self.update_status.take();
+                    self.show_updates();
                     let state = self.main.global::<State>();
                     state.set_speaker_level(0.0);
                     state.set_obs_level(0.0);
@@ -345,6 +355,11 @@ impl App {
                     self.share.replace(params["values"].clone());
                     self.show_share();
                 }
+                "settings.changed" if params["section"] == "updates" => {
+                    self.update_settings.replace(params["values"].clone());
+                    self.show_updates();
+                }
+                "update.status" => self.on_update_status(params),
                 _ => {}
             },
         }
@@ -442,7 +457,20 @@ impl App {
             app.share.replace(share);
             app.show_share();
         });
-        self.load_health();
+        self.call("settings.get", json!({ "section": "updates" }), false, |app, settings| {
+            app.update_settings.replace(settings);
+            app.show_updates();
+        });
+        self.call("update.status", json!({}), false, Self::on_update_status);
+        self.call("service.info", json!({}), false, |app, info| {
+            app.service_version.replace(info["version"].as_str().unwrap_or("?").into());
+            app.load_health();
+        });
+    }
+
+    fn on_update_status(&'static self, status: Value) {
+        self.update_status.replace(status);
+        self.show_updates();
     }
 
     fn load_entry(&self, receiver: String) {
@@ -559,6 +587,12 @@ impl App {
                 self.set_app(key, value);
             }
             "share" => self.set_share(key, value),
+            "updates" => {
+                merge(&mut self.update_settings.borrow_mut(), nested(key, value.clone()));
+                self.show_updates();
+                let params = json!({ "section": "updates", "values": nested(key, value) });
+                self.call("settings.set", params, true, |_, _| {});
+            }
             "receiver" => {
                 let Some(receiver) = self.selected.borrow().clone() else { return };
                 let patch = match key {
@@ -682,7 +716,33 @@ impl App {
     fn run(&'static self, command: &str, argument: &str) {
         let receiver = json!({ "receiver": *self.selected.borrow() });
         match command {
-            "page" => self.load(),
+            "page" => {
+                self.load();
+                self.show_obs();
+            }
+            "obs-install" | "obs-remove" => {
+                let is_install = command == "obs-install";
+                self.change_plugin(move || {
+                    let outcome = Plugin::run_elevated(if is_install { "install" } else { "remove" });
+                    views::plugin_outcome(is_install, outcome, desktop::is_running("obs64.exe"))
+                });
+            }
+            "obs-add-portable" => {
+                let owner = desktop::handle(self.main.window()).map(|hwnd| hwnd.0 as isize);
+                self.change_plugin(move || {
+                    let Some(folder) = desktop::pick_folder(owner) else { return Default::default() };
+                    views::portable_outcome(true, Plugin::new().add_portable(&folder).map(|()| folder))
+                });
+            }
+            "obs-remove-portable" => {
+                let folder = argument.to_owned();
+                self.change_plugin(move || {
+                    views::portable_outcome(false, Plugin::new().remove_portable(&folder).map(|()| folder))
+                });
+            }
+            "update-check" => self.call("update.check", json!({}), true, Self::on_update_status),
+            "update-install" => self.call("update.install", json!({}), true, Self::on_update_status),
+            "update-go-back" => self.call("update.rollback", json!({}), true, Self::on_update_status),
             "copy" => desktop::copy_text(argument),
             "open" if argument.starts_with("https://") => desktop::open(argument),
             "logs" => desktop::open(&Self::log_dir()),
@@ -718,6 +778,24 @@ impl App {
             "start-service" => self.start_service(),
             _ => log::error!("no such command: {command}"),
         }
+    }
+
+    /// Changes the OBS plugin on another thread, one change at a time, and shows what came of it.
+    fn change_plugin(&'static self, change: impl FnOnce() -> ui::Outcome + Send + 'static) {
+        if self.changing_plugin.replace(true) {
+            return;
+        }
+        std::thread::spawn(move || {
+            let outcome = change();
+            let _ = slint::invoke_from_event_loop(move || {
+                with(|app| {
+                    app.changing_plugin.set(false);
+                    app.main.global::<State>().set_obs_result(outcome);
+                    app.show_obs();
+                    app.load_health();
+                });
+            });
+        });
     }
 
     fn run_player(&'static self, command: &str) {
@@ -878,7 +956,7 @@ impl App {
         show(&self.main);
         self.main.window().set_minimized(false);
         self.load();
-        state.set_obs(views::obs());
+        self.show_obs();
         if let Some(hwnd) = desktop::handle(self.main.window()) {
             desktop::bring_to_front(hwnd);
         }
@@ -915,6 +993,15 @@ impl App {
         let name = list.iter().find(|r| self.is_selected(&r.id)).map(|r| r.name.as_str());
         let name = name.filter(|_| list.len() > 1);
         self.main.global::<State>().set_share(views::share(&self.share.borrow(), name));
+    }
+
+    fn show_updates(&self) {
+        let updates = views::updates(&self.update_status.borrow(), &self.update_settings.borrow());
+        self.main.global::<State>().set_updates(updates);
+    }
+
+    fn show_obs(&self) {
+        self.main.global::<State>().set_obs(views::obs());
     }
 
     fn show_status(&self) {
@@ -954,14 +1041,9 @@ impl App {
             })
             .collect();
         if !rows.is_empty() {
-            let plugin = views::plugin_version();
-            rows.push(ui::Health {
-                label: "OBS plugin".into(),
-                ok: plugin.is_some(),
-                detail: plugin
-                    .map_or("Not installed".into(), |version| format!("{version} installed").into()),
-                can_make_private: false,
-            });
+            let version = self.service_version.borrow();
+            rows.extend((!version.is_empty()).then(|| views::version_health(&version)));
+            rows.push(views::obs_health());
         }
         self.main.global::<State>().set_health(ModelRc::new(VecModel::from(rows)));
         self.show_status();

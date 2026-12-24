@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use tapline_ipc::edition::PRODUCT;
 
-fn program_data() -> PathBuf {
+pub fn program_data() -> PathBuf {
     std::env::var_os("ProgramData").map_or_else(|| r"C:\ProgramData".into(), PathBuf::from)
 }
 

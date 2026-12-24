@@ -101,7 +101,11 @@ pub fn set_debug(debug: bool) {
 }
 
 pub fn init(name: &str, console: bool) {
-    let file = RotatingFile::open(crate::paths::log_dir(), name).ok().map(Mutex::new);
+    init_in(crate::paths::log_dir(), name, console);
+}
+
+pub fn init_in(folder: PathBuf, name: &str, console: bool) {
+    let file = RotatingFile::open(folder, name).ok().map(Mutex::new);
     if log::set_boxed_logger(Box::new(Logger { file, console })).is_ok() {
         set_debug(console);
     }

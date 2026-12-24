@@ -44,3 +44,39 @@ fn look_of_the_mini_player() {
     assert_eq!(look_now.background, Color::from_argb_u8(127, 0x10, 0x20, 0x30));
     assert_eq!(look_now.corners, 8.0);
 }
+
+#[test]
+fn updates_tell_what_happens() {
+    let settings = json!({ "check": "weekly", "mode": "ask", "channel": "stable" });
+    let none = updates(&json!({ "supported": false }), &settings);
+    assert!(!none.supported && none.title.contains("test version") && none.install.is_empty());
+    let mut status = json!({
+        "supported": true, "state": "ready", "text": "Tapline 0.3.0 is ready", "current": "0.2.4", "latest": "0.3.0",
+        "page": "https://git.szehner.com/x", "error": "", "lastCheck": 1_700_000_000, "previousVersion": "0.2.3",
+        "lastResult": { "ok": false, "error": "Windows Installer failed" },
+    });
+    let ready = updates(&status, &settings);
+    assert_eq!(ready.title, "Tapline 0.3.0 is ready");
+    assert_eq!(ready.detail, "You have 0.2.4 · signature verified · last install: Windows Installer failed");
+    assert!(ready.can_install && ready.can_check && ready.can_go_back);
+    assert_eq!((ready.install.as_str(), ready.check.as_str()), ("Install now", "weekly"));
+    // (in the format of this PC's user)
+    assert!(
+        ready.last_check.starts_with("Last checked ") && ready.last_check.contains("23"),
+        "{}",
+        ready.last_check
+    );
+    status["state"] = "waiting".into();
+    let waiting = updates(&status, &settings);
+    assert!(!waiting.can_install && waiting.install.contains("Waiting"));
+    status["state"] = "installing".into();
+    let installing = updates(&status, &settings);
+    assert!(installing.install.is_empty() && !installing.can_check && !installing.can_go_back);
+}
+
+#[test]
+fn versions_have_to_match() {
+    assert!(version_health(VERSION).ok);
+    let other = version_health("0.1.27");
+    assert!(!other.ok && other.detail.contains("running service is 0.1.27"));
+}

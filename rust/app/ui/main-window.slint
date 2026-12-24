@@ -21,25 +21,35 @@ component Notice inherits Rectangle {
     in property <string> title;
     in property <string> text;
     in property <string> button;
+    in property <string> kind: "caution";
+    in property <bool> closable;
     callback clicked();
+    callback closed();
     border-radius: 5px;
-    background: Theme.caution;
+    background: kind == "good" ? Theme.good : kind == "caution" ? Theme.caution : Theme.card;
     border-width: 1px;
     border-color: Theme.line;
     vertical-stretch: 0;
     HorizontalLayout {
         padding: 12px;
         spacing: 12px;
-        Icon { glyph: "\u{E7BA}"; color: Theme.caution-text; }
+        Icon {
+            glyph: root.kind == "good" ? "\u{E73E}" : root.kind == "caution" ? "\u{E7BA}" : "\u{E946}";
+            color: root.kind == "caution" ? Theme.caution-text : Theme.text;
+        }
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
             Text { text: root.title; font-weight: 600; color: Theme.text; wrap: word-wrap; }
             Text { text: root.text; color: Theme.text; wrap: word-wrap; }
         }
-        VerticalLayout {
+        if root.button != "": VerticalLayout {
             alignment: center;
             Btn { text: root.button; clicked => { root.clicked(); } }
+        }
+        if root.closable: VerticalLayout {
+            alignment: center;
+            Btn { glyph: "\u{E711}"; label: "Close"; plain: true; icon-size: 12px; clicked => { root.closed(); } }
         }
     }
 }
@@ -175,6 +185,13 @@ component Routing inherits Page {
 
 component Obs inherits Page {
     title: "OBS Studio";
+    if State.obs-result.title != "": Notice {
+        kind: State.obs-result.kind;
+        title: State.obs-result.title;
+        text: State.obs-result.text;
+        closable: true;
+        closed => { State.obs-result = { kind: "", title: "", text: "" }; }
+    }
     Card {
         Row {
             first: true;
@@ -183,12 +200,35 @@ component Obs inherits Page {
             description: State.obs.description;
             Pill { text: State.obs.pill; kind: State.obs.pill-kind; }
         }
-        Row { glyph: "\u{EA86}"; title: State.obs.plugin; description: State.obs.plugin-note; }
+        Row {
+            glyph: "\u{EA86}";
+            title: State.obs.plugin;
+            description: State.obs.plugin-note;
+            Btn { text: State.obs.install; enabled: State.obs.can-install; clicked => { Do.run("obs-install", ""); } }
+            if State.obs.can-remove: Btn { text: "Remove"; clicked => { Do.run("obs-remove", ""); } }
+        }
         Row {
             glyph: "\u{E8FD}";
             title: "Sources using Tapline";
             description: "Reported by the plugin when OBS runs";
             Text { text: State.status.obs-sources; color: Theme.text; }
+        }
+    }
+    Section { title: "Portable OBS"; }
+    Card {
+        for copy[index] in State.obs.portable: Row {
+            first: index == 0;
+            glyph: "\u{E8B7}";
+            title: copy.folder;
+            description: copy.note;
+            Btn { text: "Remove"; clicked => { Do.run("obs-remove-portable", copy.folder); } }
+        }
+        Row {
+            first: State.obs.portable.length == 0;
+            glyph: "\u{E8F4}";
+            title: "Add to portable OBS";
+            description: "Pick the folder that contains bin\\64bit\\obs64.exe";
+            Btn { text: "Choose folder"; enabled: State.obs.can-install; clicked => { Do.run("obs-add-portable", ""); } }
         }
     }
     Section { title: "How to use it"; }
@@ -723,7 +763,73 @@ component Player inherits Page {
 component Updates inherits Page {
     title: "Updates";
     Card {
-        Row { first: true; glyph: "\u{E895}"; title: "Tapline " + State.version + " (Rust test version)"; description: State.update-text; }
+        Row {
+            first: true;
+            glyph: "\u{E895}";
+            title: State.updates.title;
+            description: State.updates.detail;
+            if State.updates.page != "": Btn { text: "Release notes"; clicked => { Do.run("open", State.updates.page); } }
+            if State.updates.install != "": Btn { primary: true; text: State.updates.install; enabled: State.updates.can-install; clicked => { Do.run("update-install", ""); } }
+        }
+    }
+    if State.updates.supported: Section { title: "Settings"; }
+    if State.updates.supported: Card {
+        Row {
+            first: true;
+            glyph: "\u{E823}";
+            title: "Check for updates";
+            description: State.updates.last-check;
+            Choice {
+                width: 120px;
+                label: "Check for updates";
+                enabled: State.connected;
+                options: ["Daily", "Weekly", "Never"];
+                index: State.updates.check == "weekly" ? 1 : State.updates.check == "never" ? 2 : 0;
+                selected(index) => { Do.set-text("updates/check", ["daily", "weekly", "never"][index]); }
+            }
+            Btn { text: "Check now"; enabled: State.connected && State.updates.can-check; clicked => { Do.run("update-check", ""); } }
+        }
+        Row {
+            glyph: "\u{E896}";
+            title: "When an update is found";
+            Choice {
+                width: 270px;
+                label: "When an update is found";
+                enabled: State.connected;
+                options: ["Install when nothing is playing", "Download, then ask me", "Just tell me"];
+                index: State.updates.mode == "ask" ? 1 : State.updates.mode == "notify" ? 2 : 0;
+                selected(index) => { Do.set-text("updates/mode", ["install", "ask", "notify"][index]); }
+            }
+        }
+        Row {
+            glyph: "\u{E8EC}";
+            title: "Channel";
+            description: "Pre-releases are for testing. Every Tapline release so far is a pre-release";
+            Choice {
+                width: 170px;
+                label: "Channel";
+                enabled: State.connected;
+                options: ["Pre-releases", "Stable"];
+                index: State.updates.channel == "stable" ? 1 : 0;
+                selected(index) => { Do.set-text("updates/channel", ["prerelease", "stable"][index]); }
+            }
+        }
+        Row {
+            glyph: "\u{E81C}";
+            title: "Previous version";
+            description: State.updates.previous != "" ? State.updates.previous + " is kept for going back" : "None kept yet (one is kept from the next automatic update on)";
+            Btn {
+                text: State.updates.previous != "" ? "Reinstall " + State.updates.previous : "Reinstall previous version";
+                enabled: State.connected && State.updates.can-go-back;
+                clicked => { State.dialog = "go-back"; }
+            }
+        }
+    }
+    if State.updates.supported: Text {
+        text: "Updates come from git.szehner.com/claude/tapline. Each one is checked against Tapline's release signature before the Tapline Updater service installs it, and only while nothing is playing and OBS isn't streaming or recording.";
+        font-size: 12.5px;
+        color: Theme.dim;
+        wrap: word-wrap;
     }
 }
 
@@ -817,6 +923,8 @@ component Dialog inherits Rectangle {
             Do.run("add-receiver", name.typed);
         } else if (State.dialog == "remove") {
             Do.run("remove-receiver", "");
+        } else if (State.dialog == "go-back") {
+            Do.run("update-go-back", "");
         }
         State.dialog = "";
     }
@@ -847,7 +955,7 @@ component Dialog inherits Rectangle {
                 padding: 24px;
                 spacing: 14px;
                 Text {
-                    text: State.dialog == "add" ? "Add an AirPlay receiver" : State.dialog == "remove" ? "Remove \"" + State.receiver.name + "\"?" : "Tapline";
+                    text: State.dialog == "add" ? "Add an AirPlay receiver" : State.dialog == "remove" ? "Remove \"" + State.receiver.name + "\"?" : State.dialog == "go-back" ? "Reinstall the previous version?" : "Tapline";
                     font-size: 20px;
                     font-weight: 600;
                     color: Theme.text;
@@ -856,6 +964,7 @@ component Dialog inherits Rectangle {
                 Text {
                     text: State.dialog == "add" ? "iPhones and Macs list it under this name. It gets its own speakers and its own OBS feed (pick it in the Tapline AirPlay source in OBS)."
                         : State.dialog == "remove" ? "It disappears from the AirPlay list, and OBS sources that use it go quiet. Its settings are deleted."
+                        : State.dialog == "go-back" ? "Tapline goes back to " + State.updates.previous + " as soon as nothing is playing. The version you leave isn't offered again; later ones are."
                         : State.dialog-text;
                     color: Theme.text;
                     wrap: word-wrap;
@@ -869,7 +978,7 @@ component Dialog inherits Rectangle {
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: end;
-                    if root.asks: Btn { primary: true; text: State.dialog == "add" ? "Add" : "Remove"; clicked => { root.confirm(); } }
+                    if root.asks: Btn { primary: true; text: State.dialog == "add" ? "Add" : State.dialog == "go-back" ? "Reinstall" : "Remove"; clicked => { root.confirm(); } }
                     Btn { text: root.asks ? "Cancel" : "OK"; clicked => { State.dialog = ""; } }
                 }
             }

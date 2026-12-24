@@ -3,7 +3,8 @@
 use crate::receivers::Receivers;
 use crate::settings::Settings;
 use crate::shared_memory::{FeedDirectory, Scope};
-use crate::{logging, paths, updates};
+use crate::updates::{self, Updater};
+use crate::{logging, paths};
 use serde_json::{Value, json};
 use std::io;
 use std::sync::Arc;
@@ -13,6 +14,7 @@ use tapline_ipc::{PIPE_NAME, RpcError, RpcServer};
 pub struct Host {
     rpc: Arc<RpcServer>,
     receivers: Arc<Receivers>,
+    updater: Option<Updater>,
 }
 
 /// The settings of the receivers have methods of their own, which keep the keys and passwords back.
@@ -24,6 +26,7 @@ impl Host {
         let rpc = Arc::new(RpcServer::new(PIPE_NAME)?);
         let settings = Arc::new(Settings::new(paths::settings_file()));
         settings.register_defaults("service", json!({ "debugLog": false }));
+        settings.register_defaults("updates", updates::defaults());
 
         // (a program run by a user may not create global names; the plugin looks for both)
         let global = FeedDirectory::create(Scope::Global).map(|directory| (directory, Scope::Global));
@@ -53,20 +56,27 @@ impl Host {
         apply_log("service", &settings.get("service"));
         settings.subscribe(apply_log);
 
-        register(&rpc, &settings, &receivers, has_feed, console);
-        updates::register(&rpc);
+        let (section, playing) = (settings.clone(), Arc::downgrade(&receivers));
+        let updater = Updater::start(
+            &rpc,
+            move || section.get("updates"),
+            move || playing.upgrade().is_some_and(|receivers| receivers.is_busy()),
+        );
+        let updater = updater.inspect_err(|e| log::error!("no updates: {e}")).ok();
+        register(&rpc, &settings, &receivers, updater.as_ref(), has_feed, console);
         // the app can connect, and see what's wrong, also if the receivers don't start
         rpc.start()?;
         if let Err(e) = receivers.start() {
             log::error!("the receivers don't start: {e}");
         }
-        Ok(Self { rpc, receivers })
+        Ok(Self { rpc, receivers, updater })
     }
 }
 
 impl Drop for Host {
     fn drop(&mut self) {
         log::info!("Tapline stops");
+        self.updater = None;
         self.receivers.stop();
         self.rpc.stop();
         log::info!("Tapline has stopped");
@@ -77,6 +87,7 @@ fn register(
     rpc: &Arc<RpcServer>,
     settings: &Arc<Settings>,
     receivers: &Arc<Receivers>,
+    updater: Option<&Updater>,
     has_feed: bool,
     console: bool,
 ) {
@@ -95,9 +106,10 @@ fn register(
         Ok(json!({ "airplay": this.upgrade().map(|this| this.status()), "update": {} }))
     });
     let this = Arc::downgrade(receivers);
+    let updates = updater.map(Updater::health);
     rpc.register("service.health", move |_| {
         let mut list = this.upgrade().map(|this| this.health()).unwrap_or_default();
-        list.push(updates::health());
+        list.extend(updates.as_ref().map(|health| health()));
         let detail = if has_feed { "Shared memory ready" } else { "Shared memory could not be created" };
         list.push(json!({ "id": "obsfeed", "label": "OBS feed", "ok": has_feed, "detail": detail }));
         Ok(list.into())

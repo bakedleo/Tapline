@@ -2,7 +2,8 @@
 <!--
   Setup of the Rust version (WiX v5), built by rust/tools/package.sh. It has the identity of
   installer/Tapline.wxs (upgrade code, folders, service, OBS plugin), so that each of the two replaces the
-  other and the settings stay. Differences: no updater, and what is needed to go both ways:
+  other and the settings stay. Differences: the updater only for releases (-d Updates=yes, with programs that
+  have the feature "updates"), and what is needed to go both ways:
   - REINSTALLMODE: this version's files replace those of 0.1.x whatever their versions are;
   - the programs have a file version below 0.1.x (see app/build.rs), and the OBS plugin
     is the released one: Windows Installer leaves out files which are older than the ones it finds, also
@@ -80,6 +81,14 @@
                             RestartServiceDelayInSeconds="5" ResetPeriodInDays="1" />
       </ServiceInstall>
       <ServiceControl Id="TaplineServiceControl" Name="Tapline" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+<?ifdef Updates ?>
+      <!-- the updater: started on demand by the Tapline service (which may start it, nothing more: GrantUpdate
+           below); installs only updates signed with Tapline's release key -->
+      <ServiceInstall Id="TaplineUpdateService" Name="TaplineUpdate" DisplayName="Tapline Updater"
+                      Description="Installs verified Tapline updates when the Tapline service asks for it."
+                      Type="ownProcess" Start="demand" ErrorControl="normal" Account="LocalSystem" Arguments="--update-service" Vital="yes" />
+      <ServiceControl Id="TaplineUpdateControl" Name="TaplineUpdate" Stop="both" Remove="uninstall" Wait="no" />
+<?endif ?>
     </Component>
 
     <!-- %ProgramData%\Tapline: settings and logs; the service account gets modify rights (custom action below) -->
@@ -133,6 +142,19 @@
                  Value="&quot;[System64Folder]sc.exe&quot; sdset Tapline D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWRPWPLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)" />
     <CustomAction Id="GrantControl" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64" Execute="deferred" Impersonate="no" Return="ignore" />
 
+<?ifdef Updates ?>
+    <!-- NT SERVICE\Tapline (S-1-5-80-750156588-...) may query and start TaplineUpdate -->
+    <SetProperty Id="GrantUpdate" Sequence="execute" Before="GrantUpdate"
+                 Value="&quot;[System64Folder]sc.exe&quot; sdset TaplineUpdate D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)(A;;CCLCSWRPLORC;;;S-1-5-80-750156588-2173544015-1776802976-2475103129-2285794173)" />
+    <CustomAction Id="GrantUpdate" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64" Execute="deferred" Impersonate="no" Return="ignore" />
+<?endif ?>
+
+    <!-- uninstall: remove the plugin from the portable OBS folders that the app has noted. As the user, not as
+         the system: every user can change that list. -->
+    <SetProperty Id="RemovePortable" Sequence="execute" Before="RemovePortable"
+                 Value="&quot;[INSTALLFOLDER]Tapline.exe&quot; --obs-plugin remove-portable-all" />
+    <CustomAction Id="RemovePortable" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64" Execute="deferred" Impersonate="yes" Return="ignore" />
+
     <!-- upgrade/uninstall: end the tray app before Windows Installer looks for files in use, so there is no
          "close applications" prompt and every file (service included) is replaced now, not at the next restart.
          The tray app keeps no unsaved state; the finish page offers to open it again. -->
@@ -153,6 +175,10 @@
       <InstallExecute After="StopOld" />
       <Custom Action="GrantData" After="InstallServices" Condition="NOT REMOVE" />
       <Custom Action="GrantControl" After="GrantData" Condition="NOT REMOVE" />
+<?ifdef Updates ?>
+      <Custom Action="GrantUpdate" After="GrantControl" Condition="NOT REMOVE" />
+<?endif ?>
+      <Custom Action="RemovePortable" Before="RemoveFiles" Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
 
     <UI>

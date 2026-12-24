@@ -104,6 +104,11 @@ export struct Health {
     can-make-private: bool,
 }
 
+export struct PortableObs {
+    folder: string,
+    note: string,
+}
+
 export struct ObsState {
     title: string,
     description: string,
@@ -111,6 +116,37 @@ export struct ObsState {
     pill-kind: string,
     plugin: string,
     plugin-note: string,
+    can-install: bool,
+    /// Install, Update or Repair
+    install: string,
+    can-remove: bool,
+    portable: [PortableObs],
+}
+
+/// What came of something the user has asked for: "good", "neutral" or "caution".
+export struct Outcome {
+    kind: string,
+    title: string,
+    text: string,
+}
+
+export struct Updates {
+    /// This build looks for updates.
+    supported: bool,
+    title: string,
+    detail: string,
+    /// The release's page, if there is an update.
+    page: string,
+    /// Empty without an update to install.
+    install: string,
+    can-install: bool,
+    can-check: bool,
+    last-check: string,
+    check: string,
+    mode: string,
+    channel: string,
+    previous: string,
+    can-go-back: bool,
 }
 
 export global State {
@@ -129,16 +165,16 @@ export global State {
     in property <[Outline]> outlines;
     in property <[Health]> health;
     in property <ObsState> obs;
-    in property <string> version;
-    in property <string> update-text;
+    in-out property <Outcome> obs-result;
+    in property <Updates> updates;
     in property <string> log-dir;
     in-out property <string> page: "overview";
-    /// A question or a message over the window: "", "add", "remove" or "message".
+    /// A question or a message over the window: "", "add", "remove", "go-back" or "message".
     in-out property <string> dialog;
     in-out property <string> dialog-text;
 }
 
-/// A setting's path starts with where it is: "receiver", "share" or "app".
+/// A setting's path starts with where it is: "receiver", "share", "updates" or "app".
 export global Do {
     callback set-bool(path: string, value: bool);
     callback set-number(path: string, value: float);

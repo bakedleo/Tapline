@@ -5,6 +5,7 @@
 //! Tapline                opens the settings window (of the running copy, if there is one)
 //! Tapline --tray         starts in the tray only
 //! Tapline --page NAME    opens on this page; --flyout and --mini-player open those
+//! Tapline --obs-plugin ACTION  changes the OBS plugin, as administrator (see [`obs`])
 //! ```
 
 #![windows_subsystem = "windows"]
@@ -15,6 +16,7 @@ mod client;
 mod desktop;
 mod keys;
 mod now_playing;
+mod obs;
 mod toast;
 mod views;
 
@@ -69,6 +71,11 @@ fn start_log() {
 fn main() {
     start_log();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [option, action, ..] = args.as_slice()
+        && option == "--obs-plugin"
+    {
+        std::process::exit(obs::Plugin::new().run(action) as i32);
+    }
     if let Err(e) = app::run(&args) {
         log::error!("{e}");
         desktop::show_error(&format!("Tapline can't start: {e}"));

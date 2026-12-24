@@ -3,10 +3,11 @@
 use crate::app_settings::{AppSettings, OUTLINES, parse_color};
 use crate::desktop;
 use crate::now_playing::{MUTE, NowPlaying, format_db};
+use crate::obs::{self, Outcome, Plugin};
 use crate::ui;
 use serde_json::Value;
 use slint::{Color, Image, ModelRc, SharedString, VecModel};
-use std::path::PathBuf;
+use tapline_ipc::edition::VERSION;
 
 pub fn string(value: &Value) -> SharedString {
     value.as_str().unwrap_or_default().into()
@@ -365,41 +366,177 @@ pub fn flyout_state(
     }
 }
 
-fn plugin_dll() -> PathBuf {
-    let data = std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
-    PathBuf::from(data).join(r"obs-studio\plugins\tapline-airplay\tapline-airplay.dll")
-}
-
-pub fn plugin_version() -> Option<String> {
-    desktop::file_version(&plugin_dll())
-}
-
-/// OBS Studio and the plugin, which the installer puts there.
+/// OBS Studio, the plugin, and the portable copies.
 pub fn obs() -> ui::ObsState {
+    let found = Plugin::new();
     let dir = desktop::find_obs();
-    let version = dir.as_ref().and_then(|dir| desktop::file_version(&dir.join(r"bin\64bit\obs64.exe")));
-    let major = version.as_ref().and_then(|v| v.split('.').next()?.parse::<u32>().ok());
-    let (pill, pill_kind) = match (&dir, major) {
+    let version = dir.as_ref().and_then(|dir| obs::obs_version(dir));
+    let is_tested = obs::is_tested(version.as_deref());
+    let (pill, pill_kind) = match (&dir, is_tested) {
         (None, _) => ("Not installed", "neutral"),
-        (_, Some(..30 | 34..)) => ("Untested version", "caution"),
+        (_, false) => ("Untested version", "caution"),
         _ => ("Detected", "good"),
     };
     let running = if desktop::is_running("obs64.exe") { "running" } else { "not running" };
-    let plugin = plugin_version();
+    let (plugin, bundled) = (found.version(), found.bundled_version());
+    let place = found.shared.display();
+    let is_old = plugin.is_some() && bundled.is_some() && plugin != bundled;
+    let portable = found.portable().into_iter().map(|folder| ui::PortableObs {
+        note: match Plugin::portable_version(&folder) {
+            Some(version) => format!("Plugin {version}, kept up to date by Tapline").into(),
+            None => "Plugin missing: add it again".into(),
+        },
+        folder: folder.into(),
+    });
     ui::ObsState {
-        title: format!("OBS Studio {}", version.unwrap_or_default()).trim_end().into(),
+        title: format!("OBS Studio {}", version.as_deref().unwrap_or_default()).trim_end().into(),
         description: match dir {
             Some(dir) => format!("Installed in {} · {running}", dir.display()).into(),
-            None => "Not found".into(),
+            None => {
+                "Not found. The plugin can still be installed: OBS picks it up when you install it".into()
+            }
         },
         pill: pill.into(),
         pill_kind: pill_kind.into(),
         plugin: format!("Tapline AirPlay plugin {}", plugin.as_deref().unwrap_or_default()).trim_end().into(),
-        plugin_note: match plugin {
-            Some(_) => "Installed. OBS finds it by itself",
-            None => "Not installed. The Tapline installer can add it",
+        plugin_note: match (&plugin, is_tested) {
+            (None, _) => format!("Not installed · goes to {place}"),
+            _ if is_old => {
+                format!("{place} · version {} is ready to install", bundled.as_deref().unwrap_or_default())
+            }
+            _ if version.is_none() => place.to_string(),
+            (_, true) => format!("{place} · tested with this OBS version"),
+            (_, false) => format!("{place} · not tested with this OBS version"),
         }
         .into(),
+        can_install: bundled.is_some(),
+        install: match plugin {
+            None => "Install",
+            _ if is_old => "Update",
+            _ => "Repair",
+        }
+        .into(),
+        can_remove: plugin.is_some(),
+        portable: ModelRc::new(VecModel::from_iter(portable)),
+    }
+}
+
+fn outcome(kind: &str, title: &str, text: &str) -> ui::Outcome {
+    ui::Outcome { kind: kind.into(), title: title.into(), text: text.into() }
+}
+
+/// After installing or removing the shared plugin.
+pub fn plugin_outcome(is_install: bool, result: Outcome, is_obs_running: bool) -> ui::Outcome {
+    let title = match (is_install, result) {
+        (true, Outcome::Done) => "Plugin installed",
+        (true, _) => "The plugin was not installed",
+        (false, Outcome::Done) => "Plugin removed",
+        (false, _) => "The plugin was not removed",
+    };
+    match (result, is_install) {
+        (Outcome::Done, true) if is_obs_running => outcome("good", title, "Restart OBS to use Tapline."),
+        (Outcome::Done, true) => outcome("good", title, "Open OBS and add Sources → + → Tapline AirPlay."),
+        (Outcome::Done, false) => outcome(
+            "neutral",
+            title,
+            "Scenes keep the Tapline AirPlay source, shown as unavailable, until you delete it.",
+        ),
+        (Outcome::Declined, _) => {
+            outcome("caution", title, "Windows asks for permission to change the shared OBS plugin folder.")
+        }
+        (Outcome::InUse | Outcome::Failed, _) => {
+            outcome("caution", title, "OBS may be using its files. Close OBS and try again.")
+        }
+    }
+}
+
+/// After adding or removing a portable copy: its folder, or what went wrong.
+pub fn portable_outcome(is_added: bool, result: Result<String, String>) -> ui::Outcome {
+    match (result, is_added) {
+        (Ok(folder), true) => outcome("good", "Added to portable OBS", &folder),
+        (Ok(folder), false) => outcome("neutral", "Removed from portable OBS", &folder),
+        (Err(error), true) => outcome("caution", "Not added", &error),
+        (Err(error), false) => outcome("caution", "Not removed", &error),
+    }
+}
+
+pub fn obs_health() -> ui::Health {
+    let plugin = Plugin::new().version();
+    let obs = desktop::find_obs().and_then(|dir| obs::obs_version(&dir));
+    ui::Health {
+        label: "OBS plugin".into(),
+        ok: plugin.is_some(),
+        detail: match (plugin, obs) {
+            (None, _) => "Not installed (see OBS Studio)".into(),
+            (Some(plugin), None) => format!("{plugin} installed").into(),
+            (Some(plugin), Some(obs)) => format!("{plugin} installed for OBS {obs}").into(),
+        },
+        can_make_private: false,
+    }
+}
+
+/// The running service has to be the installed one: an update may not have been able to restart it.
+pub fn version_health(service: &str) -> ui::Health {
+    let ok = service == VERSION;
+    ui::Health {
+        label: "Version".into(),
+        ok,
+        detail: if ok {
+            format!("Tapline {VERSION}").into()
+        } else {
+            format!("App {VERSION}, but the running service is {service}: restart the Tapline service").into()
+        },
+        can_make_private: false,
+    }
+}
+
+/// `settings`: the section "updates".
+pub fn updates(status: &Value, settings: &Value) -> ui::Updates {
+    let text = |key: &str| status[key].as_str().unwrap_or_default();
+    let choice = |key: &str| string(&settings[key]);
+    if status["supported"] != true {
+        return ui::Updates {
+            title: format!("Tapline {VERSION} (Rust test version)").into(),
+            detail: "It doesn't look for updates or install any. To go back, run the installer of the earlier version".into(),
+            ..Default::default()
+        };
+    }
+    let state = text("state");
+    let mut detail = vec![format!("You have {}", text("current"))];
+    if matches!(state, "ready" | "waiting" | "installing") {
+        detail.push("signature verified".into());
+    }
+    if !text("error").is_empty() {
+        detail.push(text("error").into());
+    }
+    let last = &status["lastResult"];
+    if let Some(error) = last["error"].as_str().filter(|e| !e.is_empty() && *e != text("error"))
+        && last["ok"] == false
+        && state != "installing"
+    {
+        detail.push(format!("last install: {error}"));
+    }
+    let last_check = status["lastCheck"].as_i64().filter(|time| *time > 0).and_then(desktop::format_time);
+    let previous = text("previousVersion");
+    ui::Updates {
+        supported: true,
+        title: text("text").into(),
+        detail: detail.join(" · ").into(),
+        page: if text("latest").is_empty() { "" } else { text("page") }.into(),
+        install: match state {
+            "waiting" => "Waiting for playback to stop",
+            "ready" | "available" => "Install now",
+            _ => "",
+        }
+        .into(),
+        can_install: state != "waiting",
+        can_check: !matches!(state, "checking" | "downloading" | "installing"),
+        last_check: last_check.map_or("Never checked".into(), |time| format!("Last checked {time}").into()),
+        check: choice("check"),
+        mode: choice("mode"),
+        channel: choice("channel"),
+        previous: previous.into(),
+        can_go_back: !previous.is_empty() && state != "installing",
     }
 }
 

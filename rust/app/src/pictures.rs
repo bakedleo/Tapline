@@ -126,7 +126,7 @@ impl App {
         if let Some(e) = shown.into_iter().find_map(Result::err) {
             log::error!("{e}");
         }
-        self.main.global::<ui::State>().set_obs(views::obs());
+        self.show_obs();
         self.load();
         self.main.window().dispatch_event(WindowEvent::WindowActiveChanged(false));
         let step = Cell::new(0);
