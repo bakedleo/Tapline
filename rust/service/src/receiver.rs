@@ -132,11 +132,13 @@ fn identity_from_text(text: &str) -> Option<Identity> {
     })
 }
 
-fn model(appear_as: &Value) -> &'static str {
+/// Maker and model. As other makers do it, Tapline announces its own name (iOS shows a speaker for every
+/// model it doesn't know); the HomePods have no maker in their announcement.
+fn maker_and_model(appear_as: &Value) -> (&'static str, &'static str) {
     match appear_as.as_str() {
-        Some("homepod") => "AudioAccessory1,1",
-        Some("homepodmini") => "AudioAccessory5,1",
-        _ => "ShairportQt",
+        Some("homepod") => ("", "AudioAccessory1,1"),
+        Some("homepodmini") => ("", "AudioAccessory5,1"),
+        _ => ("Tapline", "Tapline"),
     }
 }
 
@@ -504,10 +506,12 @@ impl Receiver {
             log::info!("{}: a new identity", self.live.name);
             lock(&self.entry)["identity"] = identity_to_text(&identity).into();
         }
+        let (manufacturer, model) = maker_and_model(&entry["appearAs"]);
         let config = ReceiverConfig {
             name: entry["name"].as_str().unwrap_or("").into(),
             identity,
-            model: model(&entry["appearAs"]).into(),
+            manufacturer: manufacturer.into(),
+            model: model.into(),
             airplay1,
             airplay2,
             password,

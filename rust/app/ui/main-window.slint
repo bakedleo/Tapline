@@ -230,7 +230,7 @@ component Receiver inherits Page {
                 width: 220px;
                 label: "Appear as";
                 enabled: State.connected;
-                options: ["Speaker", "HomePod", "HomePod mini"];
+                options: ["Tapline (speaker)", "HomePod", "HomePod mini"];
                 index: State.receiver.appear-as == "homepod" ? 1 : State.receiver.appear-as == "homepodmini" ? 2 : 0;
                 selected(index) => { Do.set-text("receiver/appearAs", ["speaker", "homepod", "homepodmini"][index]); }
             }
@@ -238,7 +238,7 @@ component Receiver inherits Page {
         Row {
             glyph: "\u{EC15}";
             title: "AirPlay 2";
-            description: "Buffered audio, multi-room with other AirPlay 2 speakers";
+            description: "Buffered audio, multi-room with other AirPlay 2 speakers. Turn it off to play from Apple Music for Windows";
             Toggle { label: "AirPlay 2"; enabled: State.connected; checked: State.receiver.airplay2; toggled(on) => { Do.set-bool("receiver/airplay2", on); } }
         }
         Row {

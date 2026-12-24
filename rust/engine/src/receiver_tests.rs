@@ -44,7 +44,8 @@ fn config() -> ReceiverConfig {
     ReceiverConfig {
         name: "Test".into(),
         identity: Identity::generate(),
-        model: "ShairportQt".into(),
+        manufacturer: "Tapline".into(),
+        model: "Tapline".into(),
         airplay1: true,
         airplay2: true,
         password: String::new(),

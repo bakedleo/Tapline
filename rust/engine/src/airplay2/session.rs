@@ -261,6 +261,21 @@ impl Shared {
         Some(rtp_to_local_ns(base, anchor.rtp, rtp, self.rtp_rate.load(Relaxed)))
     }
 
+    /// The sender anchors a stream once, at its start. The distance to the anchor only has room for
+    /// 2^31 frames (13.5 hours at 44.1 kHz): the anchor follows the playback in exact steps.
+    pub fn move_anchor(&self, state: &mut State, cursor: u32) {
+        const STEP_SECONDS: u32 = 600;
+        let step = self.rtp_rate.load(Relaxed).saturating_mul(STEP_SECONDS);
+        let step_ns = i64::from(STEP_SECONDS) * NS_PER_SECOND;
+        let Some(anchor) = state.anchor.as_mut().filter(|_| step > 0) else { return };
+        // (what's played again after a pause is still behind it)
+        while i64::from(rtp_diff(cursor, anchor.rtp)) >= 2 * i64::from(step) {
+            anchor.rtp = anchor.rtp.wrapping_add(step);
+            anchor.network = anchor.network.map(|(ns, clock)| (ns.saturating_add(step_ns), clock));
+            anchor.local_ns = anchor.local_ns.map(|ns| ns.saturating_add(step_ns));
+        }
+    }
+
     fn set_anchor(&self, state: &mut State, mut anchor: Anchor, playing: bool) {
         anchor.local_ns = self.network_base(&anchor).or(anchor.local_ns);
 

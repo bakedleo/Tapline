@@ -3,7 +3,7 @@
 
 use super::crypto::random_bytes;
 use super::decoder::{AudioCodec, AudioFormat};
-use super::events::{CurrentChannel, EventPort, current};
+use super::events::{CurrentChannel, EventChannel, EventPort, current};
 use super::fairplay_setup::handle_fairplay_setup;
 use super::pairing::Pairing;
 use super::plist::Plist;
@@ -25,7 +25,8 @@ const STATUS_AUDIO_CABLE_ATTACHED: u32 = 1 << 2;
 const STATUS_SESSION_IS_ACTIVE: u32 = 1 << 17;
 const SOURCE_VERSION: &str = "366.0";
 const OS_VERSION: &str = "15.0";
-const FIRMWARE_VERSION: &str = "p20.78100.3";
+/// The certified receivers announce "p20." and the version of their maker.
+const FIRMWARE_VERSION: &str = concat!("p20.", env!("CARGO_PKG_VERSION"));
 const PLIST_TYPE: &str = "application/x-apple-binary-plist";
 
 /// ALAC/44.1k/16, AAC-LC/44.1k
@@ -49,6 +50,8 @@ pub trait Ap2Host: Send + Sync {
     /// What the sender is, e.g. "iPhone14,2, iPhone OS 18.2, AirPlay 770.8.1" (never its name or
     /// ids).
     fn sender_details(&self, details: String);
+    /// Somebody is playing, with AirPlay 1 or 2.
+    fn has_session(&self) -> bool;
 }
 
 /// Commands to the sender (MediaRemote).
@@ -128,12 +131,24 @@ pub fn create_uuid() -> String {
     [&b[..4], &b[4..6], &b[6..8], &b[8..10], &b[10..]].map(|part| hex(part, "")).join("-")
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Group {
     id: String,
     contains_leader: bool,
-    /// the connection whose sender has the group
+}
+
+/// The sender which can be controlled and whose group is announced.
+///
+/// Other Apple devices open connections just to have a look, also while somebody is playing (an Apple
+/// TV which is asleep does it every hour). So the first connection has the control as long as it
+/// exists, and only a sender which sets up a stream takes it over.
+#[derive(Default)]
+struct Control {
+    /// the connection, 0: none
     owner: u64,
+    client: Option<IpAddr>,
+    group: Group,
+    channel: CurrentChannel,
 }
 
 /// The AirPlay 2 state of one RTSP connection.
@@ -144,6 +159,9 @@ pub struct Ap2Connection {
     in_use: bool,
     session: Option<Arc<Ap2Session>>,
     events: Option<EventPort>,
+    channel: CurrentChannel,
+    group: Group,
+    details: String,
 }
 
 impl Ap2Connection {
@@ -158,9 +176,8 @@ pub struct Ap2Service {
     host: Weak<dyn Ap2Host>,
     audio: Arc<dyn AudioHost>,
     clock: Mutex<Option<Arc<PtpClock>>>,
-    group: Mutex<Group>,
+    control: Arc<Mutex<Control>>,
     active_sessions: AtomicI32,
-    channel: CurrentChannel,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -237,9 +254,8 @@ impl Ap2Service {
             host,
             audio,
             clock: Mutex::default(),
-            group: Mutex::default(),
+            control: Arc::default(),
             active_sessions: AtomicI32::new(0),
-            channel: CurrentChannel::default(),
         }
     }
 
@@ -251,6 +267,9 @@ impl Ap2Service {
             in_use: false,
             session: None,
             events: None,
+            channel: CurrentChannel::default(),
+            group: Group::default(),
+            details: String::new(),
         }
     }
 
@@ -265,7 +284,7 @@ impl Ap2Service {
     pub fn airplay_records(&self) -> TxtRecords {
         let identity = &self.config.identity;
         // multi-room: a receiver which plays with a group announces the group's id, else its own
-        let group = lock(&self.group);
+        let group = lock(&self.control).group.clone();
         let (group_id, leader) =
             if group.id.is_empty() { (&identity.pi, false) } else { (&group.id, group.contains_leader) };
         vec![
@@ -280,6 +299,7 @@ impl Ap2Service {
             ("igl", "0".into()),
             ("gcgl", u8::from(leader).to_string()),
             ("model", self.config.model.clone()),
+            ("manufacturer", self.config.manufacturer.clone()),
             ("protovers", "1.1".into()),
             ("pi", identity.pi.clone()),
             ("psi", identity.psi.clone()),
@@ -289,6 +309,10 @@ impl Ap2Service {
             ("vv", "2".into()),
             ("fv", FIRMWARE_VERSION.into()),
         ]
+        .into_iter()
+        // (Apple's own devices announce no manufacturer)
+        .filter(|(key, value)| *key != "manufacturer" || !value.is_empty())
+        .collect()
     }
 
     /// What the _raop._tcp service announces in addition.
@@ -338,6 +362,7 @@ impl Ap2Service {
             ("psi", identity.psi.as_str().into()),
             ("name", self.config.name.as_str().into()),
             ("model", self.config.model.as_str().into()),
+            ("manufacturer", self.config.manufacturer.as_str().into()),
             ("pk", identity.signing_key().public_key().to_vec().into()),
             ("sourceVersion", SOURCE_VERSION.into()),
             ("initialVolume", volume_db.clamp(-30., 0.).into()),
@@ -356,19 +381,24 @@ impl Ap2Service {
     // --- remote control ---
 
     pub fn send(&self, command: RemoteCommand) -> bool {
-        let Some(channel) = current(&self.channel) else {
+        let Some(channel) = self.channel() else {
             log::info!("AirPlay2: no event channel to send {command:?}");
             return false;
         };
-        let group = Some(lock(&self.group).id.clone()).filter(|id| !id.is_empty());
+        let group = Some(lock(&self.control).group.id.clone()).filter(|id| !id.is_empty());
         channel.post(&command.plist(group.as_ref().unwrap_or(&self.config.identity.pi)))
+    }
+
+    /// The event channel of the sender which can be controlled.
+    fn channel(&self) -> Option<Arc<EventChannel>> {
+        current(&lock(&self.control).channel)
     }
 
     /// Asks the sender to move its volume slider (0 to 1), as a HomePod does; the sender doesn't
     /// send the volume back.
     pub fn send_volume(&self, volume: f64) -> bool {
         let volume = volume.clamp(0., 1.);
-        current(&self.channel).is_some_and(|channel| {
+        self.channel().is_some_and(|channel| {
             channel.post(&Plist::dict([
                 ("type", "sendMediaRemoteCommand".into()),
                 ("value", "dvlc".into()),
@@ -432,7 +462,7 @@ impl Ap2Service {
                 self.end_session(connection);
                 // (with "streams" only the stream is removed, the connection stays in place)
                 if !read_dict(request).is_some_and(|teardown| teardown.has("streams")) {
-                    self.leave_group(connection.id);
+                    self.release_control(connection.id);
                     connection.events = None;
                 }
                 Ok(())
@@ -450,7 +480,7 @@ impl Ap2Service {
 
     pub fn connection_closed(&self, connection: &mut Ap2Connection) {
         self.end_session(connection);
-        self.leave_group(connection.id);
+        self.release_control(connection.id);
         connection.events = None;
     }
 
@@ -494,39 +524,34 @@ impl Ap2Service {
             return self.setup_stream(connection, client, stream, response);
         }
         // phase 1: timing and event channel
-        if let Some(host) = self.host.upgrade() {
-            // (for bug reports; the sender's name, device id and MAC address stay out)
-            let text = |key| setup.get(key).as_str().to_owned();
-            let os = format!("{} {}", text("osName"), text("osVersion")).trim().to_owned();
-            let version =
-                Some(text("sourceVersion")).filter(|v| !v.is_empty()).map(|v| format!("AirPlay {v}"));
-            let parts = [text("model"), os, version.unwrap_or_default()];
-            let details =
-                parts.iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join(", ");
-            if !details.is_empty() {
-                host.sender_details(details);
-            }
-        }
+        // (for bug reports; the sender's name, device id and MAC address stay out)
+        let text = |key| setup.get(key).as_str().to_owned();
+        let os = format!("{} {}", text("osName"), text("osVersion")).trim().to_owned();
+        let version = Some(text("sourceVersion")).filter(|v| !v.is_empty()).map(|v| format!("AirPlay {v}"));
+        let parts = [text("model"), os, version.unwrap_or_default()];
+        connection.details =
+            parts.iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join(", ");
         let timing = setup.get("timingProtocol").as_str();
         if !matches!(timing, "" | "PTP") {
             log::warn!("AirPlay2: unsupported timing protocol {timing:?}");
         }
-        if setup.has("groupUUID") {
-            self.join_group(connection.id, &setup);
+        if let Some(group) = read_group(&setup) {
+            connection.group = group;
         }
         if !self.clock().is_listening() {
             log::warn!("AirPlay2: the PTP ports 319/320 aren't available: playing without synchronization");
         }
         connection.events = None;
-        let host = self.host.clone();
+        let (host, control, id) = (self.host.clone(), self.control.clone(), connection.id);
         let on_change = move |available| {
-            if let Some(host) = host.upgrade() {
+            let has_control = lock(&control).owner == id;
+            if let Some(host) = host.upgrade().filter(|_| has_control) {
                 host.remote_control(client, available);
             }
         };
         let secret = connection.pairing.shared_secret().copied();
         let events =
-            EventPort::open(client, secret, self.channel.clone(), Box::new(on_change)).map_err(|e| {
+            EventPort::open(client, secret, connection.channel.clone(), Box::new(on_change)).map_err(|e| {
                 log::error!("AirPlay2: can't open the event port: {e}");
                 500u16
             })?;
@@ -543,6 +568,13 @@ impl Ap2Service {
             ),
         ]);
         connection.events = Some(events);
+        let owner = lock(&self.control).owner;
+        let is_free = owner == 0 && !self.host.upgrade().is_some_and(|host| host.has_session());
+        if owner == connection.id || is_free {
+            self.take_control(connection, client);
+        } else {
+            log::info!("AirPlay2: {client} checks in while another sender has the control");
+        }
         set_plist(response, &answer);
         Ok(())
     }
@@ -591,6 +623,7 @@ impl Ap2Service {
         })?;
         let session = Arc::new(session);
         connection.session = Some(session.clone());
+        self.take_control(connection, client);
         self.active_sessions.fetch_add(1, Relaxed);
         if let Some(host) = self.host.upgrade() {
             host.session_started(connection.id, session.clone());
@@ -648,27 +681,58 @@ impl Ap2Service {
         lock(&self.clock).get_or_insert_with(shared_clock).clone()
     }
 
-    // --- multi-room ---
+    // --- the sender in control ---
 
-    /// The receiver joins the sender's group (as shairport-sync does).
-    fn join_group(&self, connection: u64, setup: &Plist) {
-        let id = setup.get("groupUUID").as_str();
-        // (it's announced: only the characters of a UUID)
-        if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
-            log::warn!("AirPlay2: SETUP with an invalid groupUUID");
-            return;
+    /// The sender of the connection can be controlled from now on, and the receiver is in its group (as
+    /// shairport-sync does it).
+    fn take_control(&self, connection: &Ap2Connection, client: IpAddr) {
+        let group = connection.group.clone();
+        if !group.id.is_empty() {
+            let leader = if group.contains_leader { " (with a leader)" } else { "" };
+            log::info!("AirPlay2: in the group {}{leader}", group.id);
         }
-        let contains_leader = setup.get("groupContainsGroupLeader").as_bool().unwrap_or(false);
-        log::info!("AirPlay2: joined group {id}{}", if contains_leader { " (with a leader)" } else { "" });
-        *lock(&self.group) = Group { id: id.into(), contains_leader, owner: connection };
+        let control =
+            Control { owner: connection.id, client: Some(client), group, channel: connection.channel.clone() };
+        let before = std::mem::replace(&mut *lock(&self.control), control);
+        let Some(host) = self.host.upgrade() else { return };
+        if !connection.details.is_empty() {
+            host.sender_details(connection.details.clone());
+        }
+        // (otherwise it's reported when the event channel is there)
+        if current(&connection.channel).is_some() {
+            host.remote_control(client, true);
+        } else if let Some(old) = before.client.filter(|_| before.owner != connection.id) {
+            host.remote_control(old, false);
+        }
     }
 
-    fn leave_group(&self, connection: u64) {
-        let mut group = lock(&self.group);
-        if group.owner == connection {
-            *group = Group::default();
+    fn release_control(&self, connection: u64) {
+        let released = {
+            let mut control = lock(&self.control);
+            if control.owner != connection {
+                return;
+            }
+            std::mem::take(&mut *control)
+        };
+        if let Some((host, client)) = self.host.upgrade().zip(released.client) {
+            host.remote_control(client, false);
         }
     }
+}
+
+/// The sender's group, for multi-room.
+fn read_group(setup: &Plist) -> Option<Group> {
+    if !setup.has("groupUUID") {
+        return None;
+    }
+    let id = setup.get("groupUUID").as_str();
+    // (it's announced: only the characters of a UUID)
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+        log::warn!("AirPlay2: SETUP with an invalid groupUUID");
+        return None;
+    }
+    let contains_leader = setup.get("groupContainsGroupLeader").as_bool().unwrap_or(false);
+    Some(Group { id: id.into(), contains_leader })
 }
 
 #[cfg(test)]

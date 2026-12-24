@@ -12,6 +12,7 @@ struct Host {
     started: AtomicUsize,
     ended: AtomicUsize,
     details: Mutex<String>,
+    remotes: Mutex<Vec<(IpAddr, bool)>>,
 }
 
 impl Ap2Host for Host {
@@ -21,9 +22,14 @@ impl Ap2Host for Host {
     fn session_ended(&self, _: &Arc<Ap2Session>) {
         self.ended.fetch_add(1, Relaxed);
     }
-    fn remote_control(&self, _: IpAddr, _: bool) {}
+    fn remote_control(&self, client: IpAddr, available: bool) {
+        lock(&self.remotes).push((client, available));
+    }
     fn sender_details(&self, details: String) {
         *lock(&self.details) = details;
+    }
+    fn has_session(&self) -> bool {
+        self.started.load(Relaxed) > self.ended.load(Relaxed)
     }
 }
 
@@ -43,7 +49,8 @@ fn service() -> (Ap2Service, Arc<Host>) {
     let config = ReceiverConfig {
         name: "Test".into(),
         identity: Identity { hw_address: [0x00, 0x11, 0x22, 0xaa, 0xbb, 0xcc], ..Identity::generate() },
-        model: "ShairportQt".into(),
+        manufacturer: "Tapline".into(),
+        model: "Tapline".into(),
         airplay1: true,
         airplay2: true,
         password: String::new(),
@@ -89,6 +96,7 @@ fn describes_itself() {
     let records = service.airplay_records();
     assert_eq!(record(&records, "features"), "0x405FCA00,0x18340");
     assert_eq!(record(&records, "deviceid"), "00:11:22:AA:BB:CC");
+    assert_eq!(record(&records, "manufacturer"), "Tapline");
     let pk = record(&records, "pk");
     assert!(pk.len() == 64 && !pk.contains(char::is_uppercase));
 
@@ -164,6 +172,63 @@ fn group_and_session_are_announced() {
 
     service.connection_closed(&mut connection);
     assert_eq!(announced(), alone);
+}
+
+/// An Apple TV looks in while an iPhone plays (or has paused): the iPhone stays in control.
+#[test]
+fn only_a_stream_takes_the_control() {
+    const VISITOR: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+    let (service, host) = service();
+    let details = |model: &str, group: &str| {
+        setup(&Plist::dict([
+            ("timingProtocol", "PTP".into()),
+            ("model", model.into()),
+            ("groupUUID", group.into()),
+        ]))
+    };
+    let play = stream(&[("type", 103.into()), ("audioFormat", 0x40000.into())]);
+    let from = |connection: &mut Ap2Connection, client, request: &Request| {
+        let mut response = Response::default();
+        service.handle(connection, request, (client, LOCAL), 0., &mut response);
+        assert_eq!(response.status, 200);
+    };
+    let state = || (lock(&host.details).clone(), record(&service.airplay_records(), "gid"));
+    let phone = || ("iPhone17,3".to_owned(), "AAAA".to_owned());
+
+    let mut first = service.connection(1);
+    from(&mut first, LOCAL, &details("iPhone17,3", "AAAA"));
+    from(&mut first, LOCAL, &play);
+    assert_eq!(state(), phone());
+    lock(&host.remotes).clear();
+
+    for paused in [false, true] {
+        if paused {
+            service.end_session(&mut first);
+        }
+        let mut visitor = service.connection(2);
+        from(&mut visitor, VISITOR, &details("AppleTV14,1", "BBBB"));
+        assert_eq!((state(), service.control.lock().unwrap().owner), (phone(), 1));
+        service.connection_closed(&mut visitor);
+        assert_eq!((state(), service.control.lock().unwrap().owner), (phone(), 1));
+    }
+    assert!(lock(&host.remotes).is_empty());
+
+    // it plays: now it has the control, whatever becomes of the first one
+    let mut second = service.connection(3);
+    from(&mut second, VISITOR, &details("AppleTV14,1", "BBBB"));
+    from(&mut second, VISITOR, &play);
+    assert_eq!(state(), ("AppleTV14,1".into(), "BBBB".into()));
+    service.connection_closed(&mut first);
+    assert_eq!(state().1, "BBBB");
+    service.connection_closed(&mut second);
+    assert_eq!(state().1, service.config.identity.pi);
+    assert_eq!(*lock(&host.remotes), [(LOCAL, false), (VISITOR, false)]);
+
+    // somebody plays with AirPlay 1
+    host.started.fetch_add(1, Relaxed);
+    let mut visitor = service.connection(4);
+    from(&mut visitor, VISITOR, &details("AppleTV14,1", "BBBB"));
+    assert_eq!(service.control.lock().unwrap().owner, 0);
 }
 
 #[test]

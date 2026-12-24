@@ -61,6 +61,8 @@ impl Identity {
 pub struct ReceiverConfig {
     pub name: String,
     pub identity: Identity,
+    /// Empty: none is announced.
+    pub manufacturer: String,
     /// e.g. "AudioAccessory5,1"
     pub model: String,
     pub airplay1: bool,
@@ -716,6 +718,10 @@ impl Ap2Host for Shared {
 
     fn sender_details(&self, details: String) {
         self.state().sender_details = printable(&details, 120);
+    }
+
+    fn has_session(&self) -> bool {
+        self.state().current.is_some()
     }
 }
 

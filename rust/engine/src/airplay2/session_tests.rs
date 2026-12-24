@@ -374,3 +374,27 @@ fn a_timestamp_jump_without_timing_does_not_restart() {
     assert_eq!(s.session.anchor(), Some(after));
     assert!(s.session.is_playing());
 }
+
+/// The sender anchors a long session only once: after 2^31 frames the distance to the anchor no longer
+/// fits into 32 bits.
+#[test]
+fn plays_longer_than_13_hours() {
+    const OFFSET: i64 = 1_000_000_000_000_000;
+    let mut s = Stream::new(StreamType::Buffered, ALAC, Some(OFFSET), 0);
+    // the anchor of a session which began an hour ago, then the playback goes on across the border
+    let border = 1i64 << 31;
+    let begin = border - i64::from(frames(1000));
+    let start = local_time_ns() + 500_000_000;
+    let anchor_ns = start - frames_to_ns(begin, RATE) + OFFSET;
+    s.session.set_rate_anchor(1., Some(0), Some((anchor_ns, CLOCK_ID)));
+    let first = begin as u32 / PACKET * PACKET;
+    s.send(first, frames(3000));
+    sleep(3700);
+    let heard = s.heard();
+    assert!(heard.len() as u32 > frames(2800), "{}", heard.len());
+    // still in sync: the anchor has moved along exactly
+    let anchor = s.session.anchor().unwrap();
+    let expected = anchor_ns + frames_to_ns(i64::from(anchor.rtp), RATE);
+    assert!(anchor.rtp > 0 && (anchor.network.unwrap().0 - expected).abs() <= 1);
+    assert!((0..=2 * 600 * i64::from(RATE)).contains(&(border - i64::from(anchor.rtp))));
+}

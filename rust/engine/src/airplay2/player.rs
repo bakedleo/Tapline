@@ -598,6 +598,7 @@ impl Player {
         let rate = output.format.sample_rate;
         let sender_timing = state.anchor.is_some_and(|a| a.from_sender);
 
+        shared.move_anchor(state, self.cursor);
         if let Some(due) = shared.due_time(state, self.cursor) {
             self.drift.add_measurement(now, timing.next_heard_ns - due);
             output.track_delay(&timing, now);
