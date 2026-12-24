@@ -9,7 +9,7 @@ if [ -n "$(git status --porcelain)" ]; then
 fi
 TAPLINE_COMMIT=$(git rev-parse --short HEAD)
 export TAPLINE_COMMIT
-name=Tapline-video-test-2
+name=Tapline-video-test-3
 stage=target/video-test-stage
 cargo build --release -j 4 -p tapline-service --features screen-window
 rm -rf "$stage" "target/$name.zip"

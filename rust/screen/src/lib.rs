@@ -20,6 +20,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows::Win32::Media::MediaFoundation::{MF_VERSION, MFSTARTUP_LITE, MFShutdown, MFStartup};
+use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows_core::Result;
 
@@ -30,6 +31,9 @@ const MAX_BYTES: usize = 48 * 1024 * 1024;
 const MAX_SKIPPED: Duration = Duration::from_millis(100);
 const FIRST_REPORT: Duration = Duration::from_secs(10);
 const NEXT_REPORTS: Duration = Duration::from_secs(60);
+/// So long the decoder is asked for a picture that isn't there yet, and so often.
+const LATE_PICTURE: Duration = Duration::from_millis(60);
+const LATE_INTERVAL: Duration = Duration::from_millis(1);
 /// The decoder is made anew after a failure, but not forever.
 const MAX_FAILURES: u32 = 20;
 
@@ -215,6 +219,24 @@ impl Times {
     }
 }
 
+/// Waits of a millisecond, not of 15.
+struct ShortWaits;
+
+impl ShortWaits {
+    fn start() -> Self {
+        // SAFETY: a call without requirements, undone by the drop
+        unsafe { timeBeginPeriod(1) };
+        Self
+    }
+}
+
+impl Drop for ShortWaits {
+    fn drop(&mut self) {
+        // SAFETY: matches the call above
+        unsafe { timeEndPeriod(1) };
+    }
+}
+
 #[derive(Default)]
 struct Statistics {
     decoded: u64,
@@ -269,6 +291,19 @@ impl Statistics {
     }
 }
 
+/// The frame the decoder got last.
+struct Given {
+    time: i64,
+    arrived: Instant,
+    begin: Instant,
+    /// its picture has come
+    is_done: bool,
+}
+
+fn is_late(given: &Option<Given>) -> bool {
+    given.as_ref().is_some_and(|given| !given.is_done && given.begin.elapsed() < LATE_PICTURE)
+}
+
 fn next_decoder(stage: &mut stage::Taken) -> Result<Decoder> {
     stage.decoder.take().map_or_else(|| Decoder::new(None), Ok)
 }
@@ -289,12 +324,15 @@ fn show(queue: &Queue, start: Instant, turn: Turn, log: &Log) -> Result<()> {
     let mut last_shown = start;
     let mut next_report = Instant::now() + FIRST_REPORT;
     let mut pictures: Vec<Picture> = Vec::new();
+    let mut given: Option<Given> = None;
+    let _timer = ShortWaits::start();
     let end = loop {
         let (frame, more) = {
             let mut waiting = queue.lock();
             if waiting.frames.is_empty() && !waiting.is_over {
                 // (the window wants something now and then, too)
-                let result = queue.changed.wait_timeout(waiting, Duration::from_millis(15));
+                let time = if is_late(&given) { LATE_INTERVAL } else { Duration::from_millis(15) };
+                let result = queue.changed.wait_timeout(waiting, time);
                 waiting = result.unwrap_or_else(PoisonError::into_inner).0;
             }
             if waiting.is_over {
@@ -309,9 +347,9 @@ fn show(queue: &Queue, start: Instant, turn: Turn, log: &Log) -> Result<()> {
             break "the window was closed";
         }
         let mut is_new = false;
-        if let Some(frame) = frame {
+        if let Some(frame) = &frame {
             let time = (frame.arrived.saturating_duration_since(start).as_nanos() / 100) as i64;
-            let begin = Instant::now();
+            given = Some(Given { time, arrived: frame.arrived, begin: Instant::now(), is_done: false });
             let mut result = decoder.decode(&frame.data, time, &mut pictures);
             if result.is_err() && is_on_card && frame.is_key {
                 // the processor may do better, and it begins with this frame
@@ -337,11 +375,18 @@ fn show(queue: &Queue, start: Instant, turn: Turn, log: &Log) -> Result<()> {
                     waiting.pop();
                     waiting.dropped += 1;
                 }
+                given = None;
                 continue;
             }
+        } else if is_late(&given) {
+            // (an error comes again with the next frame)
+            let _ = decoder.poll(&mut pictures);
+        }
+        if let Some(given) = &mut given {
             statistics.decoded += pictures.len() as u64;
             // only the newest one counts
             if let Some(picture) = pictures.pop() {
+                given.is_done = picture.time >= given.time;
                 statistics.skipped += pictures.len() as u64;
                 pictures.clear();
                 if more && last_shown.elapsed() < MAX_SKIPPED {
@@ -361,13 +406,13 @@ fn show(queue: &Queue, start: Instant, turn: Turn, log: &Log) -> Result<()> {
                     last_shown = Instant::now();
                     let arrived = start + Duration::from_nanos(picture.time.max(0) as u64 * 100);
                     // (the frame it belongs to may have been given to the decoder long ago)
-                    let is_held = picture.time < time;
-                    let before = begin.saturating_duration_since(arrived);
-                    let newest = begin.saturating_duration_since(frame.arrived);
+                    let is_held = !given.is_done;
+                    let before = given.begin.saturating_duration_since(arrived);
+                    let newest = given.begin.saturating_duration_since(given.arrived);
                     let times = Times {
                         waiting: if is_held { newest } else { before },
                         held: if is_held { before.saturating_sub(newest) } else { Duration::ZERO },
-                        decoding: decoded.saturating_duration_since(begin),
+                        decoding: decoded.saturating_duration_since(given.begin),
                         drawing: last_shown.saturating_duration_since(decoded),
                     };
                     if statistics.shown == 0 {

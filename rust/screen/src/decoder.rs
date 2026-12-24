@@ -253,6 +253,12 @@ impl Decoder {
             // SAFETY: as above
             unsafe { self.transform.ProcessInput(0, &sample, 0)? };
         }
+        self.poll(pictures)
+    }
+
+    /// What has become ready meanwhile: the decoder has threads of its own, and now and then a picture isn't
+    /// there yet when [`Self::decode`] comes back.
+    pub fn poll(&mut self, pictures: &mut Vec<Picture>) -> Result<()> {
         while let Some(picture) = self.next()? {
             pictures.push(picture);
         }
@@ -264,8 +270,9 @@ impl Decoder {
 mod tests {
     use super::*;
     use crate::{Libraries, test_media};
+    use std::time::{Duration, Instant};
 
-    /// How many frames wait in the decoder.
+    /// How many frames stay in the decoder, also after a while.
     fn held(frames: &[Vec<u8>], change: impl Fn(&mut Vec<u8>)) -> usize {
         let mut decoder = Decoder::new(None).unwrap();
         let mut most = 0;
@@ -275,6 +282,11 @@ mod tests {
             change(&mut frame);
             let mut pictures = Vec::new();
             decoder.decode(&frame, given, &mut pictures).unwrap();
+            let end = Instant::now() + Duration::from_millis(if got == 0 { 100 } else { 10 });
+            while pictures.is_empty() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(1));
+                decoder.poll(&mut pictures).unwrap();
+            }
             given += 1;
             got += pictures.len();
             most = most.max(given as usize - got);
