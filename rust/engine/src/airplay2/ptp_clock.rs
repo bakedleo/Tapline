@@ -6,20 +6,31 @@
 //! network (some 100 us on Wi-Fi). Delays only make a sample smaller, so the estimate follows
 //! larger samples at once and smaller ones slowly (at most [`MAX_SLEW_PPM`], which covers the
 //! drift of any real clock): a Wi-Fi delay spike of several ms moves it by a few us only.
+//!
+//! A clock may follow another one, its grandmaster (in a group of speakers), and that one may change
+//! while something is playing. The times of a clock belong to the timeline of its grandmaster, and so do
+//! the anchors of the senders: the offset of the timeline before is kept for the anchors made in it.
 
 use crate::clock::local_time_ns;
 use std::collections::BTreeMap;
-use std::net::{Ipv4Addr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
+
+use super::crypto::random_bytes;
 
 /// The estimate decreases by at most this rate.
 pub const MAX_SLEW_PPM: i64 = 200;
 /// A clock which steps back by more than this (all samples below for a while) is taken over at once.
 pub const STEP_THRESHOLD_NS: i64 = 5_000_000;
 pub const STEP_SAMPLES: u32 = 16;
+/// The same for a step forward, once the clock is known well: it may be another timeline whose
+/// announcement is still to come.
+pub const STEP_FORWARD_NS: i64 = 50_000_000;
+/// After so many samples the offset is a good one.
+const SETTLED_SAMPLES: u32 = 16;
 /// A known clock which went silent keeps its last offset this long, rather than switching to
 /// another clock with a different timeline.
 pub const HOLD_NS: i64 = 600_000_000_000;
@@ -27,6 +38,11 @@ pub const HOLD_NS: i64 = 600_000_000_000;
 const STALE_CLOCK_NS: i64 = 30_000_000_000;
 /// Anyone on the network can send PTP messages with arbitrary clock identities.
 const MAX_CLOCKS: usize = 16;
+const MAX_OLD_TIMELINES: usize = 8;
+/// A clock which only announces itself, or whose time stands still, is asleep.
+const ANNOUNCEMENTS_OF_SLEEPER: u32 = 3;
+const STILL_SAMPLES_OF_SLEEPER: u32 = 8;
+const WAKE_INTERVAL_NS: i64 = 10_000_000_000;
 const HEADER_SIZE: usize = 34;
 
 pub const SYNC: u8 = 0x0;
@@ -45,6 +61,7 @@ pub struct PtpMessage {
     pub origin_ns: i64,
     /// only for Announce
     pub grandmaster_id: u64,
+    pub priorities: (u8, u8),
 }
 
 fn read_be(data: &[u8]) -> u64 {
@@ -76,13 +93,49 @@ impl PtpMessage {
         }
         if msg.kind == ANNOUNCE {
             msg.grandmaster_id = read_be(data.get(53..61)?);
+            msg.priorities = (data[47], data[52]);
         }
         Some(msg)
     }
 }
 
+/// An Announce of a clock of ours, which is only there to be better or worse than another one.
+fn announce_message(clock_id: u64, sequence_id: u16, (priority1, priority2): (u8, u8)) -> [u8; 64] {
+    let mut data = [0; 64];
+    data[0] = 0x10 | ANNOUNCE;
+    data[1] = 2;
+    data[3] = 64;
+    // two-step, PTP timescale
+    data[6..8].copy_from_slice(&[0x04, 0x08]);
+    data[20..28].copy_from_slice(&clock_id.to_be_bytes());
+    data[29] = 1; // the port
+    data[30..32].copy_from_slice(&sequence_id.to_be_bytes());
+    data[32..34].copy_from_slice(&[5, 0xfe]);
+    data[45] = 37; // UTC offset
+    data[47] = priority1;
+    // (class, accuracy and variance of a clock which isn't synchronized)
+    data[48..52].copy_from_slice(&[0xf8, 0xfe, 0xff, 0xff]);
+    data[52] = priority2;
+    data[53..61].copy_from_slice(&clock_id.to_be_bytes());
+    data[63] = 0xa0; // an internal oscillator
+    data
+}
+
 #[derive(Default)]
 struct ClockState {
+    /// from its last Announce
+    grandmaster_id: Option<u64>,
+    priorities: (u8, u8),
+    /// since the offset was started anew
+    samples: u32,
+    samples_far_above: u32,
+    /// the last time of the clock, and how often it came again
+    last_origin_ns: Option<i64>,
+    still_samples: u32,
+    announcements_without_sync: u32,
+    woken_ns: Option<i64>,
+    /// the timeline before the last change and its offset, until the new offset is settled
+    previous: Option<(u64, i64)>,
     sync_seq: u16,
     sync_local_ns: i64,
     sync_pending: bool,
@@ -94,9 +147,35 @@ struct ClockState {
 }
 
 impl ClockState {
-    fn apply(&mut self, network_ns: i64, local_ns: i64) {
+    /// `origin_ns`: without the corrections
+    fn apply(&mut self, origin_ns: i64, network_ns: i64, local_ns: i64) {
+        let is_still = self.last_origin_ns.replace(origin_ns) == Some(origin_ns);
+        if is_still {
+            // it sleeps: the offset is still that of the time before
+            self.still_samples += 1;
+            return;
+        }
+        if std::mem::take(&mut self.still_samples) > 0 {
+            self.offset_ns = None;
+        }
         let sample = network_ns - local_ns;
         let fresh = local_ns - self.last_update_ns <= STALE_CLOCK_NS;
+
+        if fresh
+            && self.samples >= SETTLED_SAMPLES
+            && self.offset_ns.is_some_and(|o| sample - o > STEP_FORWARD_NS)
+        {
+            self.samples_far_above += 1;
+            if self.samples_far_above < STEP_SAMPLES {
+                return;
+            }
+            log::info!("AirPlay2: PTP clock stepped forward");
+        }
+        self.samples_far_above = 0;
+        if self.offset_ns.is_none() || !fresh {
+            self.samples = 0;
+        }
+        self.samples = self.samples.saturating_add(1);
 
         match self.offset_ns {
             Some(offset) if fresh && sample < offset => {
@@ -144,12 +223,65 @@ impl ClockState {
 #[derive(Default)]
 pub struct ClockTable {
     clocks: BTreeMap<u64, ClockState>,
+    old_timelines: Vec<OldTimeline>,
+}
+
+struct OldTimeline {
+    id: u64,
+    /// the clock which has left it, and how much larger its offset is since
+    clock_id: u64,
+    difference_ns: i64,
 }
 
 impl ClockTable {
+    /// An Announce: the clock may have got another grandmaster.
+    fn on_announce(&mut self, msg: &PtpMessage) {
+        let Some(state) = self.clocks.get_mut(&msg.clock_id) else { return };
+        state.priorities = msg.priorities;
+        state.announcements_without_sync = state.announcements_without_sync.saturating_add(1);
+        let before = state.grandmaster_id.replace(msg.grandmaster_id).unwrap_or(msg.clock_id);
+        if before == msg.grandmaster_id {
+            return;
+        }
+        log::info!("AirPlay2: the PTP clock {:016x} follows {:016x} now", msg.clock_id, msg.grandmaster_id);
+        if let Some(offset) = state.offset_ns.take() {
+            // (a second change right after the first: the timeline before it is the one of the anchor)
+            state.previous.get_or_insert((before, offset));
+        }
+        state.samples = 0;
+        state.sync_pending = false;
+    }
+
+    /// The offset of a clock is good: now it tells the one of the timeline it had before, too.
+    fn settle(&mut self, clock_id: u64) {
+        let Some(state) = self.clocks.get_mut(&clock_id).filter(|s| s.samples >= SETTLED_SAMPLES) else {
+            return;
+        };
+        let Some(((id, before), now)) = state.previous.take().zip(state.offset_ns) else { return };
+        self.old_timelines.retain(|old| old.id != id);
+        if self.old_timelines.len() >= MAX_OLD_TIMELINES {
+            self.old_timelines.remove(0);
+        }
+        self.old_timelines.push(OldTimeline { id, clock_id, difference_ns: now.saturating_sub(before) });
+    }
+
+    /// Whether the clock is asleep and is to be woken now; the priorities it announces.
+    pub fn sleeper(&mut self, clock_id: u64, now_ns: i64) -> Option<(u8, u8)> {
+        let state = self.clocks.get_mut(&clock_id)?;
+        let is_own_master = state.grandmaster_id == Some(clock_id);
+        let sleeps = state.announcements_without_sync >= ANNOUNCEMENTS_OF_SLEEPER
+            || state.still_samples >= STILL_SAMPLES_OF_SLEEPER;
+        let is_time = state.woken_ns.is_none_or(|at| now_ns - at >= WAKE_INTERVAL_NS);
+        (is_own_master && sleeps && is_time).then(|| {
+            state.woken_ns = Some(now_ns);
+            state.priorities
+        })
+    }
+
     pub fn on_message(&mut self, msg: &PtpMessage, received_ns: i64) {
-        // only a Sync creates a clock
+        // only a Sync or an Announce creates a clock
         match msg.kind {
+            ANNOUNCE => {}
             SYNC => {}
             FOLLOW_UP if self.clocks.contains_key(&msg.clock_id) => {}
             _ => return,
@@ -162,6 +294,12 @@ impl ClockTable {
             }
         }
         let state = self.clocks.entry(msg.clock_id).or_default();
+        if msg.kind == ANNOUNCE {
+            // (an announcement counts as a sign of life)
+            state.sync_local_ns = state.sync_local_ns.max(if state.sync_pending { 0 } else { received_ns });
+            return self.on_announce(msg);
+        }
+        state.announcements_without_sync = 0;
         let network_ns = msg.origin_ns.saturating_add(msg.correction_ns);
 
         if msg.kind == SYNC {
@@ -170,25 +308,46 @@ impl ClockTable {
                 state.sync_local_ns = received_ns;
                 state.sync_pending = true;
             } else {
-                state.apply(network_ns, received_ns);
+                state.apply(msg.origin_ns, network_ns, received_ns);
             }
         } else if state.sync_pending && state.sync_seq == msg.sequence_id {
             state.sync_pending = false;
             let sync_ns = state.sync_local_ns;
-            state.apply(network_ns, sync_ns);
+            state.apply(msg.origin_ns, network_ns, sync_ns);
         }
+        self.settle(msg.clock_id);
     }
 
-    /// Network time minus local time of the given clock (0 = any recent clock).
+    /// Network time minus local time in the timeline of the given clock (0 = any recent clock).
     pub fn offset(&self, clock_id: u64, now_ns: i64) -> Option<i64> {
         // a clock which went silent (e.g. during a Wi-Fi drop) keeps its last offset for a while:
         // another clock has a different timeline, switching to it would jump
-        if clock_id != 0
-            && let Some(clock) = self.clocks.get(&clock_id)
-            && let Some(offset) = clock.offset_ns
-            && now_ns - clock.last_update_ns < HOLD_NS
-        {
-            return Some(offset);
+        let known =
+            |clock: &&ClockState| clock.offset_ns.is_some() && now_ns - clock.last_update_ns < HOLD_NS;
+        if clock_id != 0 {
+            let in_timeline = self
+                .clocks
+                .iter()
+                .filter(|(id, clock)| clock.grandmaster_id.unwrap_or(**id) == clock_id)
+                .map(|(_, clock)| clock)
+                .filter(known)
+                .max_by_key(|clock| clock.last_update_ns);
+            // the timeline a clock has left, just now or before
+            let just_left = || {
+                let mut left = self.clocks.values().filter(|c| now_ns - c.last_update_ns < HOLD_NS);
+                left.find_map(|clock| clock.previous.filter(|(id, _)| *id == clock_id))
+                    .map(|(_, offset)| offset)
+            };
+            let left = || {
+                let old = self.old_timelines.iter().find(|old| old.id == clock_id)?;
+                let clock = self.clocks.get(&old.clock_id).filter(known)?;
+                Some(clock.offset_ns?.saturating_sub(old.difference_ns))
+            };
+            let itself = || self.clocks.get(&clock_id).filter(known)?.offset_ns;
+            let offset = in_timeline.and_then(|clock| clock.offset_ns);
+            if let Some(offset) = offset.or_else(just_left).or_else(left).or_else(itself) {
+                return Some(offset);
+            }
         }
         // unknown clock: fall back to the most recently updated one
         self.clocks
@@ -203,12 +362,45 @@ impl ClockTable {
 /// is ever available and callers fall back to local timing.
 pub struct PtpClock {
     table: Arc<Mutex<ClockTable>>,
+    peers: Arc<Mutex<Vec<Weak<TimingPeers>>>>,
     stop: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
 }
 
+/// The devices a sender synchronizes with, as long as it's connected: only these are woken.
+#[derive(Default)]
+pub struct TimingPeers(Mutex<Vec<IpAddr>>);
+
+impl TimingPeers {
+    const MAX: usize = 64;
+
+    pub fn set(&self, addresses: impl IntoIterator<Item = IpAddr>) {
+        let addresses = addresses.into_iter().take(Self::MAX).collect();
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = addresses;
+    }
+
+    pub fn contains(&self, address: IpAddr) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).contains(&address)
+    }
+}
+
 fn lock(table: &Mutex<ClockTable>) -> MutexGuard<'_, ClockTable> {
     table.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Makes a sleeping clock look for its place among the others (as nqptp found out): a better clock
+/// announces itself, and is a worse one right after.
+fn wake(socket: &UdpSocket, clock: SocketAddr, (priority1, priority2): (u8, u8)) {
+    let id = u64::from_be_bytes(random_bytes());
+    for (sequence_id, priority) in [(0, priority1.saturating_sub(1)), (1, priority1.saturating_add(1))] {
+        if sequence_id > 0 {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        let message = announce_message(id, sequence_id, (priority, priority2));
+        if let Err(e) = socket.send_to(&message, clock) {
+            log::debug!("AirPlay2: can't reach the PTP clock: {e}");
+        }
+    }
 }
 
 impl PtpClock {
@@ -217,16 +409,29 @@ impl PtpClock {
     }
 
     pub fn listen_on(event_port: u16, general_port: u16) -> Self {
-        let mut clock = Self { table: Arc::default(), stop: Arc::default(), threads: Vec::new() };
-        let bind = |port| -> std::io::Result<UdpSocket> {
-            let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port))?;
+        let mut clock =
+            Self { table: Arc::default(), peers: Arc::default(), stop: Arc::default(), threads: Vec::new() };
+        let bind = |address: IpAddr, port| -> std::io::Result<UdpSocket> {
+            let socket = UdpSocket::bind((address, port))?;
             socket.set_read_timeout(Some(Duration::from_millis(500)))?;
             Ok(socket)
         };
-        match (bind(event_port), bind(general_port)) {
+        let [v4, v6]: [IpAddr; 2] = [Ipv4Addr::UNSPECIFIED.into(), Ipv6Addr::UNSPECIFIED.into()];
+        match (bind(v4, event_port), bind(v4, general_port)) {
             (Ok(event), Ok(general)) => {
                 clock.spawn(event, true);
                 clock.spawn(general, false);
+                // (the sockets for IPv6 don't get IPv4, and the PC may have none)
+                match (bind(v6, event_port), bind(v6, general_port)) {
+                    (Ok(event), Ok(general)) => {
+                        clock.spawn(event, true);
+                        clock.spawn(general, false);
+                    }
+                    (event, general) => {
+                        let error = event.err().or(general.err()).map(|e| e.to_string());
+                        log::info!("AirPlay2: no PTP over IPv6: {}", error.unwrap_or_default());
+                    }
+                }
                 log::info!("AirPlay2: listening for PTP on ports {event_port}/{general_port}");
             }
             (event, general) => {
@@ -242,13 +447,14 @@ impl PtpClock {
 
     fn spawn(&mut self, socket: UdpSocket, is_event_port: bool) {
         let table = Arc::clone(&self.table);
+        let peers = Arc::clone(&self.peers);
         let stop = Arc::clone(&self.stop);
 
         let thread = std::thread::Builder::new().name("ptp".into()).spawn(move || {
             let mut buf = [0u8; 512];
             while !stop.load(Ordering::Relaxed) {
                 // (also ends with an error for a timeout or an ICMP "port unreachable")
-                let Ok((n, _)) = socket.recv_from(&mut buf) else {
+                let Ok((n, from)) = socket.recv_from(&mut buf) else {
                     continue;
                 };
                 let now = local_time_ns();
@@ -256,7 +462,21 @@ impl PtpClock {
                 if let Some(msg) = PtpMessage::parse(&buf[..n])
                     && (msg.kind == SYNC) == is_event_port
                 {
-                    lock(&table).on_message(&msg, now);
+                    let mut table = lock(&table);
+                    table.on_message(&msg, now);
+                    let is_peer = || {
+                        let mut peers = peers.lock().unwrap_or_else(PoisonError::into_inner);
+                        peers.retain(|peers| peers.strong_count() > 0);
+                        peers.iter().filter_map(Weak::upgrade).any(|peers| peers.contains(from.ip()))
+                    };
+                    if !is_event_port
+                        && is_peer()
+                        && let Some(priorities) = table.sleeper(msg.clock_id, now)
+                    {
+                        drop(table);
+                        log::info!("AirPlay2: waking the PTP clock {:016x}", msg.clock_id);
+                        wake(&socket, from, priorities);
+                    }
                 }
             }
         });
@@ -264,6 +484,13 @@ impl PtpClock {
             Ok(thread) => self.threads.push(thread),
             Err(e) => log::warn!("AirPlay2: PTP listener failed: {e}"),
         }
+    }
+
+    /// The devices of another sender.
+    pub fn new_peers(&self) -> Arc<TimingPeers> {
+        let new = Arc::default();
+        self.peers.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&new));
+        new
     }
 
     pub fn is_listening(&self) -> bool {
@@ -429,6 +656,108 @@ mod tests {
         assert_eq!(table.offset(0, now), Some(9_000_000_000 - now));
         // ... until it has been silent for too long
         assert_eq!(table.offset(0x1111, now + HOLD_NS), None);
+    }
+
+    fn announce(clock_id: u64, grandmaster_id: u64) -> PtpMessage {
+        PtpMessage { kind: ANNOUNCE, clock_id, grandmaster_id, priorities: (248, 247), ..Default::default() }
+    }
+
+    /// The sender follows a HomePod, then another one takes over while something is playing.
+    #[test]
+    fn follows_the_grandmaster_and_keeps_the_timeline_before() {
+        const PHONE: u64 = 1;
+        const FIRST: u64 = 0xAA;
+        const SECOND: u64 = 0xBB;
+        let mut table = ClockTable::default();
+        let mut local = 1_000_000_000_000i64;
+        let mut run = |table: &mut ClockTable, offset: i64, samples: usize| {
+            for _ in 0..samples {
+                local += 125_000_000;
+                table.on_message(&sync(PHONE, local + offset), local);
+            }
+            local
+        };
+        let now = run(&mut table, 5_000_000_000, 1);
+        assert_eq!(table.offset(PHONE, now), Some(5_000_000_000));
+        table.on_message(&announce(PHONE, FIRST), now);
+        let now = run(&mut table, 7_000_000_000, 20);
+        assert_eq!(table.offset(FIRST, now), Some(7_000_000_000));
+
+        // the times of the new one come before its announcement: the anchors don't jump
+        let now = run(&mut table, 90_000_000_000, 5);
+        assert_eq!(table.offset(FIRST, now), Some(7_000_000_000));
+        table.on_message(&announce(PHONE, SECOND), now);
+        assert_eq!(table.offset(FIRST, now), Some(7_000_000_000));
+        let now = run(&mut table, 90_000_000_000, 5);
+        assert_eq!(table.offset(SECOND, now), Some(90_000_000_000));
+        assert_eq!(table.offset(FIRST, now), Some(7_000_000_000));
+        // later the timeline before follows the drift of the clock
+        run(&mut table, 90_000_000_000, 20);
+        let now = run(&mut table, 90_000_100_000, 5);
+        assert_eq!(table.offset(FIRST, now), Some(7_000_100_000));
+
+        // a real step of the same clock is taken over after a while
+        run(&mut table, 95_000_000_000, STEP_SAMPLES as usize - 1);
+        let now = run(&mut table, 95_000_000_000, 1);
+        assert_eq!(table.offset(SECOND, now), Some(95_000_000_000));
+    }
+
+    #[test]
+    fn finds_sleeping_clocks() {
+        let mut table = ClockTable::default();
+        let mut now = 1_000_000_000_000i64;
+        for n in 1..=ANNOUNCEMENTS_OF_SLEEPER {
+            assert_eq!(table.sleeper(5, now), None, "{n}");
+            table.on_message(&announce(5, 5), now);
+        }
+        assert_eq!(table.sleeper(5, now), Some((248, 247)));
+        assert_eq!(table.sleeper(5, now + 1), None);
+        // awake
+        table.on_message(&sync(5, 50_000), now);
+        now += WAKE_INTERVAL_NS;
+        assert_eq!(table.sleeper(5, now), None);
+        let offset = table.offset(5, now);
+        // its time stands still, the offset stays
+        for _ in 0..STILL_SAMPLES_OF_SLEEPER {
+            now += 125_000_000;
+            table.on_message(&sync(5, 50_000), now);
+        }
+        assert_eq!(table.offset(5, now), offset);
+        assert!(table.sleeper(5, now).is_some());
+        // and goes on
+        table.on_message(&sync(5, 60_000), now);
+        assert_eq!(table.offset(5, now), Some(60_000 - now));
+        // one which follows another clock isn't ours to wake
+        for _ in 0..5 {
+            table.on_message(&announce(6, 5), now);
+        }
+        assert_eq!(table.sleeper(6, now), None);
+    }
+
+    #[test]
+    fn wakes_only_the_peers_of_a_sender() {
+        let port = || UdpSocket::bind("[::1]:0").unwrap().local_addr().unwrap().port();
+        let general = port();
+        let clock = PtpClock::listen_on(port(), general);
+        let sleeper = UdpSocket::bind("[::1]:0").unwrap();
+        sleeper.set_read_timeout(Some(Duration::from_millis(700))).unwrap();
+        let mut buffer = [0; 100];
+        let mut heard = |peers: Option<&TimingPeers>| {
+            if let Some(peers) = peers {
+                peers.set(["::1".parse().unwrap()]);
+            }
+            for n in 0..ANNOUNCEMENTS_OF_SLEEPER as u16 {
+                sleeper.send_to(&announce_message(9, n, (100, 101)), ("::1", general)).unwrap();
+            }
+            std::iter::from_fn(|| {
+                let n = sleeper.recv(&mut buffer).ok()?;
+                PtpMessage::parse(&buffer[..n]).map(|msg| (msg.kind, msg.priorities))
+            })
+            .collect::<Vec<_>>()
+        };
+        assert!(heard(None).is_empty());
+        let peers = clock.new_peers();
+        assert_eq!(heard(Some(&peers)), [(ANNOUNCE, (99, 101)), (ANNOUNCE, (101, 101))]);
     }
 
     #[test]

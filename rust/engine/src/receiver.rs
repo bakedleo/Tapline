@@ -13,14 +13,15 @@ use crate::airplay2::secure_channel::{SecureChannel, Side};
 use crate::airplay2::session::Ap2Session;
 use crate::dmap::TrackInfo;
 use crate::dnssd::{Announcement, resolve_port};
+use crate::net::{peer_address, remember_scope};
 use crate::rtsp::{ReadError, Request, Response, RtspStream};
 use crate::session::{AudioHost, AudioSession};
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::*};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::thread::JoinHandle;
-use std::time::Duration;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::*};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::thread::{JoinHandle, Thread};
+use std::time::{Duration, Instant};
 
 const PORTS: std::ops::RangeInclusive<u16> = 5000..=6000;
 const MAX_CONNECTIONS: usize = 16;
@@ -67,14 +68,8 @@ pub struct ReceiverConfig {
     pub model: String,
     pub airplay1: bool,
     pub airplay2: bool,
-    /// empty: none. AirPlay 2 has no password check: it's off then.
+    /// empty: none
     pub password: String,
-}
-
-impl ReceiverConfig {
-    pub fn airplay2_enabled(&self) -> bool {
-        self.airplay2 && self.password.is_empty()
-    }
 }
 
 /// The sender which can be controlled.
@@ -150,6 +145,9 @@ struct Shared {
     stop: Arc<AtomicBool>,
     /// the connections: id, address of the sender
     peers: Mutex<Vec<(u64, IpAddr)>>,
+    last_connection: AtomicU64,
+    /// the thread which announces the receiver
+    publisher: OnceLock<Thread>,
     threads: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -262,7 +260,7 @@ impl Shared {
         response.headers.set("Audio-Jack-Status", "connected; type=analog");
         response.headers.set("Server", "AirTunes/105.1");
 
-        if self.config.airplay2_enabled() {
+        if self.config.airplay2 {
             let id = connection.id;
             let airplay2 = connection.airplay2.get_or_insert_with(|| self.airplay2.connection(id));
             if self.airplay2.accepts(airplay2, request) {
@@ -305,7 +303,10 @@ impl Shared {
         response: &mut Response,
     ) -> Status {
         let ReceiverConfig { password, name: realm, .. } = &*self.config;
-        if password.is_empty() {
+        let is_paired = connection.airplay2.as_ref().is_some_and(Ap2Connection::is_paired);
+        // (AirPlay 2 senders may ask for the options before they pair)
+        let is_open = self.config.airplay2 && request.method == "OPTIONS";
+        if password.is_empty() || is_paired || is_open {
             return Ok(());
         }
         // The nonce belongs to the connection: a captured answer can't be used on another one.
@@ -354,7 +355,7 @@ impl Shared {
         Self::log_request(connection, request);
         match &*request.method {
             "OPTIONS" => {
-                let methods = if self.config.airplay2_enabled() {
+                let methods = if self.config.airplay2 {
                     "ANNOUNCE, SETUP, RECORD, PAUSE, FLUSH, FLUSHBUFFERED, TEARDOWN, OPTIONS, POST, GET, PUT, GET_PARAMETER, SET_PARAMETER, SETPEERS, SETPEERSX, SETRATEANCHORTIME"
                 } else {
                     "ANNOUNCE, SETUP, RECORD, PAUSE, FLUSH, TEARDOWN, OPTIONS, GET_PARAMETER, SET_PARAMETER, POST, GET"
@@ -578,7 +579,9 @@ impl Shared {
         self.end_airplay1(&mut connection);
     }
 
-    fn accept(self: &Arc<Self>, stream: TcpStream, address: IpAddr, id: u64) -> io::Result<()> {
+    fn accept(self: &Arc<Self>, stream: TcpStream, from: SocketAddr, id: u64) -> io::Result<()> {
+        remember_scope(from);
+        let address = from.ip();
         let mut peers = lock(&self.peers);
         let from_address = peers.iter().filter(|peer| peer.1 == address).count();
         if peers.len() >= MAX_CONNECTIONS || from_address >= MAX_CONNECTIONS_PER_ADDRESS {
@@ -641,7 +644,7 @@ impl Shared {
             records.push(("vs", "130.14".into()));
         }
         records.extend([("sm", "false".into()), ("ek", "1".into())]);
-        if self.config.airplay2_enabled() {
+        if self.config.airplay2 {
             for (key, value) in self.airplay2.raop_records() {
                 match records.iter_mut().find(|(k, _)| *k == key) {
                     Some(record) => record.1 = value,
@@ -652,19 +655,52 @@ impl Shared {
         records
     }
 
-    fn publish(&self, port: u16) -> io::Result<Vec<Announcement>> {
+    /// The services: names and records.
+    fn services(&self) -> Vec<(String, TxtRecords)> {
         let ReceiverConfig { name, identity, .. } = &*self.config;
         let raop = format!("{}@{name}._raop._tcp.local", hex(&identity.hw_address, ""));
-        let mut services = vec![Announcement::register(&raop, port, &self.raop_records())?];
-        if self.config.airplay2_enabled() {
-            let airplay = format!("{name}._airplay._tcp.local");
-            services.push(Announcement::register(&airplay, port, &self.airplay2.airplay_records())?);
+        let mut services = vec![(raop, self.raop_records())];
+        if self.config.airplay2 {
+            services.push((format!("{name}._airplay._tcp.local"), self.airplay2.airplay_records()));
         }
-        Ok(services)
+        services
+    }
+
+    fn publish(&self, port: u16) -> io::Result<Vec<Published>> {
+        let register = |(name, records): (String, TxtRecords)| {
+            let service = Announcement::register(&name, port, &records)?;
+            Ok(Published { name, records, service: Some(service) })
+        };
+        self.services().into_iter().map(register).collect()
+    }
+
+    /// Announces what has changed since.
+    fn publish_changes(&self, port: u16, published: &mut [Published]) {
+        for (published, (_, records)) in published.iter_mut().zip(self.services()) {
+            if published.service.is_some() && published.records == records {
+                continue;
+            }
+            let result = match published.service.take() {
+                Some(service) => service.update(&records),
+                None => Announcement::register(&published.name, port, &records),
+            };
+            match result {
+                Ok(service) => {
+                    log::debug!("announced again: {}", published.name);
+                    published.service = Some(service);
+                    published.records = records;
+                }
+                Err(e) => log::warn!("can't announce \"{}\" again: {e}", self.config.name),
+            }
+        }
     }
 
     /// Announces the receiver until it's stopped.
     fn run_publisher(&self, port: u16) {
+        /// A sender which starts or stops changes several things in a row.
+        const SETTLE_TIME: Duration = Duration::from_secs(1);
+        const INTERVAL: Duration = Duration::from_secs(5);
+        let _ = self.publisher.set(std::thread::current());
         let mut result = self.publish(port);
         for _ in 0..10 {
             if result.is_ok() || self.stop.load(Acquire) {
@@ -678,18 +714,48 @@ impl Shared {
             Ok(_) => log::info!("announced \"{}\" on port {port}", self.config.name),
             Err(e) => log::error!("can't announce \"{}\": {e}", self.config.name),
         }
-        let (_services, result) = match result {
+        let (mut services, result) = match result {
             Ok(services) => (services, Ok(())),
             Err(e) => (Vec::new(), Err(e)),
         };
         self.events.published(result);
+        let sleep = |time: Duration| {
+            let end = Instant::now() + time;
+            while !self.stop.load(Acquire) && Instant::now() < end {
+                std::thread::park_timeout(end - Instant::now());
+            }
+        };
         while !self.stop.load(Acquire) {
-            std::thread::park();
+            if services.iter().all(|published| published.service.is_some()) {
+                std::thread::park();
+            }
+            sleep(SETTLE_TIME);
+            if !self.stop.load(Acquire) {
+                self.publish_changes(port, &mut services);
+                sleep(INTERVAL);
+                // (what has changed meanwhile, whose wake-ups are gone)
+                if !self.stop.load(Acquire) {
+                    self.publish_changes(port, &mut services);
+                }
+            }
         }
     }
 }
 
+struct Published {
+    name: String,
+    records: TxtRecords,
+    /// None: it couldn't be announced again
+    service: Option<Announcement>,
+}
+
 impl Ap2Host for Shared {
+    fn announcement_changed(&self) {
+        if let Some(publisher) = self.publisher.get() {
+            publisher.unpark();
+        }
+    }
+
     fn session_started(&self, connection: u64, session: Arc<Ap2Session>) {
         self.begin_session(session.client());
         self.replace_session(Some(Current { session, owner: connection }));
@@ -729,7 +795,7 @@ impl Ap2Host for Shared {
 pub struct Receiver {
     shared: Arc<Shared>,
     port: u16,
-    listener: Option<JoinHandle<()>>,
+    listeners: Vec<(IpAddr, JoinHandle<()>)>,
     publisher: Option<JoinHandle<()>>,
 }
 
@@ -764,6 +830,8 @@ impl Receiver {
             volume: AtomicI64::new(volume),
             stop: Arc::default(),
             peers: Mutex::default(),
+            last_connection: AtomicU64::new(0),
+            publisher: OnceLock::new(),
             threads: Mutex::default(),
         });
         let listener = PORTS
@@ -771,29 +839,38 @@ impl Receiver {
             .find_map(|port| TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).ok())
             .ok_or(io::ErrorKind::AddrInUse)?;
         let port = listener.local_addr()?.port();
-        let mut this = Self { shared: shared.clone(), port, listener: None, publisher: None };
-        let thread = std::thread::Builder::new().name("rtsp listener".into());
-        this.listener = Some(thread.spawn({
-            let shared = shared.clone();
-            move || {
-                for id in 1.. {
-                    let connection = listener.accept();
-                    if shared.stop.load(Acquire) {
-                        return;
-                    }
-                    let result = connection.and_then(|(stream, from)| shared.accept(stream, from.ip(), id));
-                    if let Err(e) = result {
-                        log::warn!("can't accept a connection: {e}");
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
-                }
-            }
-        })?);
+        let mut this = Self { shared: shared.clone(), port, listeners: Vec::new(), publisher: None };
+        this.listen(listener, Ipv4Addr::LOCALHOST.into())?;
+        // Windows announces the IPv6 addresses of the PC, too: senders try them first. (This socket
+        // doesn't get IPv4, and a PC may have no IPv6.)
+        match TcpListener::bind((Ipv6Addr::UNSPECIFIED, port)) {
+            Ok(listener) => this.listen(listener, Ipv6Addr::LOCALHOST.into())?,
+            Err(e) => log::info!("no IPv6: {e}"),
+        }
         if announce {
             let thread = std::thread::Builder::new().name("announcement".into());
             this.publisher = Some(thread.spawn(move || shared.run_publisher(port))?);
         }
         Ok(this)
+    }
+
+    fn listen(&mut self, listener: TcpListener, loopback: IpAddr) -> io::Result<()> {
+        let shared = self.shared.clone();
+        let thread = std::thread::Builder::new().name("rtsp listener".into()).spawn(move || {
+            loop {
+                let connection = listener.accept();
+                if shared.stop.load(Acquire) {
+                    return;
+                }
+                let id = shared.last_connection.fetch_add(1, Relaxed) + 1;
+                if let Err(e) = connection.and_then(|(stream, from)| shared.accept(stream, from, id)) {
+                    log::warn!("can't accept a connection: {e}");
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        })?;
+        self.listeners.push((loopback, thread));
+        Ok(())
     }
 
     pub fn port(&self) -> u16 {
@@ -927,7 +1004,7 @@ impl Receiver {
 
 fn dacp_request(client: IpAddr, port: u16, active_remote: &str, command: &str) -> io::Result<()> {
     const TIMEOUT: Duration = Duration::from_secs(2);
-    let mut stream = TcpStream::connect_timeout(&(client, port).into(), TIMEOUT)?;
+    let mut stream = TcpStream::connect_timeout(&peer_address(client, port), TIMEOUT)?;
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
     let active_remote = printable(active_remote, 80);
@@ -950,10 +1027,9 @@ impl Drop for Receiver {
         if let Some(publisher) = &self.publisher {
             publisher.thread().unpark();
         }
-        if let Some(listener) = self.listener.take() {
+        for (loopback, listener) in self.listeners.drain(..) {
             // accept() returns
-            let _ =
-                TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, self.port).into(), Duration::from_secs(1));
+            let _ = TcpStream::connect_timeout(&(loopback, self.port).into(), Duration::from_secs(1));
             let _ = listener.join();
         }
         let threads = std::mem::take(&mut *lock(&self.shared.threads));

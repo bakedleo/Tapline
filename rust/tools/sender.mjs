@@ -1,7 +1,7 @@
 // A simulated AirPlay sender, to test the receiver without an iPhone. It shares no code with it.
 // Needs Node.js 20 or newer:
 //
-//   node sender.mjs [--host 127.0.0.1] [--port 5000] [--airplay1] [--seconds 10] [--lose 0]
+//   node sender.mjs [--host 127.0.0.1] [--port 5000] [--airplay1] [--seconds 10] [--lose 0] [--password X]
 //                   [--no-skip] [--fast] [--quiet]
 //
 // AirPlay 2: transient pairing, encrypted control channel, a buffered ALAC stream, a song with a
@@ -273,7 +273,7 @@ async function pair(rtsp) {
     const g = Buffer.from([5]);
     const k = toNumber(sha(toBuffer(N), pad(g)));
     const u = toNumber(sha(pad(A), pad(B)));
-    const x = toNumber(sha(salt, sha(Buffer.from("Pair-Setup:3939"))));
+    const x = toNumber(sha(salt, sha(Buffer.from(`Pair-Setup:${option("--password", "3939")}`))));
     const base = (((toNumber(B) - k * power(5n, x, N)) % N) + N) % N;
     const K = sha(toBuffer(power(base, a + u * x, N)));
     const mixed = sha(toBuffer(N)).map((byte, i) => byte ^ sha(g)[i]);
@@ -421,7 +421,7 @@ async function airplay1() {
     const sockets = await Promise.all(
         ["audio", "control", "timing"].map(
             () => new Promise((resolve) => {
-                const socket = createSocket("udp4");
+                const socket = createSocket(HOST.includes(":") ? "udp6" : "udp4");
                 socket.bind(0, () => resolve(socket));
             }),
         ),

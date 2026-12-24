@@ -20,6 +20,7 @@ pub enum TlvType {
 pub enum TlvError {
     Unknown = 1,
     Authentication = 2,
+    Backoff = 3,
     Busy = 7,
 }
 

@@ -1,3 +1,5 @@
+use super::super::srp::SrpClient;
+use super::super::tlv8::{Tlv8, TlvError, TlvType};
 use super::*;
 use crate::output::pipe::AudioPipe;
 use crate::receiver::Identity;
@@ -28,6 +30,7 @@ impl Ap2Host for Host {
     fn sender_details(&self, details: String) {
         *lock(&self.details) = details;
     }
+    fn announcement_changed(&self) {}
     fn has_session(&self) -> bool {
         self.started.load(Relaxed) > self.ended.load(Relaxed)
     }
@@ -46,6 +49,10 @@ impl AudioHost for Silent {
 }
 
 fn service() -> (Ap2Service, Arc<Host>) {
+    service_with("")
+}
+
+fn service_with(password: &str) -> (Ap2Service, Arc<Host>) {
     let config = ReceiverConfig {
         name: "Test".into(),
         identity: Identity { hw_address: [0x00, 0x11, 0x22, 0xaa, 0xbb, 0xcc], ..Identity::generate() },
@@ -53,7 +60,7 @@ fn service() -> (Ap2Service, Arc<Host>) {
         model: "Tapline".into(),
         airplay1: true,
         airplay2: true,
-        password: String::new(),
+        password: password.into(),
     };
     let host = Arc::new(Host::default());
     let weak: Weak<Host> = Arc::downgrade(&host);
@@ -229,6 +236,63 @@ fn only_a_stream_takes_the_control() {
     let mut visitor = service.connection(4);
     from(&mut visitor, VISITOR, &details("AppleTV14,1", "BBBB"));
     assert_eq!(service.control.lock().unwrap().owner, 0);
+}
+
+/// Runs the transient pair-setup; whether the answer to the proof is the receiver's, or its error.
+fn pair(service: &Ap2Service, connection: &mut Ap2Connection, password: &str) -> Result<(), u8> {
+    let mut post = |tlv: Tlv8| {
+        let mut request = request("POST", "/pair-setup", None);
+        request.body = tlv.encode();
+        let mut response = Response::default();
+        service.handle(connection, &request, (LOCAL, LOCAL), 0., &mut response);
+        assert_eq!(response.status, 200);
+        let answer = Tlv8::decode(&response.body).unwrap();
+        answer.byte(TlvType::Error).map_or(Ok(answer), Err)
+    };
+    let m2 = post(Tlv8::new().with_byte(TlvType::State, 1).with_byte(TlvType::Flags, 0x10))?;
+    let client = SrpClient::new("Pair-Setup", password);
+    let (salt, key) = (m2.get(TlvType::Salt).unwrap(), m2.get(TlvType::PublicKey).unwrap());
+    let (proof, _) = client.process_challenge(salt, key).unwrap();
+    post(
+        Tlv8::new()
+            .with_byte(TlvType::State, 3)
+            .with(TlvType::PublicKey, client.public_key())
+            .with(TlvType::Proof, proof),
+    )
+    .map(|_| ())
+}
+
+#[test]
+fn a_password_is_needed_first() {
+    let (service, host) = service_with("secret");
+    assert_eq!(record(&service.airplay_records(), "flags"), "0x84");
+    let phase1 = setup(&Plist::dict([("timingProtocol", "PTP".into())]));
+    let play = stream(&[("type", 103.into()), ("audioFormat", 0x40000.into())]);
+    let mut connection = service.connection(1);
+    assert_eq!(send(&service, &mut connection, &request("GET", "/info", None)).0, 200);
+    assert_eq!(send(&service, &mut connection, &request("POST", "/pair-pin-start", None)).0, 200);
+    let refused = |connection: &mut Ap2Connection| {
+        for request in [&phase1, &play, &request("SETPEERS", "/", None), &request("POST", "/command", None)] {
+            assert_eq!(send(&service, connection, request).0, 470);
+        }
+    };
+    refused(&mut connection);
+    assert_eq!(pair(&service, &mut connection, "3939"), Err(TlvError::Authentication as u8));
+    refused(&mut connection);
+    assert_eq!(pair(&service, &mut connection, "secret"), Ok(()));
+    assert_eq!(send(&service, &mut connection, &phase1).0, 200);
+    assert_eq!(send(&service, &mut connection, &play).0, 200);
+    assert_eq!(host.started.load(Relaxed), 1);
+
+    // guessing is slow
+    let mut guesser = service.connection(2);
+    for _ in 0..MAX_WRONG_PASSWORDS {
+        assert_eq!(pair(&service, &mut guesser, "guess"), Err(TlvError::Authentication as u8));
+    }
+    let mut again = service.connection(3);
+    assert_eq!(pair(&service, &mut again, "secret"), Err(TlvError::Backoff as u8));
+    lock(&service.wrong_passwords)[0].2 -= WRONG_PASSWORD_WAIT;
+    assert_eq!(pair(&service, &mut again, "secret"), Ok(()));
 }
 
 #[test]

@@ -7,22 +7,28 @@ use super::events::{CurrentChannel, EventChannel, EventPort, current};
 use super::fairplay_setup::handle_fairplay_setup;
 use super::pairing::Pairing;
 use super::plist::Plist;
-use super::ptp_clock::PtpClock;
+use super::ptp_clock::{PtpClock, TimingPeers};
 use super::session::{AUDIO_BUFFER_SIZE, Ap2Session, FlushRequest, NetworkClock, SessionParams, StreamType};
 use crate::airplay1::crypto::base64_encode;
+use crate::net::addresses_with;
 use crate::receiver::ReceiverConfig;
 use crate::rtsp::{Request, Response};
 use crate::session::{AudioHost, AudioSession};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicI32, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 /// As shairport-sync announces for buffered audio, with the metadata the AirPlay 1 way (DMAP,
 /// artwork, progress: bits 15, 16, 17). iOS hangs up after the pairing without bit 14 (FairPlay).
 const FEATURES: u64 = 0x0001_8340_405C_4A00 | 1 << 15 | 1 << 16 | 1 << 17;
 
 const STATUS_AUDIO_CABLE_ATTACHED: u32 = 1 << 2;
+const STATUS_PASSWORD_REQUIRED: u32 = 1 << 7;
 const STATUS_SESSION_IS_ACTIVE: u32 = 1 << 17;
+/// So many wrong passwords of an address, then it has to wait.
+const MAX_WRONG_PASSWORDS: u32 = 10;
+const WRONG_PASSWORD_WAIT: Duration = Duration::from_secs(60);
 const SOURCE_VERSION: &str = "366.0";
 const OS_VERSION: &str = "15.0";
 /// The certified receivers announce "p20." and the version of their maker.
@@ -50,6 +56,8 @@ pub trait Ap2Host: Send + Sync {
     /// What the sender is, e.g. "iPhone14,2, iPhone OS 18.2, AirPlay 770.8.1" (never its name or
     /// ids).
     fn sender_details(&self, details: String);
+    /// The records of the services aren't the same any more.
+    fn announcement_changed(&self);
     /// Somebody is playing, with AirPlay 1 or 2.
     fn has_session(&self) -> bool;
 }
@@ -162,12 +170,18 @@ pub struct Ap2Connection {
     channel: CurrentChannel,
     group: Group,
     details: String,
+    timing_peers: Option<Arc<TimingPeers>>,
 }
 
 impl Ap2Connection {
     /// Once, after the pairing: everything after the current response is encrypted.
     pub fn take_encryption_secret(&mut self) -> Option<[u8; 64]> {
         self.pairing.take_encryption_secret()
+    }
+
+    /// The sender has the password, if there is one, and the connection is encrypted.
+    pub fn is_paired(&self) -> bool {
+        self.pairing.shared_secret().is_some()
     }
 }
 
@@ -178,6 +192,7 @@ pub struct Ap2Service {
     clock: Mutex<Option<Arc<PtpClock>>>,
     control: Arc<Mutex<Control>>,
     active_sessions: AtomicI32,
+    wrong_passwords: Mutex<Vec<(IpAddr, u32, Instant)>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -256,6 +271,7 @@ impl Ap2Service {
             clock: Mutex::default(),
             control: Arc::default(),
             active_sessions: AtomicI32::new(0),
+            wrong_passwords: Mutex::default(),
         }
     }
 
@@ -263,13 +279,14 @@ impl Ap2Service {
         let identity = &self.config.identity;
         Ap2Connection {
             id,
-            pairing: Pairing::new(identity.signing_key(), identity.device_id()),
+            pairing: Pairing::new(identity.signing_key(), identity.device_id(), &self.config.password),
             in_use: false,
             session: None,
             events: None,
             channel: CurrentChannel::default(),
             group: Group::default(),
             details: String::new(),
+            timing_peers: None,
         }
     }
 
@@ -277,7 +294,9 @@ impl Ap2Service {
 
     fn status_flags(&self) -> u32 {
         let active = self.active_sessions.load(Relaxed) > 0;
-        STATUS_AUDIO_CABLE_ATTACHED | if active { STATUS_SESSION_IS_ACTIVE } else { 0 }
+        STATUS_AUDIO_CABLE_ATTACHED
+            | if active { STATUS_SESSION_IS_ACTIVE } else { 0 }
+            | if self.config.password.is_empty() { 0 } else { STATUS_PASSWORD_REQUIRED }
     }
 
     /// The TXT records of the _airplay._tcp service.
@@ -419,6 +438,7 @@ impl Ap2Service {
                 "/info"
                     | "/pair-setup"
                     | "/pair-verify"
+                    | "/pair-pin-start"
                     | "/fp-setup"
                     | "/feedback"
                     | "/command"
@@ -450,9 +470,16 @@ impl Ap2Service {
             set_plist(response, &self.info(client, volume_db));
             return;
         }
+        // what is needed to get paired; everything else has to wait for the password
+        let is_pairing = matches!(path, "/pair-setup" | "/pair-verify" | "/pair-pin-start" | "/fp-setup");
+        if !self.config.password.is_empty() && !connection.is_paired() && !is_pairing {
+            log::info!("AirPlay2: {} without the password refused", request.method);
+            response.status = 470;
+            return;
+        }
         connection.in_use = true;
         let status = match &*request.method {
-            "POST" => self.post(connection, path, &request.body, response),
+            "POST" => self.post(connection, path, &request.body, client, response),
             "SETUP" => self.setup(connection, request, client, local, response),
             "RECORD" => {
                 response.headers.set("Audio-Latency", "0");
@@ -469,8 +496,12 @@ impl Ap2Service {
             }
             "SETRATEANCHORTIME" => Self::set_rate_anchor(connection, request),
             "FLUSHBUFFERED" => Self::flush_buffered(connection, request),
-            // the PTP peers of the group: we only follow the clock of the anchors
-            "SETPEERS" | "SETPEERSX" => Ok(()),
+            "SETPEERS" | "SETPEERSX" => {
+                if let Some(peers) = Plist::from_binary(&request.body) {
+                    self.set_timing_peers(connection, client, &peers);
+                }
+                Ok(())
+            }
             _ => Err(501),
         };
         if let Err(status) = status {
@@ -489,15 +520,17 @@ impl Ap2Service {
         connection: &mut Ap2Connection,
         path: &str,
         body: &[u8],
+        client: IpAddr,
         response: &mut Response,
     ) -> Result<(), u16> {
         let answer = match path {
-            "/pair-setup" => connection.pairing.handle_pair_setup(body).ok(),
+            "/pair-setup" => self.pair_setup(connection, body, client),
             "/pair-verify" => connection.pairing.handle_pair_verify(body).ok(),
             "/fp-setup" => handle_fairplay_setup(body),
             // HomeKit pairing management
             "/pair-add" | "/pair-remove" | "/pair-list" => return Err(501),
-            // feedback, command, audioMode, configure: nothing to do
+            // feedback, command, audioMode, configure: nothing to do; pair-pin-start: the sender asks for the
+            // password then
             _ => return Ok(()),
         };
         let answer = answer.ok_or_else(|| {
@@ -506,6 +539,27 @@ impl Ap2Service {
         })?;
         response.set_body("application/octet-stream", answer);
         Ok(())
+    }
+
+    fn pair_setup(&self, connection: &mut Ap2Connection, body: &[u8], client: IpAddr) -> Option<Vec<u8>> {
+        let mut wrong = lock(&self.wrong_passwords);
+        wrong.retain(|(_, _, last)| last.elapsed() < WRONG_PASSWORD_WAIT);
+        let known = wrong.iter().position(|(address, ..)| *address == client);
+        if known.is_some_and(|i| wrong[i].1 >= MAX_WRONG_PASSWORDS) {
+            log::warn!("AirPlay2: too many wrong passwords from {client}");
+            return connection.pairing.refuse_pair_setup(body).ok();
+        }
+        let answer = connection.pairing.handle_pair_setup(body).ok();
+        // (without a password there is nothing to guess)
+        if connection.pairing.take_failure() && !self.config.password.is_empty() {
+            match known {
+                Some(i) => wrong[i] = (client, wrong[i].1 + 1, Instant::now()),
+                None => wrong.push((client, 1, Instant::now())),
+            }
+        } else if let Some(i) = known.filter(|_| connection.is_paired()) {
+            wrong.remove(i);
+        }
+        answer
     }
 
     fn setup(
@@ -555,15 +609,18 @@ impl Ap2Service {
                 log::error!("AirPlay2: can't open the event port: {e}");
                 500u16
             })?;
-        let address = local.to_string();
+        let mut peers = setup.get("timingPeerList").as_array().to_vec();
+        peers.push(setup.get("timingPeerInfo").clone());
+        self.set_timing_peers(connection, client, &peers.into());
+        let addresses = addresses_with(local.to_canonical()).iter().map(|a| a.to_string().into()).collect();
         let answer = Plist::dict([
             ("eventPort", events.port().into()),
             ("timingPort", 0.into()),
             (
                 "timingPeerInfo",
                 Plist::dict([
-                    ("Addresses", vec![Plist::from(address.as_str())].into()),
-                    ("ID", address.as_str().into()),
+                    ("Addresses", Plist::Array(addresses)),
+                    ("ID", local.to_canonical().to_string().into()),
                 ]),
             ),
         ]);
@@ -577,6 +634,17 @@ impl Ap2Service {
         }
         set_plist(response, &answer);
         Ok(())
+    }
+
+    /// The devices of the group, whose clocks matter: addresses, or dictionaries with "Addresses".
+    fn set_timing_peers(&self, connection: &mut Ap2Connection, client: IpAddr, peers: &Plist) {
+        let of_device = |peer: &Plist| match peer {
+            Plist::String(address) => vec![address.clone()],
+            peer => peer.get("Addresses").as_array().iter().map(|a| a.as_str().to_owned()).collect(),
+        };
+        let addresses = peers.as_array().iter().flat_map(of_device).filter_map(|text| text.parse().ok());
+        let known = connection.timing_peers.get_or_insert_with(|| self.clock().new_peers());
+        known.set([client].into_iter().chain(addresses));
     }
 
     fn setup_stream(
@@ -627,6 +695,7 @@ impl Ap2Service {
         self.active_sessions.fetch_add(1, Relaxed);
         if let Some(host) = self.host.upgrade() {
             host.session_started(connection.id, session.clone());
+            host.announcement_changed();
         }
         let mut answer = Plist::dict([
             ("type", stream_type.into()),
@@ -673,6 +742,7 @@ impl Ap2Service {
             session.stop();
             if let Some(host) = self.host.upgrade() {
                 host.session_ended(&session);
+                host.announcement_changed();
             }
         }
     }
@@ -699,6 +769,7 @@ impl Ap2Service {
         };
         let before = std::mem::replace(&mut *lock(&self.control), control);
         let Some(host) = self.host.upgrade() else { return };
+        host.announcement_changed();
         if !connection.details.is_empty() {
             host.sender_details(connection.details.clone());
         }
@@ -720,6 +791,7 @@ impl Ap2Service {
         };
         if let Some((host, client)) = self.host.upgrade().zip(released.client) {
             host.remote_control(client, false);
+            host.announcement_changed();
         }
     }
 }

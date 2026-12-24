@@ -262,7 +262,10 @@ fn only_the_owner_changes_the_session() {
 
 #[test]
 fn passwords_are_checked_per_connection() {
-    let (receiver, _) = start(ReceiverConfig { password: "secret".into(), name: "Büro".into(), ..config() });
+    let (receiver, _) =
+        start(ReceiverConfig {
+            password: "secret".into(), name: "Büro".into(), airplay2: false, ..config()
+        });
     let mut sender = Sender::connect(&receiver);
     let nonce = |answer: &Answer| {
         assert_eq!(answer.status, 401);
@@ -287,10 +290,22 @@ fn passwords_are_checked_per_connection() {
     let (second, stale) = nonce(&other.request("ANNOUNCE", &[("Authorization", &right)], SDP));
     assert!(stale && second != first);
 
-    // AirPlay 2 can't check it: not available
+    // AirPlay 2 is off
     assert_eq!(sender.status("POST", &[], ""), 401);
     let records = receiver.shared.raop_records();
     assert!(records.contains(&("pw", "true".into())) && !records.iter().any(|r| r.0 == "ft" || r.0 == "da"));
+}
+
+#[test]
+fn a_password_works_with_both_protocols() {
+    let (receiver, _) = start(ReceiverConfig { password: "secret".into(), ..config() });
+    let mut sender = Sender::connect(&receiver);
+    assert_eq!(sender.status("OPTIONS", &[], ""), 200);
+    for method in ["ANNOUNCE", "SETUP", "SET_PARAMETER", "GET_PARAMETER"] {
+        assert_eq!(sender.status(method, &[], SDP), 401, "{method}");
+    }
+    let records = receiver.shared.raop_records();
+    assert!(records.contains(&("pw", "true".into())) && records.contains(&("sf", "0x84".into())));
 }
 
 #[test]

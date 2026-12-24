@@ -489,12 +489,8 @@ impl Receiver {
         let entry = self.entry();
         let (airplay1, airplay2) = (is_true(&entry["airplay1"]), is_true(&entry["airplay2"]));
         let password = entry["password"].as_str().unwrap_or("").to_owned();
-        if !airplay1 && (!airplay2 || !password.is_empty()) {
-            let error = if airplay2 {
-                "A password needs AirPlay 1, which is switched off"
-            } else {
-                "AirPlay 1 and 2 are both switched off"
-            };
+        if !airplay1 && !airplay2 {
+            let error = "AirPlay 1 and 2 are both switched off";
             log::info!("{}: off: {error}", self.live.name);
             lock(&self.running).error = error.into();
             return false;

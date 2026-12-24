@@ -9,6 +9,7 @@ use super::srp::SrpServer;
 use super::tlv8::{Tlv8, TlvError, TlvType};
 
 pub const SETUP_USER: &str = "Pair-Setup";
+/// What senders use if no password is announced.
 pub const SETUP_PIN: &str = "3939";
 const FLAG_TRANSIENT: u8 = 0x10;
 
@@ -19,6 +20,9 @@ pub struct Malformed;
 pub struct Pairing {
     identity: Ed25519Key,
     device_id: String,
+    pin: String,
+    /// a wrong PIN or password was tried
+    failed: bool,
     srp: Option<SrpServer>,
     transient: bool,
     secret: Option<[u8; 64]>,
@@ -37,10 +41,13 @@ fn verify_key(shared: &[u8; 32]) -> [u8; 32] {
 }
 
 impl Pairing {
-    pub fn new(identity: Ed25519Key, device_id: String) -> Self {
+    /// `password`: empty if there is none.
+    pub fn new(identity: Ed25519Key, device_id: String, password: &str) -> Self {
         Self {
             identity,
             device_id,
+            pin: if password.is_empty() { SETUP_PIN } else { password }.into(),
+            failed: false,
             srp: None,
             transient: false,
             secret: None,
@@ -58,6 +65,18 @@ impl Pairing {
     /// The shared secret of the session, if paired.
     pub fn shared_secret(&self) -> Option<&[u8; 64]> {
         self.secret.as_ref()
+    }
+
+    /// Whether a wrong password was tried since the last call.
+    pub fn take_failure(&mut self) -> bool {
+        std::mem::take(&mut self.failed)
+    }
+
+    /// The answer to a POST /pair-setup after too many wrong passwords.
+    pub fn refuse_pair_setup(&mut self, data: &[u8]) -> Result<Vec<u8>, Malformed> {
+        self.srp = None;
+        let state = Tlv8::decode(data).and_then(|request| request.byte(TlvType::State)).ok_or(Malformed)?;
+        Ok(error_response(state.saturating_add(1), TlvError::Backoff))
     }
 
     /// Handles the body of a POST /pair-setup and returns the response's body.
@@ -91,7 +110,7 @@ impl Pairing {
         if !self.transient {
             log::info!("AirPlay2: full pair-setup requested (flags {flags:#x})");
         }
-        let srp = self.srp.insert(SrpServer::new(SETUP_USER, SETUP_PIN));
+        let srp = self.srp.insert(SrpServer::new(SETUP_USER, &self.pin));
         Tlv8::new()
             .with_byte(TlvType::State, 2)
             .with(TlvType::PublicKey, srp.public_key())
@@ -109,7 +128,8 @@ impl Pairing {
         // one attempt per M1
         self.srp = None;
         let Some(session) = session else {
-            log::warn!("AirPlay2: pair-setup SRP verification failed");
+            log::warn!("AirPlay2: pair-setup with a wrong password");
+            self.failed = true;
             return error_response(4, TlvError::Authentication);
         };
         if self.transient {
@@ -219,7 +239,7 @@ mod tests {
 
     fn pairing() -> (Pairing, Ed25519Key) {
         let identity = Ed25519Key::generate();
-        (Pairing::new(identity.clone(), DEVICE_ID.into()), identity)
+        (Pairing::new(identity.clone(), DEVICE_ID.into(), ""), identity)
     }
 
     /// Runs M1 to M4; the session key, or the error of M4.
@@ -264,6 +284,19 @@ mod tests {
         let (mut pairing, _) = pairing();
         assert_eq!(setup_m1_to_m4(&mut pairing, FLAG_TRANSIENT, "0000"), Err(TlvError::Authentication as u8));
         assert_eq!(pairing.take_encryption_secret(), None);
+    }
+
+    #[test]
+    fn a_password_takes_the_place_of_the_pin() {
+        let mut pairing = Pairing::new(Ed25519Key::generate(), DEVICE_ID.into(), "Grüße 1");
+        for wrong in [SETUP_PIN, "", "grüße 1"] {
+            assert!(!pairing.take_failure());
+            assert!(setup_m1_to_m4(&mut pairing, FLAG_TRANSIENT, wrong).is_err());
+            assert!(pairing.take_failure() && pairing.shared_secret().is_none());
+        }
+        let key = setup_m1_to_m4(&mut pairing, FLAG_TRANSIENT, "Grüße 1").unwrap();
+        assert_eq!(pairing.shared_secret(), Some(&key));
+        assert!(!pairing.take_failure());
     }
 
     #[test]

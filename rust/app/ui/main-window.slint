@@ -212,7 +212,6 @@ component Receiver inherits Page {
     property <bool> asks: State.receiver.has-password || root.wants-password;
     property <string> warning: root.asks && !State.receiver.has-password ? "No password is set yet: until you type one and press Enter, anyone on this network can play."
         : !State.receiver.airplay1 && !State.receiver.airplay2 ? "AirPlay 1 and 2 are both off: iPhones and Macs can't see this receiver."
-        : State.receiver.has-password && !State.receiver.airplay1 ? "A password works with AirPlay 1 only. Turn on AirPlay 1, or iPhones and Macs can't see this receiver."
         : "";
     Card {
         Row {
@@ -254,12 +253,12 @@ component Receiver inherits Page {
             first: true;
             glyph: "\u{E716}";
             title: "Who can play";
-            description: "With a password, this receiver works with AirPlay 1 only";
+            description: "iPhones and Macs ask for the password the first time";
             Choice {
                 width: 270px;
                 label: "Who can play";
                 enabled: State.connected;
-                options: ["Anyone on this network", "Require password (AirPlay 1 only)"];
+                options: ["Anyone on this network", "Require password"];
                 index: root.asks ? 1 : 0;
                 selected(index) => {
                     root.wants-password = index == 1;
