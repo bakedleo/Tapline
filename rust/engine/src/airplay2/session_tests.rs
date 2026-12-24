@@ -3,6 +3,7 @@
 
 use super::super::crypto::{chacha_encrypt, random_bytes};
 use super::*;
+use crate::test_fuzz::fuzz;
 use crate::test_output::*;
 use std::net::{Ipv4Addr, UdpSocket};
 use std::time::Instant;
@@ -512,4 +513,59 @@ fn plays_on_until_the_new_clock_is_known() {
     let gap = heard.windows(2).map(|w| w[1].0 - w[0].0).max().unwrap();
     assert!(gap < 5_000_000, "{gap}");
     assert!(heard.len() > frames(1400) as usize, "{}", heard.len());
+}
+
+/// A sender with the right key which sends anything, at any time, and asks for anything: the session
+/// still ends at once.
+#[test]
+fn any_audio_from_the_sender() {
+    fuzz(6, |random| {
+        let kind = *random.pick(&[StreamType::Buffered, StreamType::Realtime]);
+        let clock = random.chance(2).then_some(1_000_000_000);
+        let mut s = Stream::new(kind, *random.pick(&[ALAC, 0x200000, 0x400000, 0x800000]), clock, 9);
+        for _ in 0..400 {
+            let near = local_time_ns() + 1_000_000_000 + random.below(400_000_000) as i64;
+            let time = if random.chance(3) { random.number() as i64 >> 1 } else { near };
+            let time = time.clamp(0, (1 << 32) * 1_000_000_000 - 1);
+            match random.below(40) {
+                0 => {
+                    let rate = *random.pick(&[0., 1., 1., 1., f64::NAN, -1., f64::INFINITY]);
+                    let rtp = random.chance(3).then_some(random.number() as u32).or(Some(s.seq * PACKET));
+                    let network = random.chance(2).then_some((time, *random.pick(&[CLOCK_ID, 0, 7])));
+                    s.session.set_rate_anchor(rate, rtp, network);
+                }
+                1 => {
+                    let mut seq = || random.chance(2).then_some(random.number() as u32);
+                    s.session.flush_buffered(&FlushRequest { from_seq: seq(), until_seq: seq() });
+                }
+                2 => {
+                    s.receiver.on_control_packet(&sync_packet(random.number() as u32, time as u64, CLOCK_ID))
+                }
+                3 => {
+                    let data = random.damaged(&sync_packet(5, 6, 7));
+                    s.receiver.on_control_packet(&data);
+                }
+                4 => sleep(2),
+                5 => s.session.flush(),
+                _ => {
+                    s.seq = if random.chance(50) { random.number() as u32 & 0x7fffff } else { s.seq + 1 };
+                    let rtp =
+                        if random.chance(50) { random.number() as u32 } else { s.seq.wrapping_mul(PACKET) };
+                    let ssrc = *random.pick(&[0, 0xFACE, 0x1500_0000, 0x1600_0000, 0x1700_0000, 0x1800_0000]);
+                    let audio = if random.chance(3) { random.bytes(900) } else { alac_frame(rtp) };
+                    let data = packet(&s.key, 0x8000_0000 | s.seq, rtp, ssrc, &audio);
+                    s.receiver.on_audio_packet(&data, random.chance(9));
+                }
+            }
+            s.session.connection_info();
+            s.session.progress_seconds();
+        }
+        s.session.set_rate_anchor(1., None, None);
+        sleep(30);
+        assert!(s.session.workers().threads.iter().all(|t| !t.is_finished()), "a thread has ended");
+        let start = Instant::now();
+        s.session.stop();
+        // (much less, but a virtual PC may pause)
+        assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
+    });
 }

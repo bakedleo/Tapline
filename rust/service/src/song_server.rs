@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use tapline_engine::net::wake_and_join;
 use windows::Win32::Networking::WinSock::{SO_EXCLUSIVEADDRUSE, SOCKET, SOL_SOCKET, setsockopt};
 
 const MAX_REQUEST: usize = 16 * 1024;
@@ -66,9 +67,8 @@ impl Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         self.stop.store(true, Release);
-        (self.wake)((Ipv4Addr::LOCALHOST, self.port).into());
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            wake_and_join(thread, || (self.wake)((Ipv4Addr::LOCALHOST, self.port).into()));
         }
     }
 }

@@ -5,7 +5,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::NetworkManagement::IpHelper::*;
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6};
@@ -119,6 +119,19 @@ pub fn is_same_peer(expected: IpAddr, actual: IpAddr) -> bool {
         (IpAddr::V4(expected), IpAddr::V4(actual)) => expected == actual,
         _ => true,
     }
+}
+
+/// Waits for the end of a thread which is told to stop, but may wait for the network: `wake` sends it
+/// something. Again and again, as that may fail, e.g. while Windows has no free port.
+pub fn wake_and_join(thread: JoinHandle<()>, wake: impl Fn()) {
+    while !thread.is_finished() {
+        wake();
+        let end = Instant::now() + Duration::from_millis(100);
+        while !thread.is_finished() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let _ = thread.join();
 }
 
 /// Any local address of the family of the peer.
@@ -239,7 +252,6 @@ impl Drop for UdpEndpoint {
 mod tests {
     use super::*;
     use std::sync::mpsc;
-    use std::time::Instant;
 
     #[test]
     fn compares_ipv4_peers_only() {
@@ -272,6 +284,21 @@ mod tests {
         remember_scope(from.into());
         assert_eq!(peer_address((*from.ip()).into(), 5), "[fe80::1234%7]:5".parse().unwrap());
         assert_eq!(peer_address(Ipv4Addr::LOCALHOST.into(), 5), "127.0.0.1:5".parse().unwrap());
+    }
+
+    #[test]
+    fn wakes_until_the_thread_ends() {
+        let (tx, rx) = mpsc::channel();
+        let thread = std::thread::spawn(move || rx.recv().unwrap());
+        let attempts = std::cell::Cell::new(0);
+        wake_and_join(thread, || {
+            attempts.set(attempts.get() + 1);
+            // (the first two get lost)
+            if attempts.get() == 3 {
+                tx.send(()).unwrap();
+            }
+        });
+        assert_eq!(attempts.get(), 3);
     }
 
     #[test]

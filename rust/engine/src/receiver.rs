@@ -14,7 +14,7 @@ use crate::airplay2::secure_channel::{SecureChannel, Side};
 use crate::airplay2::session::Ap2Session;
 use crate::dmap::TrackInfo;
 use crate::dnssd::{Announcement, resolve_port};
-use crate::net::{peer_address, remember_scope};
+use crate::net::{peer_address, remember_scope, wake_and_join};
 use crate::rtsp::{ReadError, Request, Response, RtspStream};
 use crate::session::{AudioHost, AudioSession};
 use std::io::{self, Read, Write};
@@ -1092,9 +1092,10 @@ impl Drop for Receiver {
             publisher.thread().unpark();
         }
         for (loopback, listener) in self.listeners.drain(..) {
-            // accept() returns
-            let _ = TcpStream::connect_timeout(&(loopback, self.port).into(), Duration::from_secs(1));
-            let _ = listener.join();
+            // (accept() returns)
+            wake_and_join(listener, || {
+                let _ = TcpStream::connect_timeout(&(loopback, self.port).into(), Duration::from_secs(1));
+            });
         }
         let threads = std::mem::take(&mut *lock(&self.shared.threads));
         for thread in threads.into_iter().chain(self.publisher.take()) {

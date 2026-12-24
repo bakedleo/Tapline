@@ -742,7 +742,10 @@ impl Ap2Service {
             parts.iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join(", ");
         let timing = setup.get("timingProtocol").as_str();
         if !matches!(timing, "" | "PTP") {
-            log::warn!("AirPlay2: unsupported timing protocol {timing:?}");
+            log::warn!(
+                "AirPlay2: unsupported timing protocol {:?}",
+                timing.chars().take(32).collect::<String>()
+            );
         }
         if let Some(group) = read_group(&setup) {
             connection.group = group;

@@ -1,6 +1,7 @@
 use super::*;
 use crate::airplay1::crypto::tests::{authorization, encrypt_for_receiver};
 use crate::output::pipe::AudioPipe;
+use crate::test_fuzz::{fuzz, spare_ports};
 use std::time::Instant;
 
 const LOCAL: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -493,4 +494,60 @@ fn a_paused_iphone_stays_the_sender() {
     drop(phone);
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(receiver.client(), None);
+}
+
+/// Many connections with anything on them, some closed in the middle: the receiver still takes a new sender.
+#[test]
+fn any_connection() {
+    let (receiver, _) = start(ReceiverConfig { home: Some(Vec::new()), ..config() });
+    let known: Vec<Vec<u8>> = [
+        ("OPTIONS", "*", "Apple-Challenge: AAECAwQFBgcICQoLDA0ODw==\r\n", ""),
+        ("ANNOUNCE", "rtsp://h/1", "Content-Type: application/sdp\r\n", SDP),
+        ("SETUP", "rtsp://h/1", "Transport: RTP/AVP/UDP;unicast;control_port=6001;timing_port=6002\r\n", ""),
+        ("RECORD", "rtsp://h/1", "RTP-Info: seq=1000;rtptime=88200\r\n", ""),
+        ("FLUSH", "rtsp://h/1", "RTP-Info: seq=1000;rtptime=88200\r\n", ""),
+        ("GET_PARAMETER", "rtsp://h/1", "", "volume\r\n"),
+        ("SET_PARAMETER", "rtsp://h/1", "Content-Type: text/parameters\r\n", "volume: -20.5\r\n"),
+        ("SET_PARAMETER", "rtsp://h/1", "Content-Type: text/parameters\r\n", "progress: 1/44100/88200\r\n"),
+        ("SET_PARAMETER", "rtsp://h/1", "Content-Type: application/x-dmap-tagged\r\n", "mlit\0\0\0\0"),
+        ("SET_PARAMETER", "rtsp://h/1", "Content-Type: image/jpeg\r\n", "\u{1}\u{2}\u{3}"),
+        ("GET", "/info", "", ""),
+        ("POST", "/pair-setup", "", "\u{6}\u{1}\u{1}\0\u{1}\0"),
+        ("POST", "/pair-verify", "", "\u{6}\u{1}\u{1}"),
+        ("TEARDOWN", "rtsp://h/1", "", ""),
+    ]
+    .iter()
+    .map(|(method, target, headers, body)| {
+        format!(
+            "{method} {target} RTSP/1.0\r\nCSeq: 1\r\n{headers}Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    })
+    .collect();
+    fuzz(80, |random| {
+        spare_ports();
+        // (not from a given address: Windows would soon run out of ports for that)
+        let mut sender = Sender(TcpStream::connect((LOCAL, receiver.port())).unwrap());
+        for _ in 0..random.below(12) {
+            let mut data = random.pick(&known).clone();
+            if random.chance(3) {
+                random.damage(&mut data);
+            }
+            if sender.0.write_all(&data).is_err() {
+                break;
+            }
+        }
+        if random.chance(2) {
+            // (what was answered so far; the sender doesn't wait for the rest)
+            let _ = sender.0.set_read_timeout(Some(Duration::from_millis(5)));
+            let _ = sender.0.read(&mut [0; 4096]);
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Sender::connect(&receiver).try_request("OPTIONS", &[], b"").is_err() {
+        assert!(Instant::now() < deadline, "no connection is possible any more");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Sender::connect(&receiver).start_session(true);
 }

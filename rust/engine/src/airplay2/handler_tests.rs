@@ -3,9 +3,11 @@ use super::super::secure_channel::{SecureChannel, Side};
 use super::super::srp::SrpClient;
 use super::super::tlv8::{Tlv8, TlvError, TlvType};
 use super::*;
+use crate::fuzz_tests::random_plist;
 use crate::output::pipe::AudioPipe;
 use crate::receiver::Identity;
 use crate::rtsp::Headers;
+use crate::test_fuzz::{Fuzzer, fuzz};
 use std::net::{Ipv4Addr, TcpStream};
 use std::sync::atomic::AtomicUsize;
 
@@ -513,4 +515,116 @@ fn passes_messages_between_other_devices_and_the_sender() {
     let (mut other, _other_events) = connect(4, &Plist::dict([("timingProtocol", "PTP".into())]));
     send(&service, &mut other, &play);
     assert_eq!(flags(), "0x20004");
+}
+
+/// Changes some values of a plist to other ones of any type.
+fn change(plist: &mut Plist, random: &mut Fuzzer) {
+    let count = match plist {
+        Plist::Dict(items) => items.len(),
+        Plist::Array(items) => items.len(),
+        _ => 0,
+    };
+    if count == 0 || random.chance(4) {
+        *plist = if random.chance(2) { random.number().into() } else { random_plist(random, 2) };
+        return;
+    }
+    let at = random.below(count);
+    match plist {
+        Plist::Dict(items) if random.chance(6) => drop(items.remove(at)),
+        Plist::Dict(items) => change(&mut items[at].1, random),
+        Plist::Array(items) => change(&mut items[at], random),
+        _ => {}
+    }
+}
+
+/// Requests in any order, with values that don't fit: they are answered, and the service still works.
+#[test]
+fn any_requests() {
+    let address = |a: &str| Plist::dict([("Addresses", Plist::Array(vec![a.into()])), ("ID", a.into())]);
+    let first = Plist::dict([
+        ("timingProtocol", "PTP".into()),
+        ("groupUUID", "F1E2D3C4-B5A6-4798-8899-AABBCCDDEEFF".into()),
+        ("groupContainsGroupLeader", true.into()),
+        ("senderSupportsRelay", true.into()),
+        ("isRemoteControlOnly", false.into()),
+        ("model", "iPhone".into()),
+        ("timingPeerInfo", address("127.0.0.1")),
+        ("timingPeerList", vec![address("127.0.0.1"), address("fe80::1%5")].into()),
+    ]);
+    let of_type = |kind: u64| {
+        Plist::dict([(
+            "streams",
+            vec![Plist::dict([
+                ("type", kind.into()),
+                ("shk", vec![7u8; 32].into()),
+                ("audioFormat", 0x40000.into()),
+                ("ct", 2.into()),
+                ("sr", 44100.into()),
+                ("spf", 352.into()),
+                ("controlPort", 9.into()),
+                ("streamID", 1.into()),
+            ])]
+            .into(),
+        )])
+    };
+    let anchor = Plist::dict([
+        ("rate", 1.into()),
+        ("rtpTime", 5000.into()),
+        ("networkTimeSecs", 100.into()),
+        ("networkTimeFrac", (1u64 << 63).into()),
+        ("networkTimeTimelineID", 66.into()),
+    ]);
+    let flush = Plist::dict([("flushFromSeq", 5.into()), ("flushUntilSeq", 9.into())]);
+    let messages = Plist::dict([("params", Plist::dict([("data", vec![1u8; 9].into())]))]);
+    let access =
+        Plist::dict([("ConfigurationDictionary", Plist::dict([("Enable_HK_Access_Control", false.into())]))]);
+    let known = [
+        ("SETUP", "/1", &first),
+        ("SETUP", "/1", &of_type(103)),
+        ("SETUP", "/1", &of_type(96)),
+        ("SETUP", "/1", &of_type(130)),
+        ("SETUP", "/1", &Plist::dict([("isRemoteControlOnly", true.into())])),
+        ("SETRATEANCHORTIME", "/1", &anchor),
+        ("FLUSHBUFFERED", "/1", &flush),
+        ("SETPEERS", "/1", &Plist::Array(vec!["127.0.0.1".into(), "::1".into()])),
+        ("SETPEERSX", "/1", &vec![address("127.0.0.1")].into()),
+        ("SETRATE", "/1", &anchor),
+        ("RECORD", "/1", &Plist::Null),
+        ("TEARDOWN", "/1", &of_type(103)),
+        ("TEARDOWN", "/1", &Plist::dict([])),
+        ("POST", "/command", &messages),
+        ("POST", "/feedback", &Plist::Null),
+        ("POST", "/configure", &access),
+        ("POST", "/pair-add", &Plist::Null),
+        ("POST", "/pair-list", &Plist::Null),
+        ("GET", "/info", &Plist::Null),
+    ];
+    let (service, host) = service_in("", Some(Vec::new()));
+    fuzz(60, |random| {
+        let mut connections = [service.connection(1), service.connection(2)];
+        for _ in 0..12 {
+            let connection = &mut connections[random.below(2)];
+            let (method, path, body) = random.pick(&known);
+            let mut body = (*body).clone();
+            if !random.chance(3) {
+                change(&mut body, random);
+            }
+            let mut request = request(method, path, Some(&body));
+            if random.chance(8) {
+                random.damage(&mut request.body);
+            }
+            if random.chance(2) {
+                request.headers.set("X-Apple-StreamID", random.number().to_string());
+            }
+            if service.accepts(connection, &request) {
+                let mut response = Response::default();
+                service.handle(connection, &request, (LOCAL, LOCAL), -12.5, &mut response);
+                assert!(matches!(response.status, 200 | 400 | 455 | 470 | 501), "{}", response.status);
+            }
+        }
+        for connection in &mut connections {
+            service.connection_closed(connection);
+        }
+        assert!(!host.has_session() && service.player().is_none());
+    });
 }
