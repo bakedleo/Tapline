@@ -58,7 +58,7 @@ RestartIfNeededByRun=no
 SetupLogging=yes
 
 [Tasks]
-Name: "obsplugin"; Description: "OBS Studio plugin: adds the Tapline AirPlay source (also if OBS is installed later)"
+Name: "obsplugin"; Description: "OBS Studio plugin: adds the Tapline AirPlay source (also if OBS is installed later)"; Check: OffersPlugin
 Name: "signin"; Description: "Show Tapline in the notification area after signing in"
 
 [Dirs]
@@ -165,12 +165,11 @@ begin
   end;
 end;
 
-{ A DLL which OBS has loaded can't be replaced or deleted, but it can get another name: OBS keeps it until it
-  ends, and nobody has to close OBS. }
-procedure MovePluginAside(Folder: String);
+{ Removes the DLLs from before that were moved aside; those which an OBS still has stay until the next time.
+  Only once the new version is there: if this fails, the updater puts its own one back. }
+procedure RemoveOldPlugins(Folder: String);
 var
   Found: TFindRec;
-  Dll: String;
 begin
   if FindFirst(Folder + '\tapline-airplay.*.old', Found) then
   try
@@ -180,6 +179,14 @@ begin
   finally
     FindClose(Found);
   end;
+end;
+
+{ A DLL which OBS has loaded can't be replaced or deleted, but it can get another name: OBS keeps it until it
+  ends, and nobody has to close OBS. }
+procedure MovePluginAside(Folder: String);
+var
+  Dll: String;
+begin
   Dll := Folder + '\tapline-airplay.dll';
   if IsInUse(Dll) then
     if not RenameFile(Dll, Folder + '\tapline-airplay.' + GetDateTimeString('yyyymmddhhnnss', #0, #0) + '.old') then
@@ -215,15 +222,24 @@ begin
   end;
 end;
 
-{ Without a window, over an MSI version: what was left out there stays out. }
-procedure InitializeWizard;
+var
+  LeavesOutPlugin: Boolean;
+
+{ Without a window, over an MSI version: a plugin that was left out there stays out. (The updater may have moved
+  the DLL aside, but not its other files.) }
+function InitializeSetup: Boolean;
 var
   Product: String;
 begin
   Product := StringOfChar(' ', 39);
-  if WizardSilent and (MsiEnumRelatedProducts('{#OldMsi}', 0, 0, Product) = 0) and
-    not FileExists(PluginDir('') + '\tapline-airplay.dll') then
-    WizardSelectTasks('!obsplugin');
+  LeavesOutPlugin := WizardSilent and (MsiEnumRelatedProducts('{#OldMsi}', 0, 0, Product) = 0) and
+    not FileExists(PluginDir('') + '\data\manifest.json');
+  Result := True;
+end;
+
+function OffersPlugin: Boolean;
+begin
+  Result := not LeavesOutPlugin;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -298,6 +314,8 @@ begin
   if CurStep <> ssPostInstall then
     Exit;
   SetUpSystem;
+  RemoveOldPlugins(PluginDir(''));
+  RemoveOldPlugins(PluginDir('') + '\bin\64bit');
   { a box that was ticked the last time and isn't any more }
   if not WizardIsTaskSelected('obsplugin') then
     DelTree(PluginDir(''), True, True, True);
@@ -320,6 +338,8 @@ begin
     if HasService(Updater) then
       RunTool('sc.exe', 'delete ' + Updater);
     RunTool('netsh.exe', 'advfirewall firewall delete rule name="' + Rule + '"');
+    RemoveOldPlugins(PluginDir(''));
+    RemoveOldPlugins(PluginDir('') + '\bin\64bit');
     MovePluginAside(PluginDir(''));
     MovePluginAside(PluginDir('') + '\bin\64bit');
   end;

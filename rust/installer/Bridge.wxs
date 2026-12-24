@@ -25,6 +25,12 @@
     <Property Id="ARPPRODUCTICON" Value="Tapline.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://git.szehner.com/claude/tapline" />
     <Property Id="OBSPLUGIN" Value="1" Secure="yes" />
+    <!-- a plugin that was left out stays out (the updater may have moved the DLL aside, but not its other files) -->
+    <Property Id="HASPLUGIN">
+      <DirectorySearch Id="FindPlugin" Path="[CommonAppDataFolder]obs-studio\plugins\tapline-airplay\data" Depth="0">
+        <FileSearch Id="FindPluginManifest" Name="manifest.json" />
+      </DirectorySearch>
+    </Property>
     <WixVariable Id="WixUILicenseRtf" Value="$(sys.SOURCEFILEDIR)..\..\installer\License.rtf" />
 
     <Launch Condition="VersionNT64" Message="Tapline needs 64-bit Windows 10 or 11." />
@@ -57,7 +63,7 @@
       <ComponentRef Id="RunAtSignIn" />
     </Feature>
     <Feature Id="ObsPlugin" Title="OBS Studio plugin" Description="Adds the Tapline AirPlay source to OBS Studio (also if OBS is installed later)." Level="1">
-      <Level Value="0" Condition="OBSPLUGIN = &quot;0&quot;" />
+      <Level Value="0" Condition="OBSPLUGIN = &quot;0&quot; OR (WIX_UPGRADE_DETECTED AND NOT HASPLUGIN)" />
       <ComponentGroupRef Id="ObsPluginFiles" />
     </Feature>
 
@@ -135,6 +141,10 @@
     <SetProperty Id="StopOld" Sequence="execute" Before="StopOld" Value="&quot;[System64Folder]net.exe&quot; stop Tapline /y" />
     <CustomAction Id="StopOld" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64" Execute="deferred" Impersonate="no" Return="ignore" />
 
+    <!-- if the update fails: Windows puts the old version back, but starts only services which it has stopped itself -->
+    <SetProperty Id="StartOld" Sequence="execute" Before="StartOld" Value="&quot;[System64Folder]sc.exe&quot; start Tapline" />
+    <CustomAction Id="StartOld" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64" Execute="rollback" Impersonate="no" Return="ignore" />
+
     <!-- the signed-in users may start and stop the service (RP and WP for IU, the rest is Windows' default):
          "Quit and stop AirPlay" in the app, without a question from Windows -->
     <SetProperty Id="GrantControl" Sequence="execute" Before="GrantControl"
@@ -168,7 +178,8 @@
 
     <InstallExecuteSequence>
       <Custom Action="KillTray" Before="InstallValidate" />
-      <Custom Action="StopOld" After="InstallInitialize" Condition="NOT REMOVE" />
+      <Custom Action="StartOld" After="InstallInitialize" Condition="NOT REMOVE" />
+      <Custom Action="StopOld" After="StartOld" Condition="NOT REMOVE" />
       <InstallExecute After="StopOld" />
       <Custom Action="GrantData" After="InstallServices" Condition="NOT REMOVE" />
       <Custom Action="GrantControl" After="GrantData" Condition="NOT REMOVE" />
