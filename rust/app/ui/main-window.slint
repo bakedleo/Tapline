@@ -308,6 +308,7 @@ component Receiver inherits Page {
             Toggle { label: "Apple Home support"; enabled: State.connected; checked: State.receiver.apple-home; toggled(on) => { Do.set-bool("receiver/appleHome", on); } }
         }
         if State.receiver.apple-home && State.receiver.airplay2 && State.receiver.appear-as == "speaker" && !State.receiver.in-home: Row {
+            glyph: "\u{E710}";
             title: "Add to Apple Home";
             description: State.receiver.home-open ? "Ready. In the Home app on your iPhone: +, Add Accessory, More options"
                 : "Only for 10 minutes after a click here, so that nobody else in your network can add this receiver to their home";

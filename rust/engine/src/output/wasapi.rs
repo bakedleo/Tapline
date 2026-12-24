@@ -163,6 +163,7 @@ struct Event(HANDLE);
 
 // SAFETY: event handles may be used from any thread
 unsafe impl Send for Event {}
+// SAFETY: as above
 unsafe impl Sync for Event {}
 
 impl Event {
