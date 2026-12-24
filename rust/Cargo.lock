@@ -4614,7 +4614,7 @@ dependencies = [
 
 [[package]]
 name = "tapline-app"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "log",
@@ -4629,7 +4629,7 @@ dependencies = [
 
 [[package]]
 name = "tapline-engine"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "aes",
  "base64 0.23.1",
@@ -4653,7 +4653,7 @@ dependencies = [
 
 [[package]]
 name = "tapline-ipc"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "log",
  "serde_json",
@@ -4662,7 +4662,7 @@ dependencies = [
 
 [[package]]
 name = "tapline-service"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.23.1",
  "blake2",

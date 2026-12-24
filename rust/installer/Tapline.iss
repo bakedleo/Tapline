@@ -215,6 +215,17 @@ begin
   end;
 end;
 
+{ Without a window, over an MSI version: what was left out there stays out. }
+procedure InitializeWizard;
+var
+  Product: String;
+begin
+  Product := StringOfChar(' ', 39);
+  if WizardSilent and (MsiEnumRelatedProducts('{#OldMsi}', 0, 0, Product) = 0) and
+    not FileExists(PluginDir('') + '\tapline-airplay.dll') then
+    WizardSelectTasks('!obsplugin');
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   StopPrograms;

@@ -1,10 +1,10 @@
 #!/bin/bash
 # Makes the installer of the Rust version (Git Bash):
 #   tools/package.sh OBS_PLUGIN_FOLDER [updates]
-# Needs Inno Setup 6. OBS_PLUGIN_FOLDER: "tapline-airplay" of the released 0.1.27, e.g. unpacked with
+# Needs Inno Setup 6, and for a release WiX 5 (`wix`, with its extensions Firewall, UI and Util). OBS_PLUGIN_FOLDER: "tapline-airplay" of the released 0.1.27, e.g. unpacked with
 #   msiexec /a Tapline-0.1.27-x64.msi /qn TARGETDIR=...   (PFiles64\Tapline\obs-plugin\tapline-airplay)
 # Without "updates" it is a test build: not for the releases page, the installed copies would take it as an update.
-# With it, tools/sign-release.sh comes next.
+# With it, it also makes the MSI that brings 0.1.x here (installer/Bridge.wxs); tools/sign-release.sh comes next.
 set -e
 plugin=$(realpath "$1")
 cd "$(dirname "$0")/.."
@@ -33,6 +33,11 @@ iscc="$LOCALAPPDATA/Programs/Inno Setup 6/ISCC.exe"
 [ -f "$iscc" ] || iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
 "$iscc" //Qp "${defines[@]}" "//DAppVer=$version" "//DStageDir=$(cygpath -w "$PWD/$stage")" \
     "//DOutDir=$(cygpath -w "$PWD/target")" "//DOutName=$out" "$(cygpath -w "$PWD/installer/Tapline.iss")"
+if [ "$2" = updates ]; then
+    wix build installer/Bridge.wxs -arch x64 -d "Version=$version" -d "StageDir=$(cygpath -w "$PWD/$stage")" \
+        -d "IconFile=$(cygpath -w "$PWD/app/ui/assets/Tapline.ico")" -ext WixToolset.Firewall.wixext \
+        -ext WixToolset.Util.wixext -ext WixToolset.UI.wixext -pdbtype none -o "target/Tapline-$version-x64.msi"
+fi
 # (some browsers and chats refuse a program)
 powershell.exe -NoProfile -Command "Compress-Archive -Force '$(cygpath -w "$PWD/target/$out.exe")' '$(cygpath -w "$PWD/target/$out.zip")'"
 ls -la "target/$out.exe" "target/$out.zip"

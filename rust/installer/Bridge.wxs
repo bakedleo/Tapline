@@ -1,0 +1,185 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Rust version as an MSI (WiX v5), for the updater of 0.1.x alone: that one takes nothing but an MSI. Built by
+  tools/package.sh for a release, and published next to the Setup.exe (Tapline.iss), which is for everybody else.
+  A copy installed by it updates with the Setup.exe of the next release, which removes the MSI version.
+  It has the identity of ../../installer/Tapline.wxs (upgrade code, folders, service, OBS plugin), so that it is an
+  ordinary update for Windows Installer: if it fails, Windows puts 0.1.x back.
+  - REINSTALLMODE: this version's files replace those of 0.1.x whatever their versions are;
+  - the programs have a file version below 0.1.x (see app/build.rs), and the OBS plugin is the released one:
+    Windows Installer leaves out files which are older than the ones it finds, also when it is about to remove
+    those. So an MSI of 0.1.x can replace this one.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:fw="http://wixtoolset.org/schemas/v4/wxs/firewall"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="Tapline" Manufacturer="Zehner Software" Version="$(Version)" UpgradeCode="5E2B8E1C-6D0A-4C55-9A57-0B1F6F3B9C21"
+           Scope="perMachine" Compressed="yes">
+    <!-- downgrades are allowed: the updater's "Reinstall previous version" installs the earlier MSI -->
+    <!-- (right after StopOld, see there) -->
+    <MajorUpgrade AllowDowngrades="yes" Schedule="afterInstallExecute" />
+    <Property Id="REINSTALLMODE" Value="amus" />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="Tapline.ico" SourceFile="$(IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="Tapline.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://git.szehner.com/claude/tapline" />
+    <Property Id="OBSPLUGIN" Value="1" Secure="yes" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(sys.SOURCEFILEDIR)..\..\installer\License.rtf" />
+
+    <Launch Condition="VersionNT64" Message="Tapline needs 64-bit Windows 10 or 11." />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Tapline" />
+    </StandardDirectory>
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="TaplineData" Name="Tapline" />
+      <Directory Id="ObsData" Name="obs-studio">
+        <Directory Id="ObsPlugins" Name="plugins">
+          <Directory Id="ObsPluginDir" Name="tapline-airplay">
+            <Directory Id="ObsPluginBinParent" Name="bin">
+              <Directory Id="ObsPluginBin" Name="64bit" />
+            </Directory>
+            <Directory Id="ObsPluginData" Name="data">
+              <Directory Id="ObsPluginLocale" Name="locale" />
+            </Directory>
+          </Directory>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <Feature Id="Main" Title="Tapline" Description="The AirPlay receiver service and the Tapline app." AllowAbsent="no" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="Service" />
+      <ComponentRef Id="DataFolder" />
+      <ComponentRef Id="Shortcut" />
+      <ComponentRef Id="RunAtSignIn" />
+    </Feature>
+    <Feature Id="ObsPlugin" Title="OBS Studio plugin" Description="Adds the Tapline AirPlay source to OBS Studio (also if OBS is installed later)." Level="1">
+      <Level Value="0" Condition="OBSPLUGIN = &quot;0&quot;" />
+      <ComponentGroupRef Id="ObsPluginFiles" />
+    </Feature>
+
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(StageDir)\**">
+        <Exclude Files="$(StageDir)\TaplineService.exe" />
+      </Files>
+    </ComponentGroup>
+
+    <Component Id="Service" Directory="INSTALLFOLDER">
+      <File Id="TaplineService.exe" Source="$(StageDir)\TaplineService.exe" KeyPath="yes">
+        <fw:FirewallException Id="FwService" Name="Tapline AirPlay Receiver" Profile="private" Scope="any"
+                              Description="AirPlay (RAOP/AirPlay 2 RTSP, audio, timing, PTP) and mDNS for Tapline." />
+      </File>
+      <ServiceInstall Id="TaplineService" Name="Tapline" DisplayName="Tapline AirPlay Receiver"
+                      Description="Receives AirPlay 1 and 2 audio, plays it on this PC and feeds the Tapline AirPlay source in OBS Studio."
+                      Type="ownProcess" Start="auto" ErrorControl="normal" Account="NT SERVICE\Tapline" Vital="yes">
+        <ServiceDependency Id="AudioSrv" />
+        <ServiceDependency Id="Dnscache" />
+        <ServiceConfig DelayedAutoStart="yes" OnInstall="yes" OnReinstall="yes" />
+        <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart" ThirdFailureActionType="restart"
+                            RestartServiceDelayInSeconds="5" ResetPeriodInDays="1" />
+      </ServiceInstall>
+      <ServiceControl Id="TaplineServiceControl" Name="Tapline" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+      <!-- the updater: started on demand by the Tapline service (which may start it, nothing more: GrantUpdate
+           below); installs only updates signed with Tapline's release key -->
+      <ServiceInstall Id="TaplineUpdateService" Name="TaplineUpdate" DisplayName="Tapline Updater"
+                      Description="Installs verified Tapline updates when the Tapline service asks for it."
+                      Type="ownProcess" Start="demand" ErrorControl="normal" Account="LocalSystem" Arguments="--update-service" Vital="yes" />
+      <ServiceControl Id="TaplineUpdateControl" Name="TaplineUpdate" Stop="both" Remove="uninstall" Wait="no" />
+    </Component>
+
+    <!-- %ProgramData%\Tapline: settings and logs; the service account gets modify rights (custom action below) -->
+    <Component Id="DataFolder" Directory="TaplineData" Guid="8A6E4E0B-1E7F-4A44-9A5B-1F6A2B0C7D11">
+      <CreateFolder />
+    </Component>
+
+    <Component Id="Shortcut" Directory="ProgramMenuFolder" Guid="2C1B9A35-3E0D-4E6E-8C1A-7E5D9C3B2A40">
+      <Shortcut Id="StartMenu" Name="Tapline" Target="[INSTALLFOLDER]Tapline.exe" WorkingDirectory="INSTALLFOLDER" Icon="Tapline.ico" />
+      <RegistryValue Root="HKLM" Key="Software\Tapline" Name="Shortcut" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <Component Id="RunAtSignIn" Directory="INSTALLFOLDER" Guid="6F0B3C8D-2A4E-4D1B-9C7F-3E8A5B1D0C92">
+      <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="Tapline"
+                     Type="string" Value="&quot;[INSTALLFOLDER]Tapline.exe&quot; --tray" KeyPath="yes" />
+    </Component>
+
+    <!-- explicit files: the same files are also in the app folder (the app's copy for Repair and portable OBS) -->
+    <ComponentGroup Id="ObsPluginFiles">
+      <Component Id="ObsPluginDllNew" Directory="ObsPluginDir" Guid="3E7A9C52-8D1F-4B6A-9E2C-5F0D7A1B3C84">
+        <File Id="ObsPluginDllShared" Name="tapline-airplay.dll" Source="$(StageDir)\obs-plugin\tapline-airplay\tapline-airplay.dll" KeyPath="yes" />
+      </Component>
+      <Component Id="ObsPluginManifest" Directory="ObsPluginData" Guid="B5D2F8A1-6C3E-4F97-8A0B-2E4C6D8F1A37">
+        <File Id="ObsPluginManifestShared" Name="manifest.json" Source="$(StageDir)\obs-plugin\tapline-airplay\data\manifest.json" KeyPath="yes" />
+      </Component>
+      <Component Id="ObsPluginEffect" Directory="ObsPluginData" Guid="E3A7C915-4B2D-4F68-9D1E-7C5B3A2F6D84">
+        <File Id="ObsPluginEffectShared" Name="overlay.effect" Source="$(StageDir)\obs-plugin\tapline-airplay\data\overlay.effect" KeyPath="yes" />
+      </Component>
+      <Component Id="ObsPluginDll" Directory="ObsPluginBin" Guid="4D8C2E61-7B3A-4F59-A1E0-9C6B2D4F8A13">
+        <File Id="ObsPluginDllLegacy" Name="tapline-airplay.dll" Source="$(StageDir)\obs-plugin\tapline-airplay\bin\64bit\tapline-airplay.dll" KeyPath="yes" />
+      </Component>
+      <Component Id="ObsPluginLocale" Directory="ObsPluginLocale" Guid="9B1E5A47-2C6D-4E83-B0F2-6A7D3C1E9F58">
+        <File Id="ObsPluginLocaleShared" Name="en-US.ini" Source="$(StageDir)\obs-plugin\tapline-airplay\data\locale\en-US.ini" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- the service's virtual account can only be named once the service exists: grant it the data folder then -->
+    <SetProperty Id="GrantData" Sequence="execute" Before="GrantData"
+                 Value="&quot;[System64Folder]icacls.exe&quot; &quot;[TaplineData].&quot; /grant &quot;NT SERVICE\Tapline:(OI)(CI)M&quot;" />
+    <CustomAction Id="GrantData" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64" Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <!-- upgrade: end the old service before the old version is removed. Its removal looks for files in use, and by
+         their names alone: 0.2.0 to 0.2.2 have vcruntime140.dll, used by the service, and Windows Installer then
+         asks to close every program with a file of that name (the launcher of Epic Games, Razer's programs). -->
+    <SetProperty Id="StopOld" Sequence="execute" Before="StopOld" Value="&quot;[System64Folder]net.exe&quot; stop Tapline /y" />
+    <CustomAction Id="StopOld" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64" Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <!-- the signed-in users may start and stop the service (RP and WP for IU, the rest is Windows' default):
+         "Quit and stop AirPlay" in the app, without a question from Windows -->
+    <SetProperty Id="GrantControl" Sequence="execute" Before="GrantControl"
+                 Value="&quot;[System64Folder]sc.exe&quot; sdset Tapline D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWRPWPLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)" />
+    <CustomAction Id="GrantControl" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64" Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <!-- NT SERVICE\Tapline (S-1-5-80-750156588-...) may query and start TaplineUpdate -->
+    <SetProperty Id="GrantUpdate" Sequence="execute" Before="GrantUpdate"
+                 Value="&quot;[System64Folder]sc.exe&quot; sdset TaplineUpdate D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)(A;;CCLCSWRPLORC;;;S-1-5-80-750156588-2173544015-1776802976-2475103129-2285794173)" />
+    <CustomAction Id="GrantUpdate" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64" Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <!-- uninstall: remove the plugin from the portable OBS folders that the app has noted. As the user, not as
+         the system: every user can change that list. -->
+    <SetProperty Id="RemovePortable" Sequence="execute" Before="RemovePortable"
+                 Value="&quot;[INSTALLFOLDER]Tapline.exe&quot; --obs-plugin remove-portable-all" />
+    <CustomAction Id="RemovePortable" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64" Execute="deferred" Impersonate="yes" Return="ignore" />
+
+    <!-- upgrade/uninstall: end the tray app before Windows Installer looks for files in use, so there is no
+         "close applications" prompt and every file (service included) is replaced now, not at the next restart.
+         The tray app keeps no unsaved state; the finish page offers to open it again. -->
+    <SetProperty Id="WixQuietExec64CmdLine" Before="KillTray" Sequence="execute"
+                 Value="&quot;[System64Folder]taskkill.exe&quot; /F /IM Tapline.exe" />
+    <CustomAction Id="KillTray" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64" Execute="immediate" Return="ignore" />
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+
+    <!-- the last page's "Open Tapline" box (runs as the signed-in user, not elevated) -->
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Open Tapline" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <SetProperty Id="WixShellExecTarget" Value="[INSTALLFOLDER]Tapline.exe" After="CostFinalize" Sequence="both" />
+    <CustomAction Id="LaunchApp" BinaryRef="Wix4UtilCA_X64" DllEntry="WixShellExec" Impersonate="yes" Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="KillTray" Before="InstallValidate" />
+      <Custom Action="StopOld" After="InstallInitialize" Condition="NOT REMOVE" />
+      <InstallExecute After="StopOld" />
+      <Custom Action="GrantData" After="InstallServices" Condition="NOT REMOVE" />
+      <Custom Action="GrantControl" After="GrantData" Condition="NOT REMOVE" />
+      <Custom Action="GrantUpdate" After="GrantControl" Condition="NOT REMOVE" />
+      <Custom Action="RemovePortable" Before="RemoveFiles" Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+
+    <UI>
+      <ui:WixUI Id="WixUI_FeatureTree" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApp"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+    </UI>
+  </Package>
+</Wix>

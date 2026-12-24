@@ -12,7 +12,7 @@ use crate::windows_service::{report, until_stopped};
 use serde_json::json;
 use std::ffi::{OsStr, OsString, c_void};
 use std::io;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -30,6 +30,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSQueryUserToken};
+use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
     DETACHED_PROCESS, PROCESS_INFORMATION, STARTUPINFOW,
@@ -301,6 +302,14 @@ fn keep_installers(places: &Places, action: &str, installer: &Path) -> io::Resul
     remove(&places.secure.join("incoming"))
 }
 
+/// The installer in a folder of the updater: a Setup.exe, or the MSI that has brought 0.1.x here.
+fn kept_installer(folder: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(folder).ok()?.flatten().map(|entry| entry.path()).find(|file| {
+        let name = file.file_name().and_then(OsStr::to_str).unwrap_or_default();
+        name.starts_with("Tapline-") && (name.ends_with("-x64-setup.exe") || name.ends_with("-x64.msi"))
+    })
+}
+
 /// A DLL which OBS has loaded can't be replaced, but it can get another name: OBS keeps it until it ends.
 struct MovedPlugin(Vec<(PathBuf, PathBuf)>);
 
@@ -422,6 +431,19 @@ pub fn apply(action: &str, installer: &str, version: &str) -> bool {
         Ok(()) => log::info!("{version} is installed"),
         Err(e) => log::error!("{e}"),
     }
+    // The Setup.exe removes an MSI version before it installs its own files: if it fails after that, the version
+    // from before comes back.
+    if error.is_err() && install_folder().is_none_or(|folder| !folder.join(APP).exists()) {
+        match kept_installer(&places.current()) {
+            Some(kept) => {
+                log::info!("nothing is installed any more, back to {}", kept.display());
+                if let Err(e) = run_installer(&places, &kept) {
+                    log::error!("{e}");
+                }
+            }
+            None => log::error!("nothing is installed any more, and no installer is kept"),
+        }
+    }
     if error.is_ok()
         && let Err(e) = keep_installers(&places, action, Path::new(installer))
     {
@@ -440,15 +462,32 @@ pub fn apply(action: &str, installer: &str, version: &str) -> bool {
     error.is_ok()
 }
 
+fn system_folder() -> PathBuf {
+    let mut name = [0; 260];
+    // SAFETY: the name goes to a local, whose size the call knows
+    let length = unsafe { GetSystemDirectoryW(Some(&mut name)) } as usize;
+    OsString::from_wide(&name[..length.min(name.len())]).into()
+}
+
 fn run_installer(places: &Places, installer: &Path) -> Result<(), String> {
-    let log = places.secure.join("setup.log");
-    let status = Command::new(installer)
-        .raw_arg(format!("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=\"{}\"", log.display()))
+    let is_msi = installer.extension() == Some(OsStr::new("msi"));
+    let log = places.secure.join(if is_msi { "msi.log" } else { "setup.log" });
+    let mut command = if is_msi {
+        let mut msiexec = Command::new(system_folder().join("msiexec.exe"));
+        msiexec.raw_arg(format!("/i \"{}\" /qn /norestart /l*v \"{}\"", installer.display(), log.display()));
+        msiexec
+    } else {
+        let mut setup = Command::new(installer);
+        setup.raw_arg(format!("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=\"{}\"", log.display()));
+        setup
+    };
+    let status = command
         .current_dir(&places.secure)
         .creation_flags(CREATE_NO_WINDOW.0)
         .status()
         .map_err(|e| format!("the installer doesn't start: {e}"))?;
-    if status.success() {
+    const RESTART_NEEDED: i32 = 3010; // (says msiexec)
+    if status.success() || is_msi && status.code() == Some(RESTART_NEEDED) {
         return Ok(());
     }
     Err(format!("the installer failed ({}), see {}", status.code().unwrap_or(-1), log.display()))
@@ -494,6 +533,20 @@ mod tests {
         std::fs::write(places.pending().join(installer_name("1.1.0")), "changed").unwrap();
         assert!(ask("install", "1.1.0").unwrap_err().contains("checksum"));
         assert!(!places.secure.join("incoming").exists());
+    }
+
+    #[test]
+    fn finds_what_0_1_x_has_kept() {
+        let (_temp, places) = temp("msi");
+        assert_eq!(kept_installer(&places.current()), None);
+        std::fs::create_dir_all(places.current()).unwrap();
+        std::fs::write(places.current().join("notes.txt"), "").unwrap();
+        assert_eq!(kept_installer(&places.current()), None);
+        let msi = places.current().join("Tapline-0.3.1-x64.msi");
+        std::fs::write(&msi, "").unwrap();
+        assert_eq!(kept_installer(&places.current()), Some(msi));
+        // (that one can't be rolled back to)
+        assert_eq!(version_in(&places.current()), None);
     }
 
     #[test]
