@@ -1,0 +1,26 @@
+Tapline video test
+==================
+
+An experiment, not a new version. Your installed Tapline stays as it is: its service is stopped while the
+test runs and started again at the end. No picture appears on the PC. Please don't mirror anything private:
+the picture is checked and thrown away, but it does go to the PC.
+
+1. Extract the whole zip into a folder and open "Start test.cmd". Windows asks for administrator rights.
+2. Four receivers appear: Tapline Test 1, 2, 3 and 4.
+3. For each of them on the iPhone:
+   a) Music: Control Center, AirPlay button, choose the test receiver. Play 20 seconds. For Tests 1, 2 and 3
+      also add a HomePod mini or WiiM, and listen whether both play together.
+   b) Screen: Control Center, Screen Mirroring, choose the test receiver, wait 15 seconds, stop.
+   c) YouTube: play a video, tap the AirPlay button in the video, choose the test receiver, wait
+      15 seconds, disconnect.
+   Note what is missing from a list or shows an error.
+4. Press Enter in the black window. A folder with the log opens.
+
+If the window was closed some other way, open "Back to normal.cmd".
+To remove the test, delete the folder.
+
+The log has no names, addresses, ids or keys in it, and nothing about what was played.
+
+Tapline is free software under the GPL 3 (LICENSE.txt). Source of this test: branch "video-experiment" of
+https://git.szehner.com/claude/tapline. Parts come from UxPlay, playfair and RustPlay (GPL 3) and
+doubletake (LGPL 3).

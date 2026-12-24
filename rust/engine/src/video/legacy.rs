@@ -126,11 +126,13 @@ fn info(config: &ReceiverConfig, request: &Request) -> Plist {
     ])
 }
 
+/// Between the two steps of pair-verify: our key, theirs, their long-term key, the cipher after our signature.
+type Verifying = ([u8; 32], [u8; 32], [u8; 32], AesCtr);
+
 /// The pairing before HomeKit: raw keys, without a PIN.
 struct OldPairing {
     key: Ed25519Key,
-    /// between the two steps: our key, theirs, their long-term key, the cipher after our signature
-    verifying: Option<([u8; 32], [u8; 32], [u8; 32], AesCtr)>,
+    verifying: Option<Verifying>,
     offered: Option<[u8; 32]>,
     secret: Option<[u8; 32]>,
 }

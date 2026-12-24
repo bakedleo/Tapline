@@ -7,9 +7,9 @@ use serde_json::Value;
 use std::fs::File;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering::*};
 use std::sync::mpsc::{RecvTimeoutError, channel};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use tapline_engine::airplay2::home::Controller;
@@ -177,7 +177,8 @@ pub fn run(folder: &Path, for_time: Option<Duration>) -> io::Result<()> {
             name: profile.name.into(),
             identity,
             manufacturer: manufacturer.into(),
-            model: model.into(),
+            // (the comparison has to be what is known to work, so also UxPlay's model; the others are Tapline's)
+            model: if profile.legacy { "AppleTV3,2" } else { model }.into(),
             airplay1: true,
             airplay2: true,
             password: String::new(),
