@@ -23,7 +23,7 @@ fn main() {
         let number = |at: usize| words.get(at).and_then(|word| word.parse::<f64>().ok()).unwrap_or(0.);
         let answer = match words.first().copied().unwrap_or("") {
             "show" => {
-                window.reopen(words.get(3).copied().unwrap_or("A phone"));
+                window.reopen(words.get(3).copied().unwrap_or("A phone"), 0);
                 window.set_picture_size((number(1) as u32, number(2) as u32));
                 "ok"
             }
