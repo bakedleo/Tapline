@@ -1,6 +1,6 @@
 //! Plays a stream (HTTP Live Streaming) with the player of Windows. It gets every playlist and every part from
 //! a [`Source`], never from the network, and draws into the window of the [`Stage`]. The sound goes to the
-//! default device.
+//! device it is told, or to the default one.
 
 use crate::stage::{Stage, Taken, Turn};
 use crate::{Libraries, Log};
@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use windows::Devices::Enumeration::DeviceInformation;
 use windows::Foundation::{IAsyncOperationWithProgress, IClosable, IClosable_Impl, TypedEventHandler, Uri};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DSurface;
 use windows::Media::Core::MediaSource;
@@ -116,6 +117,8 @@ pub struct Start {
     pub position: f64,
     pub rate: f64,
     pub volume: f64,
+    /// The id of the output, as the Core Audio functions have it. Empty: the default one.
+    pub device: String,
 }
 
 impl Player {
@@ -144,9 +147,9 @@ impl Player {
         source.at(start.position);
         let turn = stage.ask();
         let thread = std::thread::Builder::new().name("video player".into()).spawn({
-            let (control, source) = (control.clone(), source.clone());
+            let (control, source, device) = (control.clone(), source.clone(), start.device.clone());
             move || {
-                let result = play(&control, &source, turn, &log);
+                let result = play(&control, &source, &device, turn, &log);
                 source.end();
                 let mut status = lock(&control.status);
                 status.is_waiting = false;
@@ -281,7 +284,13 @@ impl IHttpFilter_Impl for Answers_Impl {
     }
 }
 
-fn open(control: &Arc<Control>, source: &Arc<dyn Source>) -> Result<Running> {
+/// The same device for the player.
+fn output(device: &str) -> Result<DeviceInformation> {
+    let id = format!(r"\\?\SWD#MMDEVAPI#{device}#{{e6327cad-dcec-4949-ae8a-991e976a79d2}}");
+    DeviceInformation::CreateFromIdAsync(&HSTRING::from(id))?.join()
+}
+
+fn open(control: &Arc<Control>, source: &Arc<dyn Source>, device: &str, log: &Log) -> Result<Running> {
     let (address, text) = source.first().map_err(failed)?;
     let stream = InMemoryRandomAccessStream::new()?;
     stream.WriteAsync(&buffer(&text)?)?.join()?;
@@ -303,6 +312,12 @@ fn open(control: &Arc<Control>, source: &Arc<dyn Source>) -> Result<Running> {
     // (not the player of the PC: the media keys belong to somebody else)
     player.CommandManager()?.SetIsEnabled(false)?;
     player.SetAutoPlay(false)?;
+    if !device.is_empty()
+        && let Err(e) = output(device).and_then(|device| player.SetAudioDevice(&device))
+    {
+        // (it was unplugged, for example)
+        log(format!("the chosen speakers can't be used, the sound goes to the default ones: {e}"));
+    }
     player.SetIsVideoFrameServerEnabled(true)?;
     player.VideoFrameAvailable(&TypedEventHandler::new({
         let control = Arc::downgrade(control);
@@ -370,11 +385,17 @@ fn canvas(stage: &mut Taken, size: (u32, u32)) -> Result<Picture> {
     Ok(Picture { size, surface: surface.cast()? })
 }
 
-fn play(control: &Arc<Control>, source: &Arc<dyn Source>, turn: Turn, log: &Log) -> Result<()> {
+fn play(
+    control: &Arc<Control>,
+    source: &Arc<dyn Source>,
+    device: &str,
+    turn: Turn,
+    log: &Log,
+) -> Result<()> {
     let _libraries = Libraries::start()?;
     let begin = Instant::now();
     let mut stage = turn.take()?;
-    let running = open(control, source)?;
+    let running = open(control, source, device, log)?;
     let (player, media) = (&running.0, &running.1);
     let session = player.PlaybackSession()?;
     let (mut rate, mut volume) = (0., -1.);
@@ -454,6 +475,7 @@ fn play(control: &Arc<Control>, source: &Arc<dyn Source>, turn: Turn, log: &Log)
                 if let Some(picture) = &picture {
                     let start = Instant::now();
                     player.CopyFrameToVideoSurface(&picture.surface)?;
+                    stage.window.set_moving();
                     let size = stage.window.size();
                     stage.renderer.draw(size)?;
                     let time = start.elapsed();

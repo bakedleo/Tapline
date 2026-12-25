@@ -1,0 +1,147 @@
+//! The window for the screens and the videos, as a host for the engine.
+
+use std::sync::Arc;
+use std::time::Instant;
+use tapline_engine::video::fetch::Fetcher;
+use tapline_engine::video::log::{Reporter, TestLog};
+use tapline_engine::video::screen::{ScreenHost, ScreenSink};
+use tapline_engine::video::stream::{self, Stream, Video, VideoHost, VideoPlayer};
+use tapline_screen::player::{self, Player, Source};
+use tapline_screen::stage::Stage;
+use tapline_screen::window::Looks;
+use tapline_screen::{Log, Screen};
+
+pub struct Windows {
+    stage: Stage,
+    fetcher: Arc<Fetcher>,
+}
+
+fn log_to(reporter: &Reporter, kind: &'static str) -> Log {
+    let reporter = reporter.clone();
+    Arc::new(move |text: String| reporter.say(format!("{kind}: {text}")))
+}
+
+struct Parts(Stream);
+
+impl Source for Parts {
+    fn first(&self) -> Result<(String, Vec<u8>), String> {
+        self.0.first()
+    }
+
+    fn get(&self, address: &str) -> Option<Vec<u8>> {
+        self.0.get(address)
+    }
+
+    fn at(&self, seconds: f64) {
+        self.0.at(seconds);
+    }
+
+    fn end(&self) {
+        self.0.end();
+    }
+}
+
+pub struct Played(Player);
+
+impl VideoPlayer for Played {
+    fn set_rate(&self, rate: f64) {
+        self.0.set_rate(rate);
+    }
+
+    fn seek(&self, seconds: f64) {
+        self.0.seek(seconds);
+    }
+
+    fn set_volume(&self, volume: f64) {
+        self.0.set_volume(volume);
+    }
+
+    fn status(&self) -> stream::Status {
+        let status = self.0.status();
+        stream::Status {
+            phase: match status.phase {
+                player::Phase::Opening => stream::Phase::Opening,
+                player::Phase::Ready => stream::Phase::Ready,
+                player::Phase::Ended => stream::Phase::Ended,
+                player::Phase::Failed(_) => stream::Phase::Failed,
+                player::Phase::Closed => stream::Phase::Closed,
+            },
+            position: status.position,
+            duration: status.duration,
+            is_waiting: status.is_waiting,
+        }
+    }
+}
+
+impl Windows {
+    /// `test_server`: only for tests, a place without https in this PC which counts as the internet,
+    /// "http://127.0.0.1:1234".
+    pub fn new(
+        title: &str,
+        looks: Looks,
+        log: Arc<TestLog>,
+        test_server: Option<String>,
+    ) -> std::io::Result<Self> {
+        let fetcher = Arc::new(Fetcher::new(test_server)?);
+        let stage = Stage::new(title.into(), looks, Arc::new(move |text| log.line("window", &text)))?;
+        Ok(Self { stage, fetcher })
+    }
+
+    /// `device`: the output for the sound, see [`player::Start`].
+    pub fn play(
+        &self,
+        reporter: &Reporter,
+        video: Video,
+        start: stream::Start,
+        device: String,
+    ) -> Option<Played> {
+        let stream = Stream::new(video, self.fetcher.clone(), reporter.clone());
+        let start =
+            player::Start { position: start.position, rate: start.rate, volume: start.volume, device };
+        Player::open(&self.stage, Arc::new(Parts(stream)), &start, log_to(reporter, "VIDEO"))
+            .inspect_err(|e| reporter.say(format!("PROBLEM: no thread for the video: {e}")))
+            .ok()
+            .map(Played)
+    }
+
+    pub fn show(&self, reporter: &Reporter) -> Option<Shown> {
+        Screen::open(&self.stage, log_to(reporter, "PICTURE"))
+            .inspect_err(|e| reporter.say(format!("PROBLEM: no thread for the picture: {e}")))
+            .ok()
+            .map(|screen| Shown(screen, reporter.clone()))
+    }
+}
+
+impl VideoHost for Windows {
+    fn open(&self, reporter: &Reporter, video: Video, start: stream::Start) -> Option<Box<dyn VideoPlayer>> {
+        Some(Box::new(self.play(reporter, video, start, String::new())?))
+    }
+}
+
+impl ScreenHost for Windows {
+    fn open(&self, reporter: &Reporter) -> Option<Box<dyn ScreenSink>> {
+        Some(Box::new(self.show(reporter)?))
+    }
+}
+
+pub struct Shown(Screen, Reporter);
+
+impl Shown {
+    /// The window was closed, or shows something else.
+    pub fn is_over(&self) -> bool {
+        self.0.is_over()
+    }
+}
+
+impl ScreenSink for Shown {
+    fn format(&mut self, data: &[u8]) {
+        if !self.0.set_format(data) {
+            self.1.say("PICTURE: a format that can't be shown");
+        }
+    }
+
+    fn frame(&mut self, data: Vec<u8>, arrived: Instant) -> bool {
+        self.0.frame(data, arrived);
+        !self.0.is_over()
+    }
+}

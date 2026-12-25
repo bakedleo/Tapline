@@ -22,6 +22,7 @@ mod shared_memory;
 mod song;
 mod song_server;
 mod updates;
+mod video;
 mod video_test;
 mod windows_service;
 

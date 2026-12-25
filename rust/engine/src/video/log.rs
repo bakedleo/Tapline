@@ -17,8 +17,8 @@ struct State {
 enum Place {
     /// a file of its own, with the time since the start
     File(Instant, Mutex<State>),
-    /// with the other messages
-    Log,
+    /// to somebody who does something with who and what
+    Other(Box<dyn Fn(&str, &str) + Send + Sync>),
 }
 
 pub struct TestLog(Place);
@@ -28,9 +28,15 @@ impl TestLog {
         Arc::new(Self(Place::File(Instant::now(), Mutex::new(State { out, size: 0 }))))
     }
 
+    pub fn to(other: Box<dyn Fn(&str, &str) + Send + Sync>) -> Arc<Self> {
+        Arc::new(Self(Place::Other(other)))
+    }
+
     /// Into the log of the program.
     pub fn with_others() -> Arc<Self> {
-        Arc::new(Self(Place::Log))
+        Self::to(Box::new(|who, text| {
+            if text.contains("PROBLEM") { log::warn!("{who}: {text}") } else { log::info!("{who}: {text}") }
+        }))
     }
 
     pub fn line(&self, who: &str, text: &str) {
@@ -42,8 +48,7 @@ impl TestLog {
         }
         let (start, state) = match &self.0 {
             Place::File(start, state) => (start, state),
-            Place::Log if text.contains("PROBLEM") => return log::warn!("{who}: {text}"),
-            Place::Log => return log::info!("{who}: {text}"),
+            Place::Other(other) => return other(who, &text),
         };
         let time = start.elapsed().as_secs_f64();
         let line = format!("{time:9.3}  {who:<20}  {text}\r\n");

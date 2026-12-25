@@ -133,7 +133,7 @@ impl VideoReceiver {
     }
 
     pub fn connection(&self, id: u64) -> VideoConnection {
-        let reporter = Reporter::new(self.video.log.clone(), &self.config.name, id);
+        let reporter = Reporter::new(self.video.log.clone(), &self.video.who, id);
         let legacy = self.video.legacy.then(|| LegacyConnection::new(&self.config, reporter.clone()));
         VideoConnection { reporter, legacy, kinds: Vec::new(), is_silent: false, start: Instant::now() }
     }

@@ -5,6 +5,8 @@
 
 pub mod bitstream;
 pub mod decoder;
+pub mod monitors;
+pub mod place;
 pub mod player;
 pub mod render;
 pub mod stage;
@@ -148,6 +150,11 @@ impl Screen {
         self.last_parameters.clone_from(&parameters);
         self.queue.lock().parameters = Some(parameters);
         true
+    }
+
+    /// It isn't shown any more: somebody has closed the window, or something else is in it.
+    pub fn is_over(&self) -> bool {
+        self.queue.lock().is_over
     }
 
     /// One frame: units with their length in front.
@@ -400,6 +407,7 @@ fn show(queue: &Queue, start: Instant, turn: Turn, log: &Log) -> Result<()> {
                         log(format!("the picture has {} x {} pixels", size.0, size.1));
                     }
                     stage.renderer.load(&picture)?;
+                    stage.window.set_moving();
                     is_new = true;
                     let size = stage.window.size();
                     stage.renderer.draw(size)?;

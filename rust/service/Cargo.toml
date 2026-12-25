@@ -11,9 +11,9 @@ workspace = true
 
 [features]
 updates = ["tapline-ipc/updates"]
-# The window of the video experiment. Never in the installed service: what decodes a video from the network
+# The window of the test program (--video-test). Never in the installed service: what decodes a video from the network
 # doesn't belong into a process with its rights.
-screen-window = ["dep:tapline-screen"]
+screen-window = ["dep:tapline-video"]
 
 [[bin]]
 name = "TaplineService"
@@ -30,7 +30,7 @@ sha2 = "0.11"
 socket2 = "0.6"
 tapline-engine = { path = "../engine" }
 tapline-ipc = { path = "../ipc" }
-tapline-screen = { path = "../screen", optional = true }
+tapline-video = { path = "../video", optional = true }
 windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Globalization",

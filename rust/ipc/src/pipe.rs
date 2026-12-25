@@ -16,7 +16,7 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeClientSessionId,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId, GetNamedPipeClientSessionId,
     GetNamedPipeServerProcessId, ImpersonateNamedPipeClient, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
     PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
@@ -262,6 +262,13 @@ impl Pipe {
             data = &data[written..];
         }
         Ok(())
+    }
+
+    /// Closes the server's pipe for the client, too, which else only happens when this is dropped.
+    pub fn disconnect(&self) {
+        self.close();
+        // SAFETY: a valid handle; it fails if there is no client
+        let _ = unsafe { DisconnectNamedPipe(raw(&self.handle)) };
     }
 
     /// Ends what other threads do with the pipe, now and later.

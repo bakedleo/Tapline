@@ -18,7 +18,7 @@ fn start(name: &str, stored: Value) -> Service {
     let receivers = Receivers::new(settings.clone(), rpc.clone(), None, Scope::Local, true);
     settings.set("receivers", stored);
     for entry in load_entries(&settings.get("receivers")) {
-        let receiver = Receiver::new(entry, Scope::Local, Arc::default()).unwrap();
+        let receiver = receivers.new_receiver(entry).unwrap();
         lock(&receivers.list).push(Arc::new(receiver));
     }
     receivers.save();

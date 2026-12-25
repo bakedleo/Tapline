@@ -72,6 +72,8 @@ pub struct VideoConfig {
     pub features: u64,
     pub legacy: bool,
     pub log: Arc<TestLog>,
+    /// what the receiver is called there
+    pub who: String,
     /// shows the screen
     pub screen: Option<Arc<dyn ScreenHost>>,
     /// plays the videos of apps; None: only a clock runs

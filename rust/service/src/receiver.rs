@@ -3,6 +3,7 @@
 use crate::obs_feed::{FeedOptions, MUTE, ObsFeed, PeakMeter, volume_to_gain};
 use crate::settings::conform;
 use crate::shared_memory::{AudioRing, FLAG_SESSION, ID_CHARS, NowPlaying, Scope};
+use crate::video::{ReceiverVideo, Shows, VideoProgram};
 use base64::Engine as _;
 use serde_json::{Value, json};
 use std::io;
@@ -18,6 +19,8 @@ use tapline_engine::output::pipe::AudioPipe;
 use tapline_engine::output::wasapi::{OutputContext, OutputSettings, RefusedDevices, play};
 use tapline_engine::receiver::{Cover, Identity, Receiver as Engine, ReceiverConfig, ReceiverEvents, Remote};
 use tapline_engine::session::AudioHost;
+use tapline_engine::video::log::TestLog;
+use tapline_engine::video::{VIDEO_FEATURES, VideoConfig};
 
 /// Audio within this time: it's playing.
 const PLAYING: Duration = Duration::from_millis(1500);
@@ -261,6 +264,8 @@ struct Live {
     /// is it announced in the network, and if not, why
     published: Mutex<Result<(), String>>,
     status_changed: AtomicBool,
+    /// it takes screens and the videos of apps, too
+    has_video: AtomicBool,
 }
 
 impl Live {
@@ -448,6 +453,7 @@ struct TickState {
 
 pub struct Receiver {
     id: String,
+    video: Arc<ReceiverVideo>,
     entry: Mutex<Value>,
     live: Arc<Live>,
     running: Mutex<Running>,
@@ -458,7 +464,13 @@ pub struct Receiver {
 
 impl Receiver {
     /// `entry`: see [`conform_entry`]. The first tick starts it.
-    pub fn new(entry: Value, scope: Scope, refused: Arc<RefusedDevices>) -> io::Result<Self> {
+    pub fn new(
+        entry: Value,
+        scope: Scope,
+        refused: Arc<RefusedDevices>,
+        program: Arc<VideoProgram>,
+        has_video: bool,
+    ) -> io::Result<Self> {
         let id = entry["id"].as_str().unwrap_or("").to_owned();
         let ring = Arc::new(AudioRing::create(scope, &id)?);
         let live = Live {
@@ -476,9 +488,20 @@ impl Receiver {
             home: Mutex::default(),
             published: Mutex::new(Err(String::new())),
             status_changed: AtomicBool::new(true),
+            has_video: AtomicBool::new(has_video),
+        };
+        let speakers = live.speakers.clone();
+        let video = ReceiverVideo {
+            program,
+            receiver: id.clone(),
+            device: Box::new(move || match &*lock(&speakers).output.device {
+                "default" => String::new(),
+                device => device.into(),
+            }),
         };
         Ok(Self {
             id,
+            video: Arc::new(video),
             entry: Mutex::new(entry),
             live: Arc::new(live),
             running: Mutex::default(),
@@ -516,6 +539,13 @@ impl Receiver {
             .iter()
             .any(|&key| old[key] != entry[key])
         {
+            self.request_restart();
+        }
+    }
+
+    /// Takes screens and videos from now on, or not.
+    pub fn set_video(&self, on: bool) {
+        if self.live.has_video.swap(on, Relaxed) != on {
             self.request_restart();
         }
     }
@@ -568,7 +598,14 @@ impl Receiver {
             password,
             home,
             relay: is_true(&entry["relay"]),
-            video: None,
+            video: self.live.has_video.load(Relaxed).then(|| VideoConfig {
+                features: VIDEO_FEATURES,
+                legacy: false,
+                log: TestLog::with_others(),
+                who: self.live.name.clone(),
+                screen: Some(self.video.clone()),
+                player: Some(self.video.clone()),
+            }),
         };
         let volume = self.live.volume.load(Relaxed);
         let result = Engine::start(config, self.live.clone(), volume);
@@ -815,7 +852,9 @@ impl Receiver {
 
     /// Playing, or an OBS which uses it is live: not a good time for an update.
     pub fn is_in_use(&self) -> bool {
-        self.live.heard_within(IN_USE) || self.live.ring.is_obs_live()
+        self.live.heard_within(IN_USE)
+            || self.live.ring.is_obs_live()
+            || self.video.program.shows(&self.id).is_some()
     }
 
     pub fn take_status_changed(&self) -> bool {
@@ -866,6 +905,12 @@ impl Receiver {
             "name": self.name(),
             "running": error.is_none(),
             "receiving": is_playing,
+            // what the window shows for it
+            "video": match self.video.program.shows(&self.id) {
+                None => "",
+                Some(Shows::Screen) => "screen",
+                Some(Shows::Video) => "app",
+            },
             "connection": engine.as_ref().map(|engine| engine.connection_info()).unwrap_or_default(),
             "sender": engine.as_ref().map(|engine| engine.sender_details()).unwrap_or_default(),
             "senderAddress": client.map(|client| client.to_string()).unwrap_or_default(),

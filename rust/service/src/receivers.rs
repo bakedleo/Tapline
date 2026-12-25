@@ -7,6 +7,7 @@ use crate::settings::{Settings, merge_patch};
 use crate::shared_memory::{FeedDirectory, MAX_RECEIVERS, Scope};
 use crate::song::{format_song, share_defaults};
 use crate::song_server::{SongServer, Songs, announce};
+use crate::video::VideoProgram;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io;
@@ -43,6 +44,7 @@ pub struct Receivers {
     list: Mutex<Vec<Arc<Receiver>>>,
     /// one change of the list at a time
     changing: Mutex<()>,
+    video: Arc<VideoProgram>,
     links: OnceLock<LinkResolver>,
     songs: OnceLock<SongServer>,
     stop: Mutex<bool>,
@@ -89,6 +91,9 @@ impl Receivers {
         console: bool,
     ) -> Arc<Self> {
         settings.register_defaults("share", share_defaults());
+        // screens and the videos of apps; without it a receiver is for music only
+        settings.register_defaults("video", json!({ "enabled": true }));
+        let video = VideoProgram::new(&rpc);
         let this = Arc::new(Self {
             settings: settings.clone(),
             rpc,
@@ -97,6 +102,7 @@ impl Receivers {
             refused: Arc::default(),
             list: Mutex::default(),
             changing: Mutex::default(),
+            video,
             links: OnceLock::new(),
             songs: OnceLock::new(),
             stop: Mutex::new(false),
@@ -105,17 +111,29 @@ impl Receivers {
         });
         let weak = Arc::downgrade(&this);
         settings.subscribe(move |section, value| {
-            if let Some(this) = weak.upgrade().filter(|_| section == "share") {
-                this.apply_share(value);
+            let Some(this) = weak.upgrade() else { return };
+            match section {
+                "share" => this.apply_share(value),
+                "video" => {
+                    for receiver in this.receivers() {
+                        receiver.set_video(value["enabled"] == true);
+                    }
+                }
+                _ => {}
             }
         });
         this.register_methods(console);
         this
     }
 
+    fn new_receiver(&self, entry: Value) -> io::Result<Receiver> {
+        let has_video = self.settings.get("video")["enabled"] == true;
+        Receiver::new(entry, self.scope, self.refused.clone(), self.video.clone(), has_video)
+    }
+
     pub fn start(self: &Arc<Self>) -> io::Result<()> {
         for entry in load_entries(&self.settings.get("receivers")) {
-            let receiver = Receiver::new(entry, self.scope, self.refused.clone())?;
+            let receiver = self.new_receiver(entry)?;
             lock(&self.list).push(Arc::new(receiver));
         }
         self.save();
@@ -160,6 +178,7 @@ impl Receivers {
         for receiver in std::mem::take(&mut *lock(&self.list)) {
             receiver.stop();
         }
+        self.video.stop();
     }
 
     fn run(&self) {
@@ -194,6 +213,7 @@ impl Receivers {
             }
             if is_status_time {
                 self.announce_tracks(&mut announced);
+                self.video.tick();
             }
         }
     }
@@ -409,7 +429,7 @@ impl Receivers {
         };
         let name = unique_name(&base, |name| receivers.iter().any(|r| r.name() == name));
         let entry = conform_entry(&json!({ "name": name }), &new_id());
-        let receiver = Arc::new(Receiver::new(entry, self.scope, self.refused.clone())?);
+        let receiver = Arc::new(self.new_receiver(entry)?);
         lock(&self.list).push(receiver.clone());
         log::info!("receiver \"{name}\" added");
         self.list_changed();

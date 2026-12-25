@@ -777,5 +777,5 @@ fn takes_a_video_queue_beside_music() {
 
 fn video_config(log: Arc<crate::video::log::TestLog>) -> VideoConfig {
     let features = PROFILES[0].features;
-    VideoConfig { features, legacy: false, log, screen: None, player: None }
+    VideoConfig { features, legacy: false, log, who: "test".into(), screen: None, player: None }
 }

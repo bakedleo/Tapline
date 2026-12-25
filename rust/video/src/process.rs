@@ -1,0 +1,246 @@
+//! The program by itself: `Tapline.exe --video`. The tray app starts it when the service asks for it, and it
+//! ends with its pipe. What it does is told by the messages of [`tapline_ipc::video`].
+
+use crate::shown::{Played, Shown, Windows};
+use std::collections::HashMap;
+use std::io;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+use tapline_engine::clock::local_time_ns;
+use tapline_engine::video::log::{Reporter, TestLog};
+use tapline_engine::video::screen::ScreenSink;
+use tapline_engine::video::stream::{self, Asker, Languages, Start, Video, VideoPlayer};
+use tapline_ipc::pipe::Pipe;
+use tapline_ipc::video::{Broken, FromVideo, Message, Messages, PROTOCOL, Phase, ToVideo};
+use tapline_screen::window::Looks;
+
+const CONNECT_TIME: Duration = Duration::from_secs(5);
+const STATUS_INTERVAL: Duration = Duration::from_millis(100);
+/// Screens and videos at the same time: there is one window, but the last one may not have ended yet.
+const MAX_PARTS: usize = 16;
+/// Messages which wait for the service. It reads all the time.
+const MAX_WAITING: usize = 1000;
+/// The service gives up earlier.
+const ANSWER_TIME: Duration = Duration::from_secs(25);
+/// A picture that seems to be older than this has a wrong time.
+const MAX_AGE: Duration = Duration::from_secs(10);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The questions about playlists which have no answer yet.
+type Questions = Arc<Mutex<HashMap<u32, SyncSender<Option<Vec<u8>>>>>>;
+
+enum Part {
+    Screen { shown: Shown, is_told: bool },
+    Video { player: Played, languages: Languages, questions: Questions },
+}
+
+type Parts = Arc<Mutex<HashMap<u32, Part>>>;
+
+/// Asks the phone, by way of the service.
+fn asker(id: u32, questions: Questions, out: SyncSender<FromVideo>) -> Asker {
+    let last = AtomicU32::new(0);
+    Box::new(move |url: &str, is_over: &AtomicBool| {
+        let question = last.fetch_add(1, Relaxed) + 1;
+        let (sender, answer) = sync_channel(1);
+        lock(&questions).insert(question, sender);
+        let end = Instant::now() + ANSWER_TIME;
+        let is_asked = out.try_send(FromVideo::Want { id, question, location: url.into() }).is_ok();
+        let mut data = None;
+        while is_asked && Instant::now() < end && !is_over.load(Acquire) {
+            match answer.recv_timeout(Duration::from_millis(50)) {
+                Err(RecvTimeoutError::Timeout) => {}
+                result => {
+                    data = result.ok().flatten();
+                    break;
+                }
+            }
+        }
+        lock(&questions).remove(&question);
+        data
+    })
+}
+
+struct Program {
+    windows: Windows,
+    log: Arc<TestLog>,
+    parts: Parts,
+    out: SyncSender<FromVideo>,
+}
+
+impl Program {
+    fn reporter(&self, id: u32) -> Reporter {
+        Reporter::new(self.log.clone(), "video", id.into())
+    }
+
+    fn add(&self, id: u32, part: Option<Part>) -> Result<(), Broken> {
+        let mut parts = lock(&self.parts);
+        if parts.len() >= MAX_PARTS || parts.contains_key(&id) {
+            return Err(Broken);
+        }
+        // (the service hears nothing more of one that can't be opened)
+        if let Some(part) = part {
+            parts.insert(id, part);
+        } else {
+            let failed = stream::Status {
+                phase: stream::Phase::Failed,
+                position: 0.,
+                duration: None,
+                is_waiting: false,
+            };
+            let _ = self.out.try_send(status_of(id, &failed));
+        }
+        Ok(())
+    }
+
+    fn with_player(&self, id: u32, act: impl FnOnce(&Played)) {
+        if let Some(Part::Video { player, .. }) = lock(&self.parts).get(&id) {
+            act(player);
+        }
+    }
+
+    fn take(&self, message: ToVideo) -> Result<(), Broken> {
+        match message {
+            ToVideo::Screen { id } => {
+                let shown = self.windows.show(&self.reporter(id));
+                self.add(id, shown.map(|shown| Part::Screen { shown, is_told: false }))?;
+            }
+            ToVideo::Format { id, data } => {
+                if let Some(Part::Screen { shown, .. }) = lock(&self.parts).get_mut(&id) {
+                    shown.format(&data);
+                }
+            }
+            ToVideo::Frame { id, arrived, data } => {
+                let age = Duration::from_nanos(local_time_ns().saturating_sub(arrived).max(0) as u64);
+                let now = Instant::now();
+                let arrived = now.checked_sub(age).filter(|_| age < MAX_AGE).unwrap_or(now);
+                if let Some(Part::Screen { shown, .. }) = lock(&self.parts).get_mut(&id) {
+                    shown.frame(data, arrived);
+                }
+            }
+            ToVideo::Open { id, location, position, rate, volume, device } => {
+                let (languages, questions) = (Languages::default(), Questions::default());
+                let ask = asker(id, questions.clone(), self.out.clone());
+                let video = Video { location, languages: languages.clone(), ask };
+                let start = Start { position, rate, volume };
+                let player = self.windows.play(&self.reporter(id), video, start, device);
+                self.add(id, player.map(|player| Part::Video { player, languages, questions }))?;
+            }
+            ToVideo::Rate { id, rate } => self.with_player(id, |player| player.set_rate(rate)),
+            ToVideo::Seek { id, position } => self.with_player(id, |player| player.seek(position)),
+            ToVideo::Volume { id, volume } => self.with_player(id, |player| player.set_volume(volume)),
+            ToVideo::Playlist { id, question, languages: new, data } => {
+                if let Some(Part::Video { languages, questions, .. }) = lock(&self.parts).get(&id) {
+                    *lock(languages) = new;
+                    if let Some(asker) = lock(questions).remove(&question) {
+                        let _ = asker.try_send(data);
+                    }
+                }
+            }
+            ToVideo::Close { id } => {
+                let part = lock(&self.parts).remove(&id);
+                // (a player takes its time; without a thread it goes here)
+                let _ = std::thread::Builder::new().name("video end".into()).spawn(move || drop(part));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn status_of(id: u32, status: &stream::Status) -> FromVideo {
+    let limit = |seconds: f64| {
+        if seconds.is_finite() { seconds.clamp(0., tapline_ipc::video::MAX_TIME) } else { 0. }
+    };
+    FromVideo::Status {
+        id,
+        phase: match status.phase {
+            stream::Phase::Opening => Phase::Opening,
+            stream::Phase::Ready => Phase::Ready,
+            stream::Phase::Ended => Phase::Ended,
+            stream::Phase::Failed => Phase::Failed,
+            stream::Phase::Closed => Phase::Closed,
+        },
+        position: limit(status.position),
+        duration: status.duration.map(limit),
+        is_waiting: status.is_waiting,
+    }
+}
+
+/// Tells the service again and again where everything is.
+fn report(parts: &Parts, out: &SyncSender<FromVideo>) {
+    loop {
+        std::thread::sleep(STATUS_INTERVAL);
+        for (id, part) in lock(parts).iter_mut() {
+            let news = match part {
+                Part::Video { player, .. } => status_of(*id, &player.status()),
+                Part::Screen { shown, is_told } if shown.is_over() && !*is_told => {
+                    *is_told = true;
+                    FromVideo::Gone { id: *id }
+                }
+                Part::Screen { .. } => continue,
+            };
+            let _ = out.try_send(news);
+        }
+    }
+}
+
+fn write(pipe: &Pipe, messages: &Receiver<FromVideo>) {
+    for message in messages {
+        if pipe.write_all(&message.to_bytes()).is_err() {
+            break;
+        }
+    }
+    // (the reading thread ends the program)
+    pipe.close();
+}
+
+/// Comes back when the service has closed the pipe; the program should end then, whatever still runs.
+/// `server`: the process which has to be at the other end. `test_server`: see [`Windows::new`].
+pub fn run(name: &str, server: u32, looks: Looks, test_server: Option<String>) -> io::Result<()> {
+    let end = Instant::now() + CONNECT_TIME;
+    let pipe = loop {
+        match Pipe::connect(name) {
+            Ok(pipe) => break Arc::new(pipe),
+            Err(e) if Instant::now() >= end => return Err(e),
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    if pipe.server_process()? != server {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the pipe isn't that of the service"));
+    }
+    let (out, messages) = sync_channel(MAX_WAITING);
+    let _ = out.try_send(FromVideo::Hello { protocol: PROTOCOL });
+    std::thread::Builder::new().name("video writer".into()).spawn({
+        let pipe = pipe.clone();
+        move || write(&pipe, &messages)
+    })?;
+    let log = TestLog::to(Box::new({
+        let out = out.clone();
+        move |who, text| {
+            let _ = out.try_send(FromVideo::Log { text: format!("{who}: {text}") });
+        }
+    }));
+    let windows = Windows::new("Tapline", looks, log.clone(), test_server)?;
+    let parts = Parts::default();
+    std::thread::Builder::new().name("video status".into()).spawn({
+        let (parts, out) = (parts.clone(), out.clone());
+        move || report(&parts, &out)
+    })?;
+    let program = Program { windows, log, parts, out };
+
+    let mut arrived = Messages::default();
+    let mut data = vec![0; 64 * 1024];
+    // (after an error there is nothing to clean up: the program ends)
+    let program = std::mem::ManuallyDrop::new(program);
+    while let Ok(n @ 1..) = pipe.read(&mut data) {
+        arrived.push(&data[..n]);
+        while let Some(message) = arrived.next()? {
+            program.take(message)?;
+        }
+    }
+    Ok(())
+}

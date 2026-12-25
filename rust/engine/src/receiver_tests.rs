@@ -574,6 +574,7 @@ fn video_config(profile: &Profile) -> (ReceiverConfig, Written) {
     let video = VideoConfig {
         features: profile.features,
         legacy: profile.legacy,
+        who: "test".into(),
         log,
         screen: None,
         player: None,
