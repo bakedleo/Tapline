@@ -4,7 +4,7 @@
 
 use crate::decoder::Decoder;
 use crate::render::{Renderer, create_device, device_name};
-use crate::window::{Looks, Window};
+use crate::window::{Desk, Window};
 use crate::{Libraries, Log};
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU64, Ordering::*};
@@ -33,10 +33,10 @@ pub struct Tools {
 unsafe impl Send for Tools {}
 
 impl Tools {
-    fn new(title: &str, looks: Looks, log: &Log) -> Result<Self> {
+    fn new(title: &str, desk: Arc<dyn Desk>, log: &Log) -> Result<Self> {
         let start = Instant::now();
         let (device, has_video) = create_device()?;
-        let window = Window::open(title.into(), looks)?;
+        let window = Window::open(title.into(), desk)?;
         let renderer = Renderer::new(&device, window.handle())?;
         let mut tools = Self { device, has_video, window, renderer, decoder: None };
         tools.make_decoder(log);
@@ -51,6 +51,14 @@ impl Tools {
             device_name(&tools.device)
         ));
         Ok(tools)
+    }
+
+    /// Shows the last picture and the controls, as the window is now.
+    pub fn draw(&mut self) -> Result<()> {
+        // (what changes from now on is for the next time)
+        self.window.take_dirty();
+        let overlay = self.window.overlay();
+        self.renderer.draw(self.window.size(), overlay.as_ref())
     }
 
     fn make_decoder(&mut self, log: &Log) {
@@ -101,13 +109,13 @@ pub struct Stage {
 
 impl Stage {
     /// Comes back at once: the work is done by a thread.
-    pub fn new(title: String, looks: Looks, log: Log) -> std::io::Result<Self> {
+    pub fn new(title: String, desk: Arc<dyn Desk>, log: Log) -> std::io::Result<Self> {
         let shared = Arc::new(Shared::default());
         let window = Arc::new(AtomicU64::new(0));
         let thread = std::thread::Builder::new().name("screen stage".into()).spawn({
             let (shared, window) = (shared.clone(), window.clone());
             move || {
-                let result = run(&shared, &window, &title, looks, &log);
+                let result = run(&shared, &window, &title, desk, &log);
                 let mut state = shared.lock();
                 state.has_failed = true;
                 state.tools = None;
@@ -120,10 +128,10 @@ impl Stage {
         Ok(Self { shared, thread: Some(thread), window })
     }
 
-    /// Asks for the window. [`Turn::take`] waits for it.
-    pub fn ask(&self) -> Turn {
+    /// Asks for the window, for something with this name. [`Turn::take`] waits for it.
+    pub fn ask(&self, name: &str) -> Turn {
         let number = self.shared.turn.fetch_add(1, AcqRel) + 1;
-        Turn { shared: self.shared.clone(), number }
+        Turn { shared: self.shared.clone(), number, name: name.into() }
     }
 
     /// The window, once there is one.
@@ -132,9 +140,9 @@ impl Stage {
     }
 }
 
-fn run(shared: &Shared, window: &AtomicU64, title: &str, looks: Looks, log: &Log) -> Result<()> {
+fn run(shared: &Shared, window: &AtomicU64, title: &str, desk: Arc<dyn Desk>, log: &Log) -> Result<()> {
     let _libraries = Libraries::start()?;
-    let tools = Tools::new(title, looks, log)?;
+    let tools = Tools::new(title, desk, log)?;
     window.store(tools.window.handle().0 as u64, Release);
     let mut state = shared.lock();
     state.tools = Some(tools);
@@ -178,6 +186,7 @@ impl Drop for Stage {
 pub struct Turn {
     shared: Arc<Shared>,
     number: u64,
+    name: String,
 }
 
 impl Turn {
@@ -195,7 +204,7 @@ impl Turn {
             }
             if let Some(tools) = state.tools.take() {
                 drop(state);
-                tools.window.reopen();
+                tools.window.reopen(&self.name);
                 return Ok(Taken { tools: Some(tools), turn: self });
             }
             let result = self.shared.changed.wait_timeout(state, Duration::from_millis(100));

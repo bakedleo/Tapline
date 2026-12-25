@@ -58,13 +58,17 @@ impl Setting {
     fn open(&self, location: &str) -> Option<Box<dyn VideoPlayer>> {
         let ask = |url: &str, _: &AtomicBool| Some(format!("list of {url}").into_bytes());
         let languages = Arc::new(Mutex::new(vec!["de".to_owned()]));
-        let video = Video { location: location.into(), languages, ask: Box::new(ask) };
+        let video = Video { name: "An app".into(), location: location.into(), languages, ask: Box::new(ask) };
         VideoHost::open(&self.host, &reporter(), video, Start { position: 3., rate: 1., volume: 0.5 })
     }
 }
 
 fn reporter() -> Reporter {
     Reporter::new(TestLog::with_others(), "test", 1)
+}
+
+fn phone() -> ScreenInfo {
+    ScreenInfo { name: "A phone".into(), ..ScreenInfo::default() }
 }
 
 /// The other side, without anything it could show.
@@ -81,7 +85,7 @@ impl Program {
     fn hear(&mut self) -> Option<ToVideo> {
         let mut data = [0; 4096];
         loop {
-            if let Some(message) = self.arrived.next().unwrap() {
+            if let Some(message) = self.arrived.pop().unwrap() {
                 return Some(message);
             }
             match self.pipe.read(&mut data) {
@@ -110,6 +114,7 @@ fn plays_a_video() {
         rate: 1.,
         volume: 0.5,
         device: "speakers".into(),
+        name: "An app".into(),
     };
     assert_eq!(program.hear(), Some(open));
     assert_eq!(program.hear(), Some(ToVideo::Volume { id: 1, volume: 1. }));
@@ -151,10 +156,10 @@ fn a_program_that_ends() {
     let setting = Setting::new("ends");
     setting.register();
     let player = setting.open("mlhls://localhost/a").unwrap();
-    let mut screen = ScreenHost::open(&setting.host, &reporter()).unwrap();
+    let mut screen = ScreenHost::open(&setting.host, &reporter(), &phone()).unwrap();
     let mut program = setting.program();
     assert!(program.hear().is_some());
-    assert_eq!(program.hear(), Some(ToVideo::Screen { id: 2 }));
+    assert_eq!(program.hear(), Some(ToVideo::Screen { id: 2, name: "A phone".into() }));
     screen.format(&[1, 2]);
     assert!(screen.frame(vec![9; 200_000], Instant::now()));
     assert_eq!(program.hear(), Some(ToVideo::Format { id: 2, data: vec![1, 2] }));
@@ -164,9 +169,9 @@ fn a_program_that_ends() {
     // the phone is told, and the next one gets a new program
     until("the end", || player.status().phase == Playing::Failed);
     assert!(!screen.frame(vec![9], Instant::now()));
-    let screen = ScreenHost::open(&setting.host, &reporter()).unwrap();
+    let screen = ScreenHost::open(&setting.host, &reporter(), &phone()).unwrap();
     let mut program = setting.program();
-    assert_eq!(program.hear(), Some(ToVideo::Screen { id: 1 }));
+    assert_eq!(program.hear(), Some(ToVideo::Screen { id: 1, name: "A phone".into() }));
     // the window is closed there
     program.say(&FromVideo::Gone { id: 1 });
     until("the window", || setting.program.shows("abc").is_none());
@@ -188,6 +193,7 @@ fn a_program_that_says_nonsense() {
         while program.hear().is_some() {}
     }
     // another version, or none of ours
+    lock(&setting.program.faults).clear();
     for first in [FromVideo::Hello { protocol: PROTOCOL + 1 }, FromVideo::Gone { id: 1 }] {
         let player = setting.open("mlhls://localhost/a").unwrap();
         let pipe = Pipe::connect(&setting.starts.recv_timeout(TIME).unwrap()).unwrap();
@@ -195,7 +201,8 @@ fn a_program_that_says_nonsense() {
         until("the end", || player.status().phase == Playing::Failed);
         assert!(!matches!(pipe.read(&mut [0; 10]), Ok(1..)));
     }
-    // that was too often
+    // two more, and that is too often
+    lock(&setting.program.faults).extend([Instant::now(); 2]);
     assert!(setting.open("mlhls://localhost/a").is_none() && setting.starts.try_recv().is_err());
     let app = setting.app.take().unwrap();
     assert!(app.call("video.register", json!({ "protocol": 0 })).is_err());
@@ -207,9 +214,31 @@ fn a_program_that_says_nonsense() {
 fn a_program_that_hangs() {
     let setting = Setting::new("hangs");
     setting.register();
-    let mut screen = ScreenHost::open(&setting.host, &reporter()).unwrap();
+    let mut screen = ScreenHost::open(&setting.host, &reporter(), &phone()).unwrap();
     let _program = setting.program();
     let start = Instant::now();
     let is_ended = (0..200).any(|_| !screen.frame(vec![0; 1 << 20], Instant::now()));
     assert!(is_ended && start.elapsed() < TIME);
+}
+
+#[test]
+fn the_sound_of_a_screen() {
+    let setting = Setting::new("sound");
+    setting.register();
+    let info = phone();
+    info.gain.set(0.);
+    let player = setting.open("mlhls://localhost/a").unwrap();
+    let screen = ScreenHost::open(&setting.host, &reporter(), &info).unwrap();
+    // (each window begins with its sound on)
+    assert_eq!(info.gain.get(), 1.);
+    let program = setting.program();
+    // a video has none here, and there is nothing with the number 3
+    for (id, gain) in [(1, 0.1), (3, 0.2), (2, 0.5)] {
+        program.say(&FromVideo::Gain { id, gain });
+    }
+    until("the sound", || info.gain.get() == 0.5);
+    program.say(&FromVideo::Gain { id: 2, gain: 0. });
+    until("the silence", || info.gain.get() == 0.);
+    drop((screen, player));
+    assert_eq!(info.gain.get(), 1.);
 }

@@ -4,8 +4,11 @@
 //! more rights. It knows nothing of AirPlay: [`Screen`] gets the parameter sets and the frames.
 
 pub mod bitstream;
+mod controls;
 pub mod decoder;
+mod menu;
 pub mod monitors;
+pub mod overlay;
 pub mod place;
 pub mod player;
 pub mod render;
@@ -18,6 +21,7 @@ use self::bitstream::Order;
 use self::decoder::{Decoder, Picture};
 use self::stage::{Stage, Turn};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -96,6 +100,8 @@ impl Waiting {
 struct Queue {
     waiting: Mutex<Waiting>,
     changed: Condvar,
+    /// what the window has made of the sound, in thousandths
+    gain: AtomicU32,
 }
 
 impl Queue {
@@ -114,12 +120,14 @@ pub struct Screen {
 }
 
 impl Screen {
-    pub fn open(stage: &Stage, log: Log) -> std::io::Result<Self> {
+    /// `name`: for people.
+    pub fn open(stage: &Stage, name: &str, log: Log) -> std::io::Result<Self> {
         let start = Instant::now();
-        let turn = stage.ask();
+        let turn = stage.ask(name);
         let queue = Arc::new(Queue::default());
         // (nothing can be decoded before the first key frame)
         queue.lock().needs_key = true;
+        queue.gain.store(1000, Relaxed);
         let thread = std::thread::Builder::new().name("screen decoder".into()).spawn({
             let (queue, log) = (queue.clone(), log.clone());
             move || {
@@ -155,6 +163,11 @@ impl Screen {
     /// It isn't shown any more: somebody has closed the window, or something else is in it.
     pub fn is_over(&self) -> bool {
         self.queue.lock().is_over
+    }
+
+    /// What somebody at the window has made of the sound, 0 to 1. (It's played elsewhere.)
+    pub fn gain(&self) -> f64 {
+        f64::from(self.queue.gain.load(Relaxed)) / 1000.
     }
 
     /// One frame: units with their length in front.
@@ -353,6 +366,7 @@ fn show(queue: &Queue, start: Instant, turn: Turn, log: &Log) -> Result<()> {
         if stage.window.is_closed() {
             break "the window was closed";
         }
+        queue.gain.store((stage.window.gain() * 1000.) as u32, Relaxed);
         let mut is_new = false;
         if let Some(frame) = &frame {
             let time = (frame.arrived.saturating_duration_since(start).as_nanos() / 100) as i64;
@@ -409,8 +423,7 @@ fn show(queue: &Queue, start: Instant, turn: Turn, log: &Log) -> Result<()> {
                     stage.renderer.load(&picture)?;
                     stage.window.set_moving();
                     is_new = true;
-                    let size = stage.window.size();
-                    stage.renderer.draw(size)?;
+                    stage.draw()?;
                     last_shown = Instant::now();
                     let arrived = start + Duration::from_nanos(picture.time.max(0) as u64 * 100);
                     // (the frame it belongs to may have been given to the decoder long ago)
@@ -435,8 +448,7 @@ fn show(queue: &Queue, start: Instant, turn: Turn, log: &Log) -> Result<()> {
             }
         }
         if !is_new && stage.window.take_dirty() {
-            let size = stage.window.size();
-            stage.renderer.draw(size)?;
+            stage.draw()?;
         }
         if let Some(first) = beginning.take_if(|first| first.shown >= 60) {
             log(format!("the first pictures: {}", first.times()));

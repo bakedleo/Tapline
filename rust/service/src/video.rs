@@ -11,7 +11,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tapline_engine::clock::local_time_ns;
 use tapline_engine::video::log::Reporter;
-use tapline_engine::video::screen::{ScreenHost, ScreenSink};
+use tapline_engine::video::screen::{Gain, ScreenHost, ScreenInfo, ScreenSink};
 use tapline_engine::video::stream::{self, Start, Video, VideoHost, VideoPlayer, is_on_phone};
 use tapline_ipc::edition::PRODUCT;
 use tapline_ipc::pipe::{Peer, Pipe};
@@ -51,6 +51,11 @@ pub enum Shows {
     Video,
 }
 
+enum Content {
+    Screen(Arc<Gain>),
+    Video(Video),
+}
+
 /// A screen or a playback in the program.
 struct Part {
     /// the id of the receiver
@@ -61,6 +66,8 @@ struct Part {
     /// nobody needs it any more, or it isn't shown any more
     is_over: AtomicBool,
     video: Option<Video>,
+    /// for the sound of a screen, which is played here
+    gain: Option<Arc<Gain>>,
     /// about playlists, which wait for the phone
     questions: AtomicUsize,
 }
@@ -153,7 +160,7 @@ impl Link {
                 return Ok(());
             }
             arrived.push(&data[..n]);
-            while let Some(message) = arrived.next()? {
+            while let Some(message) = arrived.pop()? {
                 if !self.is_ready.load(Relaxed) {
                     self.check(&message)?;
                     let this = self.clone();
@@ -208,6 +215,12 @@ impl Link {
                     part.is_over.store(true, Release);
                 }
             }
+            FromVideo::Gain { id, gain } => {
+                // (a video has its sound in the program)
+                if let Some(gain_of) = part(id).and_then(|part| part.gain.clone()) {
+                    gain_of.set(gain as f32);
+                }
+            }
             FromVideo::Log { text } => {
                 if lines.0.elapsed() > Duration::from_secs(60) {
                     *lines = (Instant::now(), 0);
@@ -252,7 +265,11 @@ impl Link {
         Ok(())
     }
 
-    fn add(self: &Arc<Self>, receiver: &str, shows: Shows, position: f64, video: Option<Video>) -> Entry {
+    fn add(self: &Arc<Self>, receiver: &str, position: f64, content: Content) -> Entry {
+        let (shows, video, gain) = match content {
+            Content::Screen(gain) => (Shows::Screen, None, Some(gain)),
+            Content::Video(video) => (Shows::Video, Some(video), None),
+        };
         let id = self.last_id.fetch_add(1, Relaxed) + 1;
         let phase = stream::Phase::Opening;
         let status = stream::Status { phase, position, duration: None, is_waiting: true };
@@ -262,6 +279,7 @@ impl Link {
             status: Mutex::new((status, Instant::now() + START_TIME)),
             is_over: AtomicBool::new(false),
             video,
+            gain,
             questions: AtomicUsize::new(0),
         });
         lock(&self.parts).insert(id, part.clone());
@@ -285,6 +303,9 @@ impl Entry {
 impl Drop for Entry {
     fn drop(&mut self) {
         self.part.is_over.store(true, Release);
+        if let Some(gain) = &self.part.gain {
+            gain.set(1.);
+        }
         self.link.send(&ToVideo::Close { id: self.id });
         lock(&self.link.parts).remove(&self.id);
         *lock(&self.link.last_use) = Instant::now();
@@ -496,9 +517,10 @@ impl ScreenHost for ReceiverVideo {
         self.program.app().is_some()
     }
 
-    fn open(&self, _: &Reporter) -> Option<Box<dyn ScreenSink>> {
-        let entry = self.program.link()?.add(&self.receiver, Shows::Screen, 0., None);
-        entry.link.send(&ToVideo::Screen { id: entry.id });
+    fn open(&self, _: &Reporter, info: &ScreenInfo) -> Option<Box<dyn ScreenSink>> {
+        info.gain.set(1.);
+        let entry = self.program.link()?.add(&self.receiver, 0., Content::Screen(info.gain.clone()));
+        entry.link.send(&ToVideo::Screen { id: entry.id, name: info.name.clone() });
         Some(Box::new(entry))
     }
 }
@@ -510,8 +532,9 @@ impl VideoHost for ReceiverVideo {
 
     fn open(&self, _: &Reporter, video: Video, start: Start) -> Option<Box<dyn VideoPlayer>> {
         let link = self.program.link()?;
-        let (location, position) = (video.location.clone(), number(start.position, MAX_TIME));
-        let entry = link.add(&self.receiver, Shows::Video, position, Some(video));
+        let (location, name) = (video.location.clone(), video.name.clone());
+        let position = number(start.position, MAX_TIME);
+        let entry = link.add(&self.receiver, position, Content::Video(video));
         entry.link.send(&ToVideo::Open {
             id: entry.id,
             location,
@@ -519,6 +542,7 @@ impl VideoHost for ReceiverVideo {
             rate: number(start.rate, 4.),
             volume: number(start.volume, 1.),
             device: (self.device)(),
+            name,
         });
         Some(Box::new(entry))
     }

@@ -1,6 +1,8 @@
 //! Draws the decoded pictures into a window, as large as possible with their aspect ratio.
 
 use crate::decoder::{Layout, Picture, Pixels};
+use crate::overlay::{Painter, Scene};
+use std::sync::Arc;
 use windows::Win32::Foundation::{E_FAIL, HMODULE, HWND, RECT};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::*;
@@ -32,6 +34,8 @@ float4 pixel(Corner corner) : SV_Target {
 }
 Texture2D<float4> picture : register(t0);
 float4 plain(Corner corner) : SV_Target { return float4(picture.Sample(smooth_sampler, corner.at).rgb, 1); }
+cbuffer Over : register(b1) { float4 opacity; };
+float4 over(Corner corner) : SV_Target { return picture.Sample(smooth_sampler, corner.at) * opacity.x; }
 ";
 
 /// The constants of the shader.
@@ -117,6 +121,24 @@ struct Source {
     views: [Option<ID3D11ShaderResourceView>; 2],
 }
 
+/// The controls over the picture.
+#[derive(Clone)]
+pub struct Overlay {
+    pub scene: Arc<Scene>,
+    /// 0 to 1, while they come and go
+    pub opacity: f32,
+}
+
+/// What draws them, and the last ones.
+struct Over {
+    painter: Painter,
+    pixel: ID3D11PixelShader,
+    blend: ID3D11BlendState,
+    opacity: ID3D11Buffer,
+    scene: Option<Arc<Scene>>,
+    texture: Option<(ID3D11Texture2D, Option<ID3D11ShaderResourceView>)>,
+}
+
 pub struct Renderer {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
@@ -129,6 +151,7 @@ pub struct Renderer {
     target: Option<ID3D11RenderTargetView>,
     size: (u32, u32),
     source: Option<Source>,
+    over: Over,
 }
 
 /// The device: the graphics card if there is one, else the processor. True: it can decode video, too.
@@ -217,10 +240,25 @@ impl Renderer {
             let chain = factory.CreateSwapChainForHwnd(device, window, &description, None, None)?;
             factory.MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER)?;
             let (mut vertex, mut pixel, mut plain) = (None, None, None);
+            let (mut over, mut blend, mut opacity) = (None, None, None);
             let (mut sampler, mut constants) = (None, None);
             device.CreateVertexShader(&vertex_code, None, Some(&mut vertex))?;
             device.CreatePixelShader(&pixel_code, None, Some(&mut pixel))?;
             device.CreatePixelShader(&plain_code, None, Some(&mut plain))?;
+            device.CreatePixelShader(&compile(s!("over"), s!("ps_5_0"))?, None, Some(&mut over))?;
+            let mut blending = D3D11_BLEND_DESC::default();
+            // (the colours of the controls are multiplied by their opacity already)
+            blending.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+                BlendEnable: true.into(),
+                SrcBlend: D3D11_BLEND_ONE,
+                DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
+                BlendOp: D3D11_BLEND_OP_ADD,
+                SrcBlendAlpha: D3D11_BLEND_ONE,
+                DestBlendAlpha: D3D11_BLEND_INV_SRC_ALPHA,
+                BlendOpAlpha: D3D11_BLEND_OP_ADD,
+                RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+            };
+            device.CreateBlendState(&blending, Some(&mut blend))?;
             let sampling = D3D11_SAMPLER_DESC {
                 Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
                 AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
@@ -236,6 +274,16 @@ impl Renderer {
                 ..Default::default()
             };
             device.CreateBuffer(&buffer, None, Some(&mut constants))?;
+            let buffer = D3D11_BUFFER_DESC { ByteWidth: 16, ..buffer };
+            device.CreateBuffer(&buffer, None, Some(&mut opacity))?;
+            let over = Over {
+                painter: Painter::new()?,
+                pixel: over.ok_or_else(missing)?,
+                blend: blend.ok_or_else(missing)?,
+                opacity: opacity.ok_or_else(missing)?,
+                scene: None,
+                texture: None,
+            };
             Ok(Self {
                 device: device.clone(),
                 context,
@@ -248,6 +296,7 @@ impl Renderer {
                 target: None,
                 size: (0, 0),
                 source: None,
+                over,
             })
         }
     }
@@ -317,7 +366,8 @@ impl Renderer {
     /// The last picture isn't shown again. The window becomes black.
     pub fn forget(&mut self) {
         self.source = None;
-        let _ = self.draw(self.size);
+        (self.over.scene, self.over.texture) = (None, None);
+        let _ = self.draw(self.size, None);
     }
 
     /// Textures for pictures of this kind.
@@ -413,11 +463,34 @@ impl Renderer {
         Ok(())
     }
 
-    /// Shows the last picture in a window of this size.
-    pub fn draw(&mut self, size: (u32, u32)) -> Result<()> {
+    /// Makes the texture with these controls, if they are others than before.
+    fn paint(&mut self, scene: &Arc<Scene>) -> Result<()> {
+        if self.over.scene.as_ref().is_some_and(|last| Arc::ptr_eq(last, scene)) {
+            return Ok(());
+        }
+        let size = (scene.size.0.max(1) as u32, scene.size.1.max(1) as u32);
+        let is_same_size = self.over.scene.as_ref().is_some_and(|last| last.size == scene.size);
+        self.over.scene = None;
+        if !is_same_size || self.over.texture.is_none() {
+            let format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            let use_for = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+            let texture = self.texture_for(use_for, size.0, size.1, format)?;
+            let view = self.view(&texture, format)?;
+            self.over.texture = Some((texture, view));
+        }
+        let (texture, _) = self.over.texture.as_ref().ok_or_else(missing)?;
+        self.over.painter.paint(scene, texture)?;
+        self.over.scene = Some(scene.clone());
+        Ok(())
+    }
+
+    /// Shows the last picture in a window of this size, and the controls over it.
+    pub fn draw(&mut self, size: (u32, u32), overlay: Option<&Overlay>) -> Result<()> {
         if size.0 == 0 || size.1 == 0 {
             return Ok(());
         }
+        // (without them the picture is still there)
+        let overlay = overlay.filter(|overlay| self.paint(&overlay.scene).is_ok());
         // SAFETY: COM calls with valid arguments; nothing holds the buffers when their size changes
         unsafe {
             if self.size != size || self.target.is_none() {
@@ -454,6 +527,28 @@ impl Renderer {
                 // (they are written to before the next picture)
                 context.PSSetShaderResources(0, Some(&[None, None]));
             }
+            if let (Some(overlay), Some((_, view))) = (overlay, &self.over.texture) {
+                let port = D3D11_VIEWPORT {
+                    Width: overlay.scene.size.0 as f32,
+                    Height: overlay.scene.size.1 as f32,
+                    MaxDepth: 1.,
+                    ..Default::default()
+                };
+                let opacity = [overlay.opacity, 0., 0., 0.];
+                context.UpdateSubresource(&self.over.opacity, 0, None, (&raw const opacity).cast(), 0, 0);
+                context.OMSetRenderTargets(Some(&[Some(target.clone())]), None);
+                context.OMSetBlendState(&self.over.blend, None, u32::MAX);
+                context.RSSetViewports(Some(&[port]));
+                context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                context.VSSetShader(&self.vertex, None);
+                context.PSSetShader(&self.over.pixel, None);
+                context.PSSetConstantBuffers(1, Some(&[Some(self.over.opacity.clone())]));
+                context.PSSetShaderResources(0, Some(std::slice::from_ref(view)));
+                context.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
+                context.Draw(3, 0);
+                context.PSSetShaderResources(0, Some(&[None]));
+                context.OMSetBlendState(None, None, u32::MAX);
+            }
             // at once: the desktop shows the newest one at its next picture, without tearing
             self.chain.Present(0, DXGI_PRESENT(0)).ok()
         }
@@ -477,5 +572,6 @@ mod tests {
         assert!(!compile(s!("vertex"), s!("vs_5_0")).unwrap().is_empty());
         assert!(!compile(s!("pixel"), s!("ps_5_0")).unwrap().is_empty());
         assert!(!compile(s!("plain"), s!("ps_5_0")).unwrap().is_empty());
+        assert!(!compile(s!("over"), s!("ps_5_0")).unwrap().is_empty());
     }
 }

@@ -1,6 +1,13 @@
 //! Where the window goes, and how large it is.
 
+use crate::overlay::Colors;
 use windows::Win32::Foundation::RECT;
+use windows::Win32::UI::WindowsAndMessaging::{
+    WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_LEFT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT,
+};
+
+/// Between the window and the edges of the screen, in units of 1/96 inch. (As Porchlight's camera windows.)
+pub const GAP: i32 = 12;
 
 /// The window takes at most this part of the height of the screen.
 const MAX_HEIGHT: f64 = 0.9;
@@ -26,6 +33,8 @@ pub struct Look {
     pub is_on_top: bool,
     /// it begins in full screen
     pub is_full: bool,
+    /// of the controls
+    pub colors: Colors,
 }
 
 impl Default for Look {
@@ -36,6 +45,7 @@ impl Default for Look {
             size: 1. / 3.,
             is_on_top: true,
             is_full: false,
+            colors: Colors::default(),
         }
     }
 }
@@ -60,11 +70,15 @@ pub fn inside(picture: (u32, u32), long_side: i32, work: &RECT) -> (i32, i32) {
     (((width * scale).round() as i32).max(1), ((height * scale).round() as i32).max(1))
 }
 
-/// The upper left end of a window of this size in its corner of the screen. `top`: the room to leave above
-/// it (on the other sides the window has an invisible edge of its own).
-pub fn position(corner: Corner, (width, height): (i32, i32), work: &RECT, top: i32) -> (i32, i32) {
-    let (left, right) = (work.left, work.right - width);
-    let (upper, lower) = (work.top + top, work.bottom - height);
+/// This much less on each side.
+pub fn shrink(rect: &RECT, by: i32) -> RECT {
+    RECT { left: rect.left + by, top: rect.top + by, right: rect.right - by, bottom: rect.bottom - by }
+}
+
+/// The upper left end of a window of this size in its corner of the screen, `gap` away from the edges.
+pub fn position(corner: Corner, (width, height): (i32, i32), work: &RECT, gap: i32) -> (i32, i32) {
+    let (left, right) = (work.left + gap, work.right - gap - width);
+    let (upper, lower) = (work.top + gap, work.bottom - gap - height);
     let (x, y) = match corner {
         Corner::TopLeft => (left, upper),
         Corner::TopRight => (right, upper),
@@ -76,12 +90,7 @@ pub fn position(corner: Corner, (width, height): (i32, i32), work: &RECT, top: i
 }
 
 /// The same for a window that gets another size and keeps its corner where it is.
-pub fn keep_corner(
-    corner: Corner,
-    before: &RECT,
-    (width, height): (i32, i32),
-    work: &RECT,
-) -> (i32, i32) {
+pub fn keep_corner(corner: Corner, before: &RECT, (width, height): (i32, i32), work: &RECT) -> (i32, i32) {
     let (x, y) = match corner {
         Corner::TopLeft => (before.left, before.top),
         Corner::TopRight => (before.right - width, before.top),
@@ -92,6 +101,28 @@ pub fn keep_corner(
         }
     };
     (x.min(work.right - width).max(work.left), y.min(work.bottom - height).max(work.top))
+}
+
+/// Somebody pulls at an edge (`WMSZ_…`): the window keeps its shape (width / height), and the other edges
+/// their place.
+pub fn keep_shape(edge: u32, rect: &mut RECT, shape: f64, min_side: i32) {
+    let (width, height) = size_of(rect);
+    let wanted =
+        if matches!(edge, WMSZ_TOP | WMSZ_BOTTOM) { f64::from(height) * shape } else { f64::from(width) };
+    // (the shorter side has a limit)
+    let width = wanted.max(f64::from(min_side) * shape.max(1.));
+    let height = (width / shape).round() as i32;
+    let width = width.round() as i32;
+    if matches!(edge, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT) {
+        rect.left = rect.right - width;
+    } else {
+        rect.right = rect.left + width;
+    }
+    if matches!(edge, WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT) {
+        rect.top = rect.bottom - height;
+    } else {
+        rect.bottom = rect.top + height;
+    }
 }
 
 /// Whether two pictures have about the same shape.
@@ -129,12 +160,12 @@ mod tests {
         // the second screen, to the left of the main one
         let work = RECT { left: -1000, top: 100, right: 0, bottom: 900 };
         let size = (300, 200);
-        assert_eq!(position(Corner::TopLeft, size, &work, 8), (-1000, 108));
-        assert_eq!(position(Corner::TopRight, size, &work, 8), (-300, 108));
-        assert_eq!(position(Corner::BottomLeft, size, &work, 8), (-1000, 700));
-        assert_eq!(position(Corner::BottomRight, size, &work, 8), (-300, 700));
+        assert_eq!(position(Corner::TopLeft, size, &work, 8), (-992, 108));
+        assert_eq!(position(Corner::TopRight, size, &work, 8), (-308, 108));
+        assert_eq!(position(Corner::BottomLeft, size, &work, 8), (-992, 692));
+        assert_eq!(position(Corner::BottomRight, size, &work, 8), (-308, 692));
         assert_eq!(position(Corner::Centre, size, &work, 8), (-650, 400));
-        // larger than the screen: the title bar stays there
+        // larger than the screen: its beginning stays there
         assert_eq!(position(Corner::BottomRight, (2000, 2000), &work, 8), (-1000, 100));
     }
 
@@ -147,6 +178,20 @@ mod tests {
         let before = RECT { left: 100, top: 100, right: 755, bottom: 500 };
         assert_eq!(keep_corner(Corner::TopLeft, &before, turned, &WORK), (100, 100));
         assert_eq!(keep_corner(Corner::Centre, &before, turned, &WORK), (272, 0));
+    }
+
+    #[test]
+    fn pulling_at_an_edge() {
+        let pull = |edge, left, top, right, bottom| {
+            let mut rect = RECT { left, top, right, bottom };
+            keep_shape(edge, &mut rect, 2., 100);
+            (rect.left, rect.top, rect.right, rect.bottom)
+        };
+        assert_eq!(pull(WMSZ_LEFT, 100, 0, 700, 200), (100, 0, 700, 300));
+        assert_eq!(pull(WMSZ_TOP, 0, 0, 400, 300), (0, 0, 600, 300));
+        assert_eq!(pull(WMSZ_TOPLEFT, 200, 50, 600, 300), (200, 100, 600, 300));
+        assert_eq!(pull(WMSZ_BOTTOMLEFT, 590, 0, 600, 10), (400, 0, 600, 100));
+        assert_eq!(pull(WMSZ_BOTTOM, 0, 0, 10, 10), (0, 0, 200, 100));
     }
 
     #[test]

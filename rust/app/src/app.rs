@@ -1525,10 +1525,12 @@ impl App {
 pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     let has = |name: &str| args.iter().any(|arg| arg == name);
     let in_tray = has("--tray");
-    let show_again = || {
-        let _ = slint::invoke_from_event_loop(|| with(|app| app.open_settings("")));
+    let show_again = |is_video: bool| {
+        let page = if is_video { "video" } else { "" };
+        let _ = slint::invoke_from_event_loop(move || with(|app| app.open_settings(page)));
     };
-    if !desktop::is_first_copy(!in_tray, show_again)? {
+    let is_video = args.windows(2).any(|pair| pair == ["--page", "video"]);
+    if !desktop::is_first_copy(!in_tray, is_video, show_again)? {
         return Ok(());
     }
     #[cfg(debug_assertions)]

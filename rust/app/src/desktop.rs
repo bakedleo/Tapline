@@ -486,8 +486,9 @@ pub fn find_obs() -> Option<PathBuf> {
         .find(|dir| dir.is_dir())
 }
 
-/// True for the first copy of the app. A later one asks the first to show its window, if it `shows`.
-pub fn is_first_copy(shows: bool, on_show: impl Fn() + Send + 'static) -> io::Result<bool> {
+/// True for the first copy of the app. A later one asks the first to show its window, if it `shows`; with
+/// `is_video`: on the page "Video". `on_show` gets that, too.
+pub fn is_first_copy(shows: bool, is_video: bool, on_show: impl Fn(bool) + Send + 'static) -> io::Result<bool> {
     // SAFETY: the handle lives as long as the process: in the thread, or closed at its end.
     unsafe {
         // (every version of Tapline has this name; a build for tests runs beside it)
@@ -495,16 +496,25 @@ pub fn is_first_copy(shows: bool, on_show: impl Fn() + Send + 'static) -> io::Re
         let product = if is_test { tapline_ipc::edition::PRODUCT } else { "Tapline" };
         let name = HSTRING::from(format!(r"Local\{product}.App.Show"));
         let event = CreateEventW(None, false, false, &name)?;
-        if GetLastError() == ERROR_ALREADY_EXISTS {
+        let is_first = GetLastError() != ERROR_ALREADY_EXISTS;
+        let video = CreateEventW(None, false, false, &HSTRING::from(format!(r"Local\{product}.App.Video")))?;
+        if !is_first {
             if shows {
-                SetEvent(event)?;
+                // (its window may come to the front in our place)
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+                SetEvent(if is_video { video } else { event })?;
             }
             return Ok(false);
         }
-        let event = event.0 as usize;
+        let events = [event.0 as usize, video.0 as usize];
         std::thread::spawn(move || {
-            while WaitForSingleObject(HANDLE(event as *mut c_void), INFINITE) == WAIT_OBJECT_0 {
-                on_show();
+            let events = events.map(|event| HANDLE(event as *mut c_void));
+            loop {
+                let which = WaitForMultipleObjects(&events, false, INFINITE).0.wrapping_sub(WAIT_OBJECT_0.0);
+                if which >= events.len() as u32 {
+                    break;
+                }
+                on_show(which == 1);
             }
         });
     }

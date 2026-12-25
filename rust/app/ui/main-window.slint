@@ -766,16 +766,16 @@ component Video inherits Page {
         }
     }
     Section { title: "Window"; }
-    Text { text: "It opens by itself when a phone sends its screen or a video, and closes at the end. Double-click it for full screen; Esc leaves it. Tapline has to run in the notification area for this."; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+    Text { text: "It opens by itself when a phone sends its screen or a video, and closes at the end. Drag it anywhere to move it, drag an edge to resize it, double-click it for full screen, right-click it for more. Tapline has to run in the notification area for this."; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
     Card {
         Row {
             first: true;
             glyph: "\u{E7B5}";
-            title: "Screen";
-            description: State.video.screen-missing ? "Not connected now: the main screen is used until it is back" : "The one it opens on";
+            title: "Open the window on";
+            description: State.video.screen-missing ? "Not connected now: it opens on the main screen until this one is back" : "While it is off or unplugged, the window opens on the main screen";
             Choice {
                 width: 260px;
-                label: "Screen";
+                label: "Open the window on";
                 enabled: State.video.enabled;
                 options: State.video.screens;
                 index: State.video.screen;
@@ -784,11 +784,11 @@ component Video inherits Page {
         }
         Row {
             glyph: "\u{E78B}";
-            title: "Position";
+            title: "Start in this corner";
             description: "If you move or resize the window, it stays that way until it closes";
             Choice {
                 width: 260px;
-                label: "Position";
+                label: "Start in this corner";
                 enabled: State.video.enabled;
                 options: ["Bottom right", "Bottom left", "Top right", "Top left", "Centre"];
                 index: State.video.corner;
@@ -797,9 +797,9 @@ component Video inherits Page {
         }
         Row {
             glyph: "\u{E740}";
-            title: "Size";
-            description: "The longer side of the picture, as a part of the screen's width";
-            Percent { label: "Size"; path: "app/videoSize"; minimum: 10; value: State.video.size; }
+            title: "Window width";
+            description: "As a part of the screen's width. The picture of a phone held upright gets this height instead";
+            Percent { label: "Window width"; path: "app/videoSize"; minimum: 10; value: State.video.size; }
         }
         Row {
             glyph: "\u{E718}";

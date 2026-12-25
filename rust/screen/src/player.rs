@@ -117,6 +117,8 @@ pub struct Start {
     pub position: f64,
     pub rate: f64,
     pub volume: f64,
+    /// of the app, for people
+    pub name: String,
     /// The id of the output, as the Core Audio functions have it. Empty: the default one.
     pub device: String,
 }
@@ -145,7 +147,7 @@ impl Player {
             failure: Mutex::default(),
         });
         source.at(start.position);
-        let turn = stage.ask();
+        let turn = stage.ask(&start.name);
         let thread = std::thread::Builder::new().name("video player".into()).spawn({
             let (control, source, device) = (control.clone(), source.clone(), start.device.clone());
             move || {
@@ -385,13 +387,7 @@ fn canvas(stage: &mut Taken, size: (u32, u32)) -> Result<Picture> {
     Ok(Picture { size, surface: surface.cast()? })
 }
 
-fn play(
-    control: &Arc<Control>,
-    source: &Arc<dyn Source>,
-    device: &str,
-    turn: Turn,
-    log: &Log,
-) -> Result<()> {
+fn play(control: &Arc<Control>, source: &Arc<dyn Source>, device: &str, turn: Turn, log: &Log) -> Result<()> {
     let _libraries = Libraries::start()?;
     let begin = Instant::now();
     let mut stage = turn.take()?;
@@ -413,7 +409,7 @@ fn play(
                 !wishes.is_over
                     && wishes.seek.is_none()
                     && wishes.rate == rate
-                    && wishes.volume == volume
+                    && wishes.volume * stage.window.gain() == volume
                     && !control.has_frame.load(Acquire)
             };
             let result = control.changed.wait_timeout_while(wishes, PAUSE, is_idle);
@@ -421,8 +417,10 @@ fn play(
             if wishes.is_over {
                 break "stopped";
             }
-            if volume != wishes.volume {
-                volume = wishes.volume;
+            // (the window has a volume of its own)
+            let wanted = wishes.volume * stage.window.gain();
+            if volume != wanted {
+                volume = wanted;
                 player.SetVolume(volume.clamp(0., 1.))?;
             }
             if rate != wishes.rate {
@@ -476,8 +474,7 @@ fn play(
                     let start = Instant::now();
                     player.CopyFrameToVideoSurface(&picture.surface)?;
                     stage.window.set_moving();
-                    let size = stage.window.size();
-                    stage.renderer.draw(size)?;
+                    stage.draw()?;
                     let time = start.elapsed();
                     frames += 1;
                     copies += time;
@@ -485,8 +482,7 @@ fn play(
                 }
             }
         } else if stage.window.take_dirty() {
-            let size = stage.window.size();
-            stage.renderer.draw(size)?;
+            stage.draw()?;
         }
         if Instant::now() < next_status && !control.has_ended.load(Acquire) {
             continue;

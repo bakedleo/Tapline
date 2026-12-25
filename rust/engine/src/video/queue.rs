@@ -9,7 +9,9 @@
 //! all MIT.
 
 use super::app::{playlist_event, playlist_request_body};
-use super::describe::{describe, describe_playlist, describe_url, first_entry, playlist_seconds, safe_text};
+use super::describe::{
+    describe, describe_playlist, describe_url, first_entry, name_for_people, playlist_seconds, safe_text,
+};
 use super::log::Reporter;
 use super::stream::{Asker, Phase, Start, Status, Video, VideoHost, VideoPlayer, is_on_phone};
 use crate::airplay2::events::{CurrentChannel, current};
@@ -178,6 +180,8 @@ struct Question {
 }
 
 struct Item {
+    /// of the app, for people
+    app: String,
     uuid: String,
     location: String,
     start: f64,
@@ -621,6 +625,7 @@ impl Queue {
             ["Start-Position", "Start-Position-Seconds"].iter().find_map(|key| seconds(item.get(key)));
         self.choose_languages(item.get("selectedMediaArray"));
         self.items.push_back(Item {
+            app: name_for_people(item.get("clientProcName").as_str()),
             uuid: uuid.into(),
             location: location.into(),
             start: start.unwrap_or(0.),
@@ -646,7 +651,12 @@ impl Queue {
     pub fn play_old(&mut self, url: &str, now: f64) {
         if url.len() <= MAX_URL {
             self.is_old = true;
-            self.items = VecDeque::from([Item { uuid: String::new(), location: url.into(), start: 0. }]);
+            self.items = VecDeque::from([Item {
+                app: String::new(),
+                uuid: String::new(),
+                location: url.into(),
+                start: 0.,
+            }]);
             self.load("", now);
         }
     }
@@ -814,7 +824,8 @@ impl Worker {
         (playing.take_over)();
         self.volume = (playing.volume)();
         let (languages, ask) = (self.queue.languages.clone(), Playing::asker(self.inputs.clone()));
-        let video = Video { location, languages, ask };
+        let name = self.queue.items.front().map(|item| item.app.clone()).unwrap_or_default();
+        let video = Video { name, location, languages, ask };
         let start = Start { volume: self.volume, ..start };
         self.player = playing.host.open(&self.reporter, video, start);
         if self.player.is_none() {

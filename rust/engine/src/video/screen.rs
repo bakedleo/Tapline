@@ -14,7 +14,7 @@ use aes::cipher::{BlockCipherEncrypt, KeyInit};
 use std::io;
 use std::net::{IpAddr, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 pub const HEADER_LEN: usize = 128;
@@ -23,6 +23,33 @@ pub const MAX_PAYLOAD: usize = 16 * 1024 * 1024;
 const MAX_NALS: usize = 1024;
 
 /// Who shows the screen. It gets what the sender wrote, checked for nothing but the encryption.
+/// What somebody at the PC has made of the sound of a screen, 0 to 1.
+pub struct Gain(AtomicU32);
+
+impl Default for Gain {
+    fn default() -> Self {
+        Self(AtomicU32::new(1f32.to_bits()))
+    }
+}
+
+impl Gain {
+    pub fn set(&self, gain: f32) {
+        self.0.store(gain.clamp(0., 1.).to_bits(), Relaxed);
+    }
+
+    pub fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Relaxed))
+    }
+}
+
+/// Whose screen it is.
+#[derive(Clone, Default)]
+pub struct ScreenInfo {
+    /// for people, not for the log; empty: not known
+    pub name: String,
+    pub gain: Arc<Gain>,
+}
+
 pub trait ScreenHost: Send + Sync {
     /// Somebody may show a screen soon.
     fn prepare(&self) {}
@@ -33,7 +60,7 @@ pub trait ScreenHost: Send + Sync {
     }
 
     /// A stream begins. The end is when the sink is dropped.
-    fn open(&self, reporter: &Reporter) -> Option<Box<dyn ScreenSink>>;
+    fn open(&self, reporter: &Reporter, info: &ScreenInfo) -> Option<Box<dyn ScreenSink>>;
 }
 
 pub trait ScreenSink: Send {
@@ -409,6 +436,7 @@ pub fn open(
     ciphers: Vec<(&'static str, Cipher)>,
     reporter: Reporter,
     host: Option<Arc<dyn ScreenHost>>,
+    info: ScreenInfo,
     timeline: Arc<Timeline>,
     is_replaced: impl Fn() -> bool + Send + 'static,
 ) -> io::Result<TcpPort> {
@@ -423,7 +451,7 @@ pub fn open(
         reporter.say("the sender has connected to the screen port");
         let mut analyzer = Analyzer::new(ciphers.clone());
         analyzer.set_timeline(timeline.clone());
-        analyzer.set_sink(host.as_ref().and_then(|host| host.open(&reporter)));
+        analyzer.set_sink(host.as_ref().and_then(|host| host.open(&reporter, &info)));
         let mut next_report = Instant::now() + FIRST_REPORT;
         let end = loop {
             match read_packet(&mut stream, stop) {

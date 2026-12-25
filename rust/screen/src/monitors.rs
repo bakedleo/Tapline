@@ -53,7 +53,9 @@ fn names() -> Vec<(String, String)> {
     let (mut path_count, mut mode_count) = (0, 0);
     // SAFETY: the lists have the sizes Windows has told; it says how much of them it has filled
     unsafe {
-        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count) != ERROR_SUCCESS {
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
+            != ERROR_SUCCESS
+        {
             return Vec::new();
         }
         let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];

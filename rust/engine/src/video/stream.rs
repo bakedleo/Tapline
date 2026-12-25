@@ -31,6 +31,8 @@ pub type Languages = Arc<Mutex<Vec<String>>>;
 
 /// What is to be played.
 pub struct Video {
+    /// of the app, for people; empty: not known
+    pub name: String,
     /// the address of the first playlist
     pub location: String,
     pub languages: Languages,
@@ -120,7 +122,7 @@ pub fn is_on_phone(location: &str) -> bool {
 
 impl Stream {
     pub fn new(video: Video, fetcher: Arc<Fetcher>, reporter: Reporter) -> Self {
-        let Video { location, languages, ask } = video;
+        let Video { location, languages, ask, .. } = video;
         Self {
             location,
             languages,
@@ -308,7 +310,12 @@ mod tests {
             answers.iter().find(|(known, _)| *known == url).map(|(_, text)| text.as_bytes().to_vec())
         };
         let fetcher = Arc::new(Fetcher::new(None).unwrap());
-        let video = Video { location: location.into(), languages: Arc::default(), ask: Box::new(ask) };
+        let video = Video {
+            name: String::new(),
+            location: location.into(),
+            languages: Arc::default(),
+            ask: Box::new(ask),
+        };
         Stream::new(video, fetcher, Reporter::new(log, "test", 1))
     }
 

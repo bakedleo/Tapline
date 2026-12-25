@@ -14,7 +14,7 @@ use tapline_engine::video::screen::ScreenSink;
 use tapline_engine::video::stream::{self, Asker, Languages, Start, Video, VideoPlayer};
 use tapline_ipc::pipe::Pipe;
 use tapline_ipc::video::{Broken, FromVideo, Message, Messages, PROTOCOL, Phase, ToVideo};
-use tapline_screen::window::Looks;
+use tapline_screen::window::Desk;
 
 const CONNECT_TIME: Duration = Duration::from_secs(5);
 const STATUS_INTERVAL: Duration = Duration::from_millis(100);
@@ -35,7 +35,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 type Questions = Arc<Mutex<HashMap<u32, SyncSender<Option<Vec<u8>>>>>>;
 
 enum Part {
-    Screen { shown: Shown, is_told: bool },
+    Screen { shown: Shown, is_told: bool, gain: f64 },
     Video { player: Played, languages: Languages, questions: Questions },
 }
 
@@ -105,9 +105,9 @@ impl Program {
 
     fn take(&self, message: ToVideo) -> Result<(), Broken> {
         match message {
-            ToVideo::Screen { id } => {
-                let shown = self.windows.show(&self.reporter(id));
-                self.add(id, shown.map(|shown| Part::Screen { shown, is_told: false }))?;
+            ToVideo::Screen { id, name } => {
+                let shown = self.windows.show(&self.reporter(id), &name);
+                self.add(id, shown.map(|shown| Part::Screen { shown, is_told: false, gain: 1. }))?;
             }
             ToVideo::Format { id, data } => {
                 if let Some(Part::Screen { shown, .. }) = lock(&self.parts).get_mut(&id) {
@@ -122,10 +122,10 @@ impl Program {
                     shown.frame(data, arrived);
                 }
             }
-            ToVideo::Open { id, location, position, rate, volume, device } => {
+            ToVideo::Open { id, location, position, rate, volume, device, name } => {
                 let (languages, questions) = (Languages::default(), Questions::default());
                 let ask = asker(id, questions.clone(), self.out.clone());
-                let video = Video { location, languages: languages.clone(), ask };
+                let video = Video { name, location, languages: languages.clone(), ask };
                 let start = Start { position, rate, volume };
                 let player = self.windows.play(&self.reporter(id), video, start, device);
                 self.add(id, player.map(|player| Part::Video { player, languages, questions }))?;
@@ -177,9 +177,13 @@ fn report(parts: &Parts, out: &SyncSender<FromVideo>) {
         for (id, part) in lock(parts).iter_mut() {
             let news = match part {
                 Part::Video { player, .. } => status_of(*id, &player.status()),
-                Part::Screen { shown, is_told } if shown.is_over() && !*is_told => {
+                Part::Screen { shown, is_told, .. } if shown.is_over() && !*is_told => {
                     *is_told = true;
                     FromVideo::Gone { id: *id }
+                }
+                Part::Screen { shown, gain, .. } if shown.gain() != *gain => {
+                    *gain = shown.gain();
+                    FromVideo::Gain { id: *id, gain: *gain }
                 }
                 Part::Screen { .. } => continue,
             };
@@ -200,7 +204,7 @@ fn write(pipe: &Pipe, messages: &Receiver<FromVideo>) {
 
 /// Comes back when the service has closed the pipe; the program should end then, whatever still runs.
 /// `server`: the process which has to be at the other end. `test_server`: see [`Windows::new`].
-pub fn run(name: &str, server: u32, looks: Looks, test_server: Option<String>) -> io::Result<()> {
+pub fn run(name: &str, server: u32, desk: Arc<dyn Desk>, test_server: Option<String>) -> io::Result<()> {
     let end = Instant::now() + CONNECT_TIME;
     let pipe = loop {
         match Pipe::connect(name) {
@@ -224,7 +228,7 @@ pub fn run(name: &str, server: u32, looks: Looks, test_server: Option<String>) -
             let _ = out.try_send(FromVideo::Log { text: format!("{who}: {text}") });
         }
     }));
-    let windows = Windows::new("Tapline", looks, log.clone(), test_server)?;
+    let windows = Windows::new("Tapline", desk, log.clone(), test_server)?;
     let parts = Parts::default();
     std::thread::Builder::new().name("video status".into()).spawn({
         let (parts, out) = (parts.clone(), out.clone());
@@ -238,7 +242,7 @@ pub fn run(name: &str, server: u32, looks: Looks, test_server: Option<String>) -
     let program = std::mem::ManuallyDrop::new(program);
     while let Ok(n @ 1..) = pipe.read(&mut data) {
         arrived.push(&data[..n]);
-        while let Some(message) = arrived.next()? {
+        while let Some(message) = arrived.pop()? {
             program.take(message)?;
         }
     }

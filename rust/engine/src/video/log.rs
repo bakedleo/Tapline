@@ -5,6 +5,9 @@ use std::io::Write;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
+/// Gets who and what.
+pub type Writer = Box<dyn Fn(&str, &str) + Send + Sync>;
+
 /// A sender which goes wild doesn't fill the disk.
 const MAX_SIZE: usize = 20 * 1024 * 1024;
 const MAX_LINE: usize = 4000;
@@ -18,7 +21,7 @@ enum Place {
     /// a file of its own, with the time since the start
     File(Instant, Mutex<State>),
     /// to somebody who does something with who and what
-    Other(Box<dyn Fn(&str, &str) + Send + Sync>),
+    Other(Writer),
 }
 
 pub struct TestLog(Place);
@@ -28,7 +31,7 @@ impl TestLog {
         Arc::new(Self(Place::File(Instant::now(), Mutex::new(State { out, size: 0 }))))
     }
 
-    pub fn to(other: Box<dyn Fn(&str, &str) + Send + Sync>) -> Arc<Self> {
+    pub fn to(other: Writer) -> Arc<Self> {
         Arc::new(Self(Place::Other(other)))
     }
 

@@ -4,12 +4,16 @@ use std::sync::Arc;
 use std::time::Instant;
 use tapline_engine::video::fetch::Fetcher;
 use tapline_engine::video::log::{Reporter, TestLog};
-use tapline_engine::video::screen::{ScreenHost, ScreenSink};
+use tapline_engine::video::screen::{ScreenHost, ScreenInfo, ScreenSink};
 use tapline_engine::video::stream::{self, Stream, Video, VideoHost, VideoPlayer};
 use tapline_screen::player::{self, Player, Source};
 use tapline_screen::stage::Stage;
-use tapline_screen::window::Looks;
+use tapline_screen::window::Desk;
 use tapline_screen::{Log, Screen};
+
+fn or(name: &str, usual: &str) -> String {
+    if name.is_empty() { usual } else { name }.into()
+}
 
 pub struct Windows {
     stage: Stage,
@@ -78,12 +82,12 @@ impl Windows {
     /// "http://127.0.0.1:1234".
     pub fn new(
         title: &str,
-        looks: Looks,
+        desk: Arc<dyn Desk>,
         log: Arc<TestLog>,
         test_server: Option<String>,
     ) -> std::io::Result<Self> {
         let fetcher = Arc::new(Fetcher::new(test_server)?);
-        let stage = Stage::new(title.into(), looks, Arc::new(move |text| log.line("window", &text)))?;
+        let stage = Stage::new(title.into(), desk, Arc::new(move |text| log.line("window", &text)))?;
         Ok(Self { stage, fetcher })
     }
 
@@ -95,17 +99,18 @@ impl Windows {
         start: stream::Start,
         device: String,
     ) -> Option<Played> {
+        let name = or(&video.name, "Video");
         let stream = Stream::new(video, self.fetcher.clone(), reporter.clone());
         let start =
-            player::Start { position: start.position, rate: start.rate, volume: start.volume, device };
+            player::Start { position: start.position, rate: start.rate, volume: start.volume, name, device };
         Player::open(&self.stage, Arc::new(Parts(stream)), &start, log_to(reporter, "VIDEO"))
             .inspect_err(|e| reporter.say(format!("PROBLEM: no thread for the video: {e}")))
             .ok()
             .map(Played)
     }
 
-    pub fn show(&self, reporter: &Reporter) -> Option<Shown> {
-        Screen::open(&self.stage, log_to(reporter, "PICTURE"))
+    pub fn show(&self, reporter: &Reporter, name: &str) -> Option<Shown> {
+        Screen::open(&self.stage, &or(name, "Screen mirroring"), log_to(reporter, "PICTURE"))
             .inspect_err(|e| reporter.say(format!("PROBLEM: no thread for the picture: {e}")))
             .ok()
             .map(|screen| Shown(screen, reporter.clone()))
@@ -119,14 +124,19 @@ impl VideoHost for Windows {
 }
 
 impl ScreenHost for Windows {
-    fn open(&self, reporter: &Reporter) -> Option<Box<dyn ScreenSink>> {
-        Some(Box::new(self.show(reporter)?))
+    fn open(&self, reporter: &Reporter, info: &ScreenInfo) -> Option<Box<dyn ScreenSink>> {
+        Some(Box::new(self.show(reporter, &info.name)?))
     }
 }
 
 pub struct Shown(Screen, Reporter);
 
 impl Shown {
+    /// What somebody at the window has made of the sound.
+    pub fn gain(&self) -> f64 {
+        self.0.gain()
+    }
+
     /// The window was closed, or shows something else.
     pub fn is_over(&self) -> bool {
         self.0.is_over()

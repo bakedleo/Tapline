@@ -3,7 +3,8 @@
 //! pipe, or with the app.
 
 use crate::app_settings::AppSettings;
-use crate::{data_dir, ui, views};
+use crate::appearance::Appearance;
+use crate::{data_dir, desktop, ui, views};
 use serde_json::Value;
 use std::error::Error;
 use std::os::windows::io::AsRawHandle;
@@ -14,7 +15,9 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::SystemTime;
 use tapline_ipc::edition::{IS_TEST, PRODUCT};
 use tapline_screen::monitors::{Monitor, monitors};
+use tapline_screen::overlay;
 use tapline_screen::place::{Corner, Look, size_of};
+use tapline_screen::window::Desk;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -36,7 +39,24 @@ fn settings_file() -> PathBuf {
     data_dir(PRODUCT).join("app.json")
 }
 
-pub fn look(settings: &AppSettings) -> Look {
+/// Those of the theme: over a picture they are translucent, as in Porchlight.
+fn colors(settings: &AppSettings, is_windows_dark: bool) -> overlay::Colors {
+    let colors = Appearance::new(settings).colors(is_windows_dark);
+    let plain = |color: slint::Color| u32::from_be_bytes([0, color.red(), color.green(), color.blue()]);
+    let (back, hot, pressed) = (plain(colors.card), plain(colors.control_line), plain(colors.line));
+    let (thin, thick) = if colors.dark { (0.55, 0.9) } else { (0.88, 1.) };
+    overlay::Colors {
+        is_dark: colors.dark,
+        back: (back, thin),
+        hot: (hot, thick),
+        pressed: (pressed, 1.),
+        text: plain(colors.text),
+        accent: plain(colors.accent),
+        on_accent: plain(colors.on_accent),
+    }
+}
+
+pub fn look(settings: &AppSettings, is_windows_dark: bool) -> Look {
     let corner = CORNERS.iter().find(|(name, _)| *name == settings.text("videoCorner"));
     Look {
         monitor: settings.text("videoScreen").into(),
@@ -44,21 +64,42 @@ pub fn look(settings: &AppSettings) -> Look {
         size: settings.number("videoSize").clamp(10., 100.) / 100.,
         is_on_top: settings.is_on("videoOnTop"),
         is_full: settings.is_on("videoFullScreen"),
+        colors: colors(settings, is_windows_dark),
     }
 }
 
 /// The settings as the file has them; the app changes it while a video is shown.
 fn current_look() -> Look {
-    static LAST: Mutex<Option<(SystemTime, Look)>> = Mutex::new(None);
+    static LAST: Mutex<Option<((SystemTime, bool), Look)>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
     let time = std::fs::metadata(settings_file()).and_then(|data| data.modified()).ok();
+    let is_dark = desktop::is_dark();
     match (&*last, time) {
-        (Some((known, look)), Some(time)) if *known == time => look.clone(),
+        (Some((known, look)), Some(time)) if *known == (time, is_dark) => look.clone(),
         (Some((_, look)), None) => look.clone(),
         (_, time) => {
-            let look = look(&AppSettings::read(settings_file()));
-            *last = Some((time.unwrap_or(SystemTime::UNIX_EPOCH), look.clone()));
+            let look = look(&AppSettings::read(settings_file()), is_dark);
+            *last = Some(((time.unwrap_or(SystemTime::UNIX_EPOCH), is_dark), look.clone()));
             look
+        }
+    }
+}
+
+/// What the window has from the app.
+struct Settings;
+
+impl Desk for Settings {
+    fn look(&self) -> Look {
+        current_look()
+    }
+
+    /// The app that runs shows its page.
+    fn open_settings(&self) {
+        let result = std::env::current_exe().and_then(|app| {
+            Command::new(app).args(["--page", "video"]).creation_flags(CREATE_NO_WINDOW.0).spawn()
+        });
+        if let Err(e) = result {
+            log::warn!("the settings can't be opened: {e}");
         }
     }
 }
@@ -67,7 +108,7 @@ fn current_look() -> Look {
 pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     let [pipe, service] = args else { return Err("--video is for Tapline itself".into()) };
     let test_server = if IS_TEST { std::env::var("TAPLINE_TEST_SERVER").ok() } else { None };
-    Ok(tapline_video::process::run(pipe, service.parse()?, Arc::new(current_look), test_server)?)
+    Ok(tapline_video::process::run(pipe, service.parse()?, Arc::new(Settings), test_server)?)
 }
 
 /// Everything in it ends with this process, however that ends.
@@ -95,17 +136,20 @@ fn job() -> windows::core::Result<HANDLE> {
 /// The service needs it.
 pub fn start(params: &Value) -> Result<(), Box<dyn Error>> {
     let pipe = params["pipe"].as_str().unwrap_or_default();
-    let is_ours = pipe.strip_prefix(&format!("{PRODUCT}-video-")).is_some_and(|random| {
-        random.len() == 32 && random.bytes().all(|letter| letter.is_ascii_hexdigit())
-    });
+    let is_ours = pipe
+        .strip_prefix(&format!("{PRODUCT}-video-"))
+        .is_some_and(|random| random.len() == 32 && random.bytes().all(|letter| letter.is_ascii_hexdigit()));
     let service = params["process"].as_u64().and_then(|id| u32::try_from(id).ok());
-    let (true, Some(service)) = (is_ours, service) else { return Err("the service asks for something odd".into()) };
+    let (true, Some(service)) = (is_ours, service) else {
+        return Err("the service asks for something odd".into());
+    };
     let mut child = Command::new(std::env::current_exe()?)
         .args([OPTION, pipe, &service.to_string()])
         .creation_flags(CREATE_NO_WINDOW.0)
         .spawn()?;
     // SAFETY: both handles are open
-    let in_job = job().and_then(|job| unsafe { AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())) });
+    let in_job =
+        job().and_then(|job| unsafe { AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())) });
     if let Err(e) = in_job {
         // (without it: it still ends with its pipe, which the service closes when the app is gone)
         log::warn!("the video program may stay for a moment after the app: {e}");
@@ -163,7 +207,7 @@ pub fn corner(index: usize) -> Option<&'static str> {
 
 /// `service`: its settings for videos.
 pub fn view(settings: &AppSettings, service: &Value) -> ui::VideoSettings {
-    let (screens, look) = (Screens::now(settings), look(settings));
+    let (screens, look) = (Screens::now(settings), look(settings, false));
     ui::VideoSettings {
         enabled: service["enabled"] == true,
         screens: views::strings(screens.list.iter().map(|(_, name)| name.clone())),
@@ -185,14 +229,17 @@ mod tests {
     #[test]
     fn settings_of_the_window() {
         let mut settings = AppSettings::read(PathBuf::from("none"));
-        let look_now = look(&settings);
-        assert_eq!((look_now.corner, look_now.is_on_top, look_now.is_full), (Corner::BottomRight, true, false));
+        let look_now = look(&settings, true);
+        assert_eq!(
+            (look_now.corner, look_now.is_on_top, look_now.is_full),
+            (Corner::BottomRight, true, false)
+        );
         assert!((look_now.size - 1. / 3.).abs() < 0.01);
         settings.set("videoCorner", "centre");
         settings.set("videoSize", 1000);
-        assert_eq!((look(&settings).corner, look(&settings).size), (Corner::Centre, 1.));
+        assert_eq!((look(&settings, true).corner, look(&settings, true).size), (Corner::Centre, 1.));
         settings.set("videoCorner", 7);
-        assert_eq!(look(&settings).corner, Corner::BottomRight);
+        assert_eq!(look(&settings, true).corner, Corner::BottomRight);
     }
 
     #[test]

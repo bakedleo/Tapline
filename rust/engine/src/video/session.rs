@@ -1,18 +1,21 @@
 //! The screen and its sound on one connection: the keys, the clock and the ports.
 
+use super::describe::name_for_people;
 use super::fairplay::{KEY_MESSAGE_LEN, unwrap_key};
 use super::log::Reporter;
 use super::ntp::NtpClient;
 use super::ports::TcpPort;
-use super::screen::{self, Cipher, ScreenHost, session_key, stream_key};
+use super::screen::{self, Cipher, Gain, ScreenHost, ScreenInfo, session_key, stream_key};
 use super::sound::{ScreenSound, Timeline};
 use crate::airplay2::decoder::AudioFormat;
 use crate::airplay2::plist::Plist;
 use crate::airplay2::session::Ap2Session;
+use crate::output::pipe::AudioPipe;
 use crate::session::AudioHost;
 use std::io;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 
 pub const SCREEN_STREAM: i64 = 110;
 pub const AUDIO_STREAM: i64 = 96;
@@ -22,6 +25,39 @@ const MAX_STREAMS: usize = 4;
 enum Ports {
     Screen { _data: TcpPort },
     Audio { _sound: ScreenSound, session: Option<Arc<Ap2Session>> },
+}
+
+/// Plays the sound of a screen as music is played, but its window has a volume of its own. (Only the
+/// speakers follow it, as with the volume of the sender.)
+struct ScreenAudio {
+    audio: Arc<dyn AudioHost>,
+    gain: Arc<Gain>,
+}
+
+impl AudioHost for ScreenAudio {
+    fn speaker_gain(&self) -> f32 {
+        self.audio.speaker_gain() * self.gain.get()
+    }
+
+    fn on_pcm(&self, samples: &[f32], sample_rate: u32, due_ns: i64) {
+        self.audio.on_pcm(samples, sample_rate, due_ns);
+    }
+
+    fn on_flush(&self) {
+        self.audio.on_flush();
+    }
+
+    fn play(&self, pipe: Arc<AudioPipe>) -> io::Result<JoinHandle<()>> {
+        self.audio.play(pipe)
+    }
+
+    fn start_fill_ns(&self) -> i64 {
+        self.audio.start_fill_ns()
+    }
+
+    fn resend_queue_packets(&self) -> usize {
+        self.audio.resend_queue_packets()
+    }
 }
 
 pub struct ScreenSession {
@@ -37,6 +73,7 @@ pub struct ScreenSession {
     streams: Vec<(i64, Ports)>,
     /// the sender has said that it's about its screen
     is_mirroring: bool,
+    info: ScreenInfo,
     /// Whose screen or music is there: the last one's.
     current: Current,
 }
@@ -62,6 +99,7 @@ impl ScreenSession {
             screen_id: None,
             streams: Vec::new(),
             is_mirroring: false,
+            info: ScreenInfo::default(),
             current,
         }
     }
@@ -80,6 +118,7 @@ impl ScreenSession {
     /// The first SETUP. Gives the port of our side of the clock, 0 if there is none.
     pub fn begin(&mut self, setup: &Plist, client: IpAddr) -> u16 {
         self.is_mirroring = setup.get("isScreenMirroringSession").as_bool() == Some(true);
+        self.info.name = name_for_people(setup.get("name").as_str());
         if let Some(host) = self.host.as_ref().filter(|_| self.is_mirroring) {
             host.prepare();
         }
@@ -157,10 +196,11 @@ impl ScreenSession {
             .say(format!("a screen stream; keys to try: {}", if names.is_empty() { "none" } else { &names }));
         let current = self.current.clone();
         *current.lock().unwrap_or_else(PoisonError::into_inner) = Some(client);
-        let is_replaced =
-            move || current.lock().unwrap_or_else(PoisonError::into_inner).is_some_and(|other| other != client);
+        let is_replaced = move || {
+            current.lock().unwrap_or_else(PoisonError::into_inner).is_some_and(|other| other != client)
+        };
         let (reporter, host, timeline) = (self.reporter.clone(), self.host.clone(), self.timeline.clone());
-        let port = screen::open(client, ciphers, reporter, host, timeline, is_replaced)
+        let port = screen::open(client, ciphers, reporter, host, self.info.clone(), timeline, is_replaced)
             .map_err(|e| failed(&self.reporter, &e))?;
         let answer = Plist::dict([("type", SCREEN_STREAM.into()), ("dataPort", port.port().into())]);
         self.screen_id = Some(id);
@@ -205,7 +245,10 @@ impl ScreenSession {
         ));
         let format = play.map(|(format, _)| format);
         let session = play
-            .map(|(format, audio)| Ap2Session::fed(format, client, audio.clone()).map(Arc::new))
+            .map(|(format, audio)| {
+                let audio = ScreenAudio { audio: audio.clone(), gain: self.info.gain.clone() };
+                Ap2Session::fed(format, client, Arc::new(audio)).map(Arc::new)
+            })
             .transpose()
             .map_err(|e| failed(&self.reporter, &e))?;
         let (timeline, reporter) = (self.timeline.clone(), self.reporter.clone());

@@ -59,6 +59,17 @@ fn is_id(word: &str) -> bool {
     digits >= 7 || (is_hex && digits > 0) || (word.len() >= 16 && digits >= 3) || word.len() > 48
 }
 
+/// A name for people, at most 60 letters. (It isn't for the log.)
+pub fn name_for_people(name: &str) -> String {
+    // (nothing that isn't visible, or turns the text around)
+    let is_odd = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
+    };
+    let name: String = name.chars().take(200).filter(|c| !is_odd(*c)).take(60).collect();
+    name.trim().into()
+}
+
 /// Text without addresses and ids.
 pub fn safe_text(text: &str, max: usize) -> String {
     let is_inside = |c: char| c.is_ascii_alphanumeric() || "-_.:%[]/".contains(c);
@@ -288,6 +299,14 @@ pub fn first_entry(data: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_for_people() {
+        assert_eq!(name_for_people(" Zoë’s iPhone\n"), "Zoë’s iPhone");
+        assert_eq!(name_for_people("a\u{202E}b\u{200B}\0c"), "abc");
+        assert_eq!(name_for_people(&"ü".repeat(1000)).chars().count(), 60);
+        assert_eq!(name_for_people(""), "");
+    }
     use crate::fuzz_tests::random_plist;
     use crate::test_fuzz::fuzz;
 

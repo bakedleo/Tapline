@@ -62,8 +62,10 @@ fn main() {
     let begin = Instant::now();
     let log: tapline_screen::Log =
         Arc::new(move |text| println!("{:.3} {text}", begin.elapsed().as_secs_f64()));
-    let stage = Stage::new("Tapline test".into(), Arc::new(Default::default), log.clone()).unwrap();
-    let start = Start { position: 0., rate: 1., volume: 0.5, device: String::new() };
+    let stage =
+        Stage::new("Tapline test".into(), Arc::new(tapline_screen::place::Look::default), log.clone())
+            .unwrap();
+    let start = Start { position: 0., rate: 1., volume: 0.5, name: "A test".into(), device: String::new() };
     let player = Player::open(&stage, Arc::new(Folder(folder.into())), &start, log.clone()).unwrap();
     for i in 0..seconds * 2 {
         std::thread::sleep(Duration::from_millis(500));
