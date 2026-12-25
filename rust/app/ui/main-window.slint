@@ -948,7 +948,7 @@ component Updates inherits Page {
         Row {
             glyph: "\u{E8EC}";
             title: "Also offer beta versions";
-            description: "Betas bring new features early, and may still have rough edges. Finished versions always come";
+            description: "Betas bring new features early, and may still have rough edges. You get finished versions either way";
             Toggle { label: "Also offer beta versions"; enabled: State.connected; checked: State.updates.betas; toggled(on) => { Do.set-bool("updates/betas", on); } }
         }
         Row {
