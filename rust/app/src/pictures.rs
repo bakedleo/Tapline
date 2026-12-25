@@ -84,8 +84,12 @@ impl App {
             11 => {
                 self.show_look();
                 self.fill_popup();
+                self.flyout.set_video("screen".into());
             }
             12 => {
+                // (here: the service may have told otherwise meanwhile)
+                self.flyout.set_video("screen".into());
+                self.flyout.set_video_hidden(true);
                 save(self.flyout.window(), &name("flyout"));
                 save(self.mini.window(), &name("mini"));
                 save(self.popup.window(), &name("popup"));

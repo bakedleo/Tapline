@@ -138,6 +138,11 @@ impl VideoReceiver {
         VideoConnection { reporter, legacy, kinds: Vec::new(), is_silent: false, start: Instant::now() }
     }
 
+    /// Not a request which music has, too. (It needs the password, if there is one.)
+    pub fn is_for_videos(request: &Request) -> bool {
+        AppVideo::is_known(request)
+    }
+
     /// None: it's for the receiver of music.
     pub fn handle(
         &self,

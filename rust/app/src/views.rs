@@ -181,8 +181,8 @@ pub fn status(a: &Value, around: Around) -> ui::Status {
         cover: around.cover,
         speakers: describe_speakers(around.devices, around.speakers).into(),
         obs: match around.readers {
-            0 => "No Tapline AirPlay source open in OBS".into(),
-            n => format!("Tapline AirPlay source active in OBS ({n})").into(),
+            0 => "No Tapline source open in OBS".into(),
+            n => format!("Tapline sources open in OBS: {n}").into(),
         },
         obs_sources: sources.into(),
         sender_volume: match (receiving || !connection.is_empty() || !sender.is_empty(), volume <= MUTE) {
@@ -479,11 +479,11 @@ pub fn plugin_outcome(is_install: bool, result: Outcome, is_obs_running: bool) -
     };
     match (result, is_install) {
         (Outcome::Done, true) if is_obs_running => outcome("good", title, "Restart OBS to use Tapline."),
-        (Outcome::Done, true) => outcome("good", title, "Open OBS and add Sources → + → Tapline AirPlay."),
+        (Outcome::Done, true) => outcome("good", title, "Open OBS and add Sources → + → Tapline AirPlay or Tapline Video."),
         (Outcome::Done, false) => outcome(
             "neutral",
             title,
-            "Scenes keep the Tapline AirPlay source, shown as unavailable, until you delete it.",
+            "Scenes keep the Tapline sources, shown as unavailable, until you delete them.",
         ),
         (Outcome::Declined, _) => {
             outcome("caution", title, "Windows asks for permission to change the shared OBS plugin folder.")

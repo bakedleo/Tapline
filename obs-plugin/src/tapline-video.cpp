@@ -1,7 +1,7 @@
 /*
  * The Tapline Video source: the picture of a mirrored screen or of an app's video, from the video program of
- * Tapline (see shared/include/tapline/video_ring.h). Only the picture: the sound is that of the source
- * "Tapline AirPlay", on the same clock.
+ * Tapline (see shared/include/tapline/video_ring.h). Its sound is that of the receiver, on the same clock: from
+ * the source "Tapline AirPlay", if there is one, or else from this one (see tapline-source.c).
  * Copyright (C) 2026 Tapline contributors. GPL-2.0-or-later.
  */
 extern "C" {
@@ -58,6 +58,7 @@ namespace
     struct Video
     {
         obs_source_t* source = nullptr;
+        tapline_source* sound = nullptr;
         std::mutex lock; // wanted, width, height
         std::string wanted;
         uint32_t width = 1920, height = 1080;
@@ -78,7 +79,10 @@ namespace
         int copyWay = -1;
         int64_t lastSeq = -1;
         int64_t lastPlaying = 0;
+        int64_t lastShowing = 0; // in a scene, a preview or its settings
+        char soundOf[16]{};
         bool visible = false;
+        volatile bool isSoundOff = false; // "Never"
         volatile LONG state = static_cast<LONG>(State::Missing);
         volatile LONG shownWay = TAPLINE_VIDEO_TEXTURES;
     };
@@ -302,13 +306,20 @@ namespace
         const bool isShown = (h->flags & TAPLINE_VIDEO_SHOWN) && now - h->heartbeat_ns < kHeartbeatTimeout;
         const bool isReadable = ReadRing(h, ring);
         const bool isOurs = wanted.empty() || wanted == ring.receiver;
+        // Somebody has to see it: else Tapline would go on for nobody when its window is closed. (For a moment
+        // after that, too: a scene may come back.)
+        if (obs_source_showing(v->source))
+            v->lastShowing = now;
+        const bool isSeen = now - v->lastShowing < kSecond && v->lastShowing;
         // (also while nothing plays: the first pictures are wanted, too)
-        if (isOurs || !isShown)
+        if (isSeen && (isOurs || !isShown))
             h->way[way].looks = now;
         if (!isShown || !isReadable)
             return rest(isShown && !isOurs ? State::Other : State::Idle);
         if (!isOurs)
             return rest(State::Other);
+        if (!isSeen)
+            return rest(State::Playing);
         if (!(ring == v->ring) || way != v->way)
         {
             const int failures = v->failures;
@@ -371,7 +382,9 @@ namespace
             {
                 v->lastSeq = best;
                 v->visible = true;
-                v->failures = 0;
+                // (through the memory: the textures aren't tried again until something else plays)
+                if (way == TAPLINE_VIDEO_TEXTURES)
+                    v->failures = 0;
             }
             else if (taken == Taken::Failed && way == TAPLINE_VIDEO_TEXTURES && ++v->failures == kMaxFailures)
                 blog(LOG_WARNING, LOG_PREFIX "the shared textures can't be opened");
@@ -387,6 +400,15 @@ namespace
         const LONG before = v->state, beforeWay = v->shownWay;
         Pull(v);
         obs_leave_graphics();
+        // (whatever the picture is of; without one what is wanted, or what was there last)
+        if (v->ring.receiver[0])
+            std::memcpy(v->soundOf, v->ring.receiver, sizeof(v->soundOf));
+        std::string of;
+        {
+            std::lock_guard<std::mutex> guard(v->lock);
+            of = v->wanted.empty() ? v->soundOf : v->wanted;
+        }
+        tapline_sound_set(v->sound, of.c_str(), v->visible);
         if (v->state != before || v->shownWay != beforeWay)
             obs_source_update_properties(v->source);
     }
@@ -425,6 +447,12 @@ namespace
             width = 1920;
             height = 1080;
         }
+        const char* sound = obs_data_get_string(settings, "sound_from");
+        tapline_sound_set_mode(v->sound, !sound ? TAPLINE_SOUND_AUTOMATIC
+                                         : !std::strcmp(sound, "always") ? TAPLINE_SOUND_ALWAYS
+                                         : !std::strcmp(sound, "never")  ? TAPLINE_SOUND_NEVER
+                                                                         : TAPLINE_SOUND_AUTOMATIC);
+        v->isSoundOff = sound && !std::strcmp(sound, "never");
         const char* id = obs_data_get_string(settings, "receiver");
         std::lock_guard<std::mutex> guard(v->lock);
         v->wanted = id ? id : "";
@@ -436,12 +464,14 @@ namespace
     {
         obs_data_set_default_string(settings, "receiver", "");
         obs_data_set_default_string(settings, "size", "1920x1080");
+        obs_data_set_default_string(settings, "sound_from", "automatic");
     }
 
     void* Create(obs_data_t* settings, obs_source_t* source)
     {
         auto* v = new Video;
         v->source = source;
+        v->sound = tapline_sound_create(source);
         Update(v, settings);
         return v;
     }
@@ -449,6 +479,7 @@ namespace
     void Destroy(void* data)
     {
         auto* v = static_cast<Video*>(data);
+        tapline_sound_destroy(v->sound);
         obs_enter_graphics();
         Close(v);
         if (v->copy)
@@ -470,7 +501,28 @@ namespace
         case State::Other:
             return "Ready. Another receiver shows something now.";
         default:
-            return "Ready: nothing has been shown since Tapline started. \"Receive video\" has to be on in the Tapline app, and its icon in the notification area.";
+            return "Ready. Mirror a screen or send a video to a receiver of Tapline. For this, \"Receive video\" has to be on in the Tapline app, and its icon in the notification area.";
+        }
+    }
+
+    const char* SoundText(const Video* v)
+    {
+        if (v && v->isSoundOff)
+            return "No sound from this source.";
+        switch (v ? tapline_sound_from(v->sound) : TAPLINE_SOUND_NOBODY)
+        {
+        case TAPLINE_SOUND_HERE:
+            return "The sound comes from this source.";
+        case TAPLINE_SOUND_THERE:
+            return "The sound comes from the source \"Tapline AirPlay\", which is in the scene.";
+        case TAPLINE_SOUND_TWIN:
+            return "The sound comes from another source \"Tapline Video\", which is in the scene.";
+        case TAPLINE_SOUND_NO_PICTURE:
+            return "The sound comes from this source as soon as it shows a picture.";
+        case TAPLINE_SOUND_FEED_OFF:
+            return "No sound: \"Send audio to OBS\" is off in the Tapline app.";
+        default:
+            return "No sound: the Tapline service isn't running.";
         }
     }
 
@@ -507,7 +559,12 @@ namespace
             obs_property_list_add_string(size, name, value);
         obs_property_set_long_description(size, "It stays the same, whatever plays: the picture is as large as possible in it, and what is left is transparent. So nothing jumps in the scene when a phone is turned.");
         obs_properties_add_text(props, "status", StateText(v), OBS_TEXT_INFO);
-        obs_properties_add_text(props, "sound", "Only the picture. The sound comes with the source \"Tapline AirPlay\".", OBS_TEXT_INFO);
+        obs_property_t* from = obs_properties_add_list(props, "sound_from", "Sound", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+        obs_property_list_add_string(from, "Automatic", "automatic");
+        obs_property_list_add_string(from, "Always", "always");
+        obs_property_list_add_string(from, "Never", "never");
+        obs_property_set_long_description(from, "Automatic: this source has the sound of what it shows, unless a \"Tapline AirPlay\" source of the same receiver is in the scene. Always: also music, and without a picture; with a \"Tapline AirPlay\" source it's heard twice.");
+        obs_properties_add_text(props, "sound", SoundText(v), OBS_TEXT_INFO);
         return props;
     }
 
@@ -531,13 +588,15 @@ extern "C" void tapline_video_load(void)
     static obs_source_info info{};
     info.id = "tapline_airplay_video";
     info.type = OBS_SOURCE_TYPE_INPUT;
-    info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_DO_NOT_DUPLICATE;
+    info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_DO_NOT_DUPLICATE;
     info.get_name = [](void*) { return "Tapline Video"; };
     info.create = Create;
     info.destroy = Destroy;
     info.update = Update;
     info.get_defaults = Defaults;
     info.get_properties = Properties;
+    info.activate = [](void* data) { tapline_sound_set_active(static_cast<Video*>(data)->sound, true); };
+    info.deactivate = [](void* data) { tapline_sound_set_active(static_cast<Video*>(data)->sound, false); };
     info.video_tick = Tick;
     info.video_render = Render;
     info.get_width = Width;

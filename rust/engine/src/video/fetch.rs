@@ -2,9 +2,12 @@
 //! https, and only hosts in the internet, so that nobody uses this PC to reach something behind it.
 
 use super::hls::Part;
+use super::sizes::Speed;
 use std::ffi::c_void;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, PoisonError};
 use windows::Win32::Networking::WinHttp::*;
 use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6, SOCKADDR_IN, SOCKADDR_IN6};
 use windows_core::{HSTRING, PCWSTR, w};
@@ -73,7 +76,8 @@ fn split(url: &str) -> Option<(&str, &str)> {
 /// Where a redirect goes to.
 fn redirect(from: &str, to: &str) -> Option<String> {
     let (host, path) = split(from)?;
-    if to.contains("://") {
+    // (an address in the query is none of its own)
+    if to.split(['/', '?', '#']).next().is_some_and(|scheme| scheme.ends_with(':')) {
         return Some(to.into());
     }
     if let Some(rest) = to.strip_prefix("//") {
@@ -116,7 +120,13 @@ pub struct Fetcher {
     session: Handle,
     /// `None`: the real rules. Only for tests: "http://127.0.0.1:1234", the only place allowed then.
     test_server: Option<String>,
+    /// bytes, of everything together
+    received: AtomicU64,
+    speed: Mutex<Speed>,
 }
+
+/// Asked again and again while something comes: how many bytes of how many are there. True ends it.
+pub type Watch<'a> = &'a mut dyn FnMut(usize, usize) -> bool;
 
 enum Answer {
     Data(Vec<u8>),
@@ -136,15 +146,29 @@ impl Fetcher {
                 0,
             ))?;
             WinHttpSetTimeouts(session.0, 5000, 5000, 10_000, 10_000)?;
-            Ok(Self { session, test_server })
+            Ok(Self { session, test_server, received: AtomicU64::new(0), speed: Mutex::default() })
         }
     }
 
-    /// Blocks. `max`: bytes; `is_over`: asked now and then, true ends it.
-    pub fn get(&self, part: &Part, max: usize, is_over: &dyn Fn() -> bool) -> io::Result<Vec<u8>> {
+    /// All bytes that have come so far: what comes at the same time shares the way.
+    pub fn received(&self) -> u64 {
+        self.received.load(Relaxed)
+    }
+
+    /// How fast the internet was lately, in bits per second.
+    pub fn speed(&self) -> Option<f64> {
+        self.speed.lock().unwrap_or_else(PoisonError::into_inner).get()
+    }
+
+    pub fn measured(&self, bytes: usize, seconds: f64) {
+        self.speed.lock().unwrap_or_else(PoisonError::into_inner).add(bytes, seconds);
+    }
+
+    /// Blocks. `max`: bytes.
+    pub fn get(&self, part: &Part, max: usize, watch: Watch) -> io::Result<Vec<u8>> {
         let mut url = part.url.clone();
         for _ in 0..=MAX_REDIRECTS {
-            match self.request(&url, part.range, max, is_over)? {
+            match self.request(&url, part.range, max, watch)? {
                 Answer::Data(data) => return Ok(data),
                 Answer::Redirect(to) => {
                     url = redirect(&url, &to).ok_or_else(|| error("a redirect to nowhere"))?;
@@ -154,13 +178,7 @@ impl Fetcher {
         Err(error("too many redirects"))
     }
 
-    fn request(
-        &self,
-        url: &str,
-        range: Option<(u64, u64)>,
-        max: usize,
-        is_over: &dyn Fn() -> bool,
-    ) -> io::Result<Answer> {
+    fn request(&self, url: &str, range: Option<(u64, u64)>, max: usize, watch: Watch) -> io::Result<Answer> {
         let local = self.test_server.as_deref().and_then(|server| {
             let path = url.strip_prefix(server).filter(|path| path.starts_with('/'))?;
             let port = server.strip_prefix("http://127.0.0.1:")?.parse::<u16>().ok()?;
@@ -227,6 +245,9 @@ impl Fetcher {
             let mut data = Vec::with_capacity(promised.min(max));
             let mut part = vec![0u8; 64 * 1024];
             loop {
+                if watch(data.len(), promised) {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
                 let mut read = 0;
                 WinHttpReadData(request.0, part.as_mut_ptr().cast(), part.len() as u32, &mut read)?;
                 if read == 0 {
@@ -236,9 +257,7 @@ impl Fetcher {
                     return Err(error("it's too large"));
                 }
                 data.extend_from_slice(&part[..read as usize]);
-                if is_over() {
-                    return Err(io::ErrorKind::Interrupted.into());
-                }
+                self.received.fetch_add(read.into(), Relaxed);
             }
         }
     }
@@ -412,7 +431,7 @@ mod tests {
             answer("302 Found", "Location: https://localhost/x\r\n", ""),
         ]);
         let fetcher = Fetcher::new(Some(place.clone())).unwrap();
-        let get = |range| fetcher.get(&Part { url: format!("{place}/x"), range }, 5, &|| false);
+        let get = |range| fetcher.get(&Part { url: format!("{place}/x"), range }, 5, &mut |_, _| false);
         assert_eq!(get(None).unwrap(), b"hello");
         assert!(get(None).unwrap_err().to_string().contains("too large"));
         assert_eq!(get(Some((3, 1))).unwrap(), b"ell");
@@ -427,7 +446,7 @@ mod tests {
         let fetcher = Fetcher::new(None).unwrap();
         for url in [format!("{place}/x"), "https://localhost/".into(), "https://localtest.localhost/x".into()]
         {
-            assert!(fetcher.get(&Part { url, range: None }, 5, &|| false).is_err());
+            assert!(fetcher.get(&Part { url, range: None }, 5, &mut |_, _| false).is_err());
         }
     }
 }

@@ -121,6 +121,13 @@ pub struct Relay {
     state: Mutex<State>,
 }
 
+impl Relay {
+    /// `last_stream`: the numbers up to it are used by others on the connection of the sender.
+    pub fn after(last_stream: u32) -> Self {
+        Self { state: Mutex::new(State { last_stream, ..State::default() }) }
+    }
+}
+
 /// The messages in a /command request.
 fn messages(body: &[u8]) -> Option<Vec<u8>> {
     let body = Plist::from_binary(body)?;

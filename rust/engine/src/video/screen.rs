@@ -459,6 +459,7 @@ pub fn open(
         analyzer.set_timeline(timeline.clone());
         analyzer.set_sink(host.as_ref().and_then(|host| host.open(&reporter, &info)));
         let mut next_report = Instant::now() + FIRST_REPORT;
+        let mut is_checked = false;
         let end = loop {
             match read_packet(&mut stream, stop) {
                 Ok((header, payload)) => analyzer.packet(&header, payload),
@@ -473,9 +474,12 @@ pub fn open(
             if Instant::now() >= next_report {
                 next_report = Instant::now() + NEXT_REPORTS;
                 reporter.say(format!("screen so far: {}", analyzer.summary()));
+                if !std::mem::replace(&mut is_checked, true) && !timeline.has_stream() {
+                    reporter.say("SOUND: the phone has set up no sound for this screen yet");
+                }
             }
         };
-        reporter.say(format!("screen: the stream is over ({end}). In all: {}", analyzer.summary()));
+        reporter.tell(format!("screen: the stream is over ({end}). In all: {}", analyzer.summary()));
     })
 }
 

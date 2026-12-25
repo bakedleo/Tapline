@@ -36,7 +36,8 @@ use std::time::{Duration, Instant};
 use windows::Win32::Media::MediaFoundation::{MF_VERSION, MFSTARTUP_LITE, MFShutdown, MFStartup};
 use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
-use windows_core::Result;
+use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows_core::{Result, w};
 
 /// What may wait for the decoder. More than that: it's too slow, and goes on at the next key frame.
 const MAX_FRAMES: usize = 120;
@@ -136,10 +137,10 @@ pub struct Screen {
 }
 
 impl Screen {
-    /// `name`: for people. `receiver`: its id, for OBS.
-    pub fn open(stage: &Stage, name: &str, receiver: &str, log: Log) -> std::io::Result<Self> {
+    /// `name`: for people. `receiver`: its id, for OBS. `session`: see [`Stage::ask`].
+    pub fn open(stage: &Stage, name: &str, receiver: &str, session: u32, log: Log) -> std::io::Result<Self> {
         let start = Instant::now();
-        let turn = stage.ask(name, receiver);
+        let turn = stage.ask(name, receiver, session);
         let queue = Arc::new(Queue::default());
         // (nothing can be decoded before the first key frame)
         queue.lock().needs_key = true;
@@ -217,7 +218,10 @@ impl Drop for Screen {
 pub struct Libraries;
 
 impl Libraries {
+    /// An error where Media Foundation is missing (the N editions of Windows without the Media Feature Pack).
     pub fn start() -> Result<Self> {
+        // SAFETY: a part of Windows, which stays loaded; nothing else of it is called before
+        unsafe { LoadLibraryExW(w!("mfplat.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)? };
         // SAFETY: both are ended by the same thread
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;

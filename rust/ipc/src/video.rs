@@ -6,7 +6,7 @@
 //! A message: the length of the rest (4 bytes), its kind (1 byte), its fields. Numbers have the lowest byte first.
 
 /// Both sides are of the same version, except for a moment during an update: then there is no video.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 5;
 
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 pub const MAX_PLAYLIST: usize = 4 * 1024 * 1024;
@@ -50,9 +50,11 @@ impl From<Broken> for std::io::Error {
 /// What the service says. `id`: a stream or a playback, the service gives the numbers.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToVideo {
-    /// the screen of a phone begins; `receiver`: its id, for OBS; `name`: of the phone, for people, or empty
+    /// the screen of a phone begins; `receiver`: its id, for OBS; `name`: of the phone, for people, or empty;
+    /// `session`: the same for what belongs together for the sender
     Screen {
         id: u32,
+        session: u32,
         receiver: String,
         name: String,
     },
@@ -72,6 +74,7 @@ pub enum ToVideo {
     /// a video of an app; `name`: of the app, for people, or empty
     Open {
         id: u32,
+        session: u32,
         location: String,
         position: f64,
         rate: f64,
@@ -103,6 +106,8 @@ pub enum ToVideo {
     Close {
         id: u32,
     },
+    /// The window should be there, though somebody has closed it, or the settings want none.
+    Show,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,8 +143,9 @@ pub enum FromVideo {
     Gone {
         id: u32,
     },
-    /// for the log
+    /// for the log; `is_detail`: only if it's to have everything
     Log {
+        is_detail: bool,
         text: String,
     },
     /// What somebody at the window has made of the sound of a screen, 0 to 1. The service plays it.
@@ -159,6 +165,34 @@ pub enum FromVideo {
     Flush {
         id: u32,
     },
+    /// whether there is no window for what is shown
+    Hidden {
+        is_hidden: bool,
+    },
+    /// What was played of a video in one size: the `number`th one, as it is now.
+    Played {
+        id: u32,
+        number: u32,
+        played: Played,
+    },
+}
+
+/// The address is that of the phone for the playlist of this size. Times are seconds, speeds bits per second.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Played {
+    pub location: String,
+    pub size: (u32, u32),
+    pub bandwidth: u32,
+    pub bytes: u64,
+    pub parts: u32,
+    pub late: u32,
+    pub loaded: f64,
+    pub watched: f64,
+    pub start: f64,
+    pub startup: f64,
+    pub speed: f64,
+    pub stalls: u32,
+    pub dropped: u32,
 }
 
 pub trait Message: Sized {
@@ -262,6 +296,8 @@ impl<'a> Reader<'a> {
 }
 
 const MAX_RATE: f64 = 16.;
+/// Bits per second.
+const MAX_SPEED: f64 = 1e12;
 /// Of sound, per second.
 const RATES: std::ops::RangeInclusive<u32> = 7000..=192_000;
 
@@ -269,7 +305,8 @@ impl Message for ToVideo {
     fn limit(kind: u8) -> Option<usize> {
         let data = match kind {
             1 => MAX_RECEIVER + MAX_NAME,
-            5..=7 | 9 => 0,
+            // (10 and 11 are taken by what sends the sound and the screen of the PC)
+            5..=7 | 9 | 12 => 0,
             2 => MAX_FORMAT,
             3 => MAX_FRAME,
             4 => MAX_ADDRESS + MAX_DEVICE + MAX_RECEIVER + MAX_NAME,
@@ -281,16 +318,17 @@ impl Message for ToVideo {
 
     fn write(&self, out: &mut Writer) {
         match self {
-            Self::Screen { id, receiver, name } => {
-                out.kind(1).u32(*id).data(receiver.as_bytes()).data(name.as_bytes())
+            Self::Screen { id, session, receiver, name } => {
+                out.kind(1).u32(*id).u32(*session).data(receiver.as_bytes()).data(name.as_bytes())
             }
             Self::Format { id, part, data } => {
                 part.iter().fold(out.kind(2).u32(*id), |out, side| out.u32(*side)).data(data)
             }
             Self::Frame { id, arrived, due, data } => out.kind(3).u32(*id).i64(*arrived).i64(*due).data(data),
-            Self::Open { id, location, position, rate, volume, device, receiver, name } => out
+            Self::Open { id, session, location, position, rate, volume, device, receiver, name } => out
                 .kind(4)
                 .u32(*id)
+                .u32(*session)
                 .data(location.as_bytes())
                 .f64(*position)
                 .f64(*rate)
@@ -310,13 +348,19 @@ impl Message for ToVideo {
                 out.u8(data.is_some().into()).data(data.as_deref().unwrap_or_default())
             }
             Self::Close { id } => out.kind(9).u32(*id),
+            Self::Show => out.kind(12).u32(0),
         };
     }
 
     fn read(kind: u8, fields: &mut Reader) -> Result<Self, Broken> {
         let id = fields.u32()?;
         Ok(match kind {
-            1 => Self::Screen { id, receiver: fields.text(MAX_RECEIVER)?, name: fields.text(MAX_NAME)? },
+            1 => Self::Screen {
+                id,
+                session: fields.u32()?,
+                receiver: fields.text(MAX_RECEIVER)?,
+                name: fields.text(MAX_NAME)?,
+            },
             2 => {
                 let part = [fields.u32()?, fields.u32()?, fields.u32()?, fields.u32()?];
                 Self::Format { id, part, data: fields.data(MAX_FORMAT)?.to_vec() }
@@ -329,6 +373,7 @@ impl Message for ToVideo {
             },
             4 => Self::Open {
                 id,
+                session: fields.u32()?,
                 location: fields.text(MAX_ADDRESS)?,
                 position: fields.number(MAX_TIME)?,
                 rate: fields.number(MAX_RATE)?,
@@ -352,6 +397,7 @@ impl Message for ToVideo {
                 Self::Playlist { id, question, languages, data: has_data.then(|| data.to_vec()) }
             }
             9 => Self::Close { id },
+            12 => Self::Show,
             _ => return Err(Broken),
         })
     }
@@ -360,8 +406,10 @@ impl Message for ToVideo {
 impl Message for FromVideo {
     fn limit(kind: u8) -> Option<usize> {
         let data = match kind {
-            1 | 2 | 4 | 6 | 8 => 0,
+            // (9 and 10: see above)
+            1 | 2 | 4 | 6 | 8 | 11 => 0,
             3 => MAX_ADDRESS,
+            12 => FIELDS + MAX_ADDRESS,
             5 => MAX_LINE,
             7 => 4 * MAX_SOUND,
             _ => return None,
@@ -387,9 +435,9 @@ impl Message for FromVideo {
                 out.kind(3).u32(*id).u32(*question).data(location.as_bytes())
             }
             Self::Gone { id } => out.kind(4).u32(*id),
-            Self::Log { text } => {
+            Self::Log { is_detail, text } => {
                 let end = (0..=text.len().min(MAX_LINE)).rev().find(|at| text.is_char_boundary(*at));
-                out.kind(5).data(&text.as_bytes()[..end.unwrap_or(0)])
+                out.kind(5).u8((*is_detail).into()).data(&text.as_bytes()[..end.unwrap_or(0)])
             }
             Self::Gain { id, gain } => out.kind(6).u32(*id).f64(*gain),
             Self::Sound { id, due, rate, samples } => {
@@ -398,6 +446,26 @@ impl Message for FromVideo {
                 out.kind(7).u32(*id).i64(*due).u32(*rate).data(&data)
             }
             Self::Flush { id } => out.kind(8).u32(*id),
+            Self::Hidden { is_hidden } => out.kind(11).u8((*is_hidden).into()),
+            Self::Played { id, number, played } => {
+                out.kind(12).u32(*id).u32(*number).data(played.location.as_bytes());
+                for value in [
+                    played.size.0,
+                    played.size.1,
+                    played.bandwidth,
+                    played.parts,
+                    played.late,
+                    played.stalls,
+                    played.dropped,
+                ] {
+                    out.u32(value);
+                }
+                out.i64(played.bytes as i64);
+                for value in [played.loaded, played.watched, played.start, played.startup, played.speed] {
+                    out.f64(value);
+                }
+                out
+            }
         };
     }
 
@@ -423,7 +491,7 @@ impl Message for FromVideo {
                 Self::Want { id: fields.u32()?, question: fields.u32()?, location: fields.text(MAX_ADDRESS)? }
             }
             4 => Self::Gone { id: fields.u32()? },
-            5 => Self::Log { text: fields.text(MAX_LINE)? },
+            5 => Self::Log { is_detail: fields.bool()?, text: fields.text(MAX_LINE)? },
             6 => Self::Gain { id: fields.u32()?, gain: fields.number(1.)? },
             7 => {
                 let (id, due, rate) = (fields.u32()?, fields.i64()?, fields.u32()?);
@@ -437,6 +505,26 @@ impl Message for FromVideo {
                 Self::Sound { id, due, rate, samples }
             }
             8 => Self::Flush { id: fields.u32()? },
+            11 => Self::Hidden { is_hidden: fields.bool()? },
+            12 => Self::Played {
+                id: fields.u32()?,
+                number: fields.u32()?,
+                played: Played {
+                    location: fields.text(MAX_ADDRESS)?,
+                    size: (fields.u32()?, fields.u32()?),
+                    bandwidth: fields.u32()?,
+                    parts: fields.u32()?,
+                    late: fields.u32()?,
+                    stalls: fields.u32()?,
+                    dropped: fields.u32()?,
+                    bytes: u64::try_from(fields.i64()?).map_err(|_| Broken)?,
+                    loaded: fields.number(MAX_TIME)?,
+                    watched: fields.number(MAX_TIME)?,
+                    start: fields.number(MAX_TIME)?,
+                    startup: fields.number(MAX_TIME)?,
+                    speed: fields.number(MAX_SPEED)?,
+                },
+            },
             _ => return Err(Broken),
         })
     }
@@ -491,11 +579,12 @@ mod tests {
 
     fn to_video() -> Vec<ToVideo> {
         vec![
-            ToVideo::Screen { id: 1, receiver: "abc".into(), name: "A phone".into() },
+            ToVideo::Screen { id: 1, session: 4, receiver: "abc".into(), name: "A phone".into() },
             ToVideo::Format { id: 1, part: [656, 0, 608, 1080], data: vec![1, 2, 3] },
             ToVideo::Frame { id: 1, arrived: -5, due: 7, data: vec![7; 100_000] },
             ToVideo::Open {
                 id: 2,
+                session: 5,
                 location: "mlhls://localhost/ü".into(),
                 position: 12.5,
                 rate: 1.,
@@ -515,7 +604,26 @@ mod tests {
             },
             ToVideo::Playlist { id: 2, question: 10, languages: Vec::new(), data: None },
             ToVideo::Close { id: 2 },
+            ToVideo::Show,
         ]
+    }
+
+    fn played(watched: f64) -> Played {
+        Played {
+            location: "mlhls://localhost/ü".into(),
+            size: (1920, 1080),
+            bandwidth: 4_450_000,
+            bytes: 1 << 40,
+            parts: 1,
+            late: 2,
+            loaded: 60.5,
+            watched,
+            start: 3.,
+            startup: 0.4,
+            speed: 5e7,
+            stalls: 3,
+            dropped: 4,
+        }
     }
 
     fn from_video() -> Vec<FromVideo> {
@@ -535,10 +643,12 @@ mod tests {
             status(Phase::Closed, None),
             FromVideo::Want { id: 3, question: 1, location: "mlhls://localhost/a".into() },
             FromVideo::Gone { id: 3 },
-            FromVideo::Log { text: "a line".into() },
+            FromVideo::Log { is_detail: true, text: "a line".into() },
             FromVideo::Gain { id: 3, gain: 0.5 },
             FromVideo::Sound { id: 3, due: -7, rate: 44100, samples: vec![0.5, -1.] },
             FromVideo::Flush { id: 3 },
+            FromVideo::Hidden { is_hidden: true },
+            FromVideo::Played { id: 3, number: 2, played: played(1.5) },
         ]
     }
 
@@ -590,6 +700,10 @@ mod tests {
         for bytes in [status(f64::NAN, None), status(0., Some(f64::NEG_INFINITY)), status(1e9, None)] {
             assert_eq!(first::<FromVideo>(&bytes), Err(Broken));
         }
+        for watched in [f64::NAN, -1., 1e9] {
+            let bytes = FromVideo::Played { id: 1, number: 0, played: played(watched) }.to_bytes();
+            assert_eq!(first::<FromVideo>(&bytes), Err(Broken));
+        }
         for gain in [f64::NAN, -0.1, 1.1] {
             assert_eq!(first::<FromVideo>(&FromVideo::Gain { id: 1, gain }.to_bytes()), Err(Broken));
         }
@@ -602,7 +716,8 @@ mod tests {
         ] {
             assert_eq!(first::<FromVideo>(&bytes), Err(Broken));
         }
-        let long = ToVideo::Screen { id: 1, receiver: String::new(), name: "x".repeat(MAX_NAME + 1) };
+        let long =
+            ToVideo::Screen { id: 1, session: 1, receiver: String::new(), name: "x".repeat(MAX_NAME + 1) };
         assert_eq!(first::<ToVideo>(&long.to_bytes()), Err(Broken));
         let long = FromVideo::Want { id: 1, question: 1, location: "x".repeat(MAX_ADDRESS + 1) };
         assert_eq!(first::<FromVideo>(&long.to_bytes()), Err(Broken));
@@ -612,8 +727,8 @@ mod tests {
         more.push(0);
         assert_eq!(first::<ToVideo>(&more), Err(Broken));
         // a long line is cut, between two letters
-        let line = FromVideo::Log { text: "ü".repeat(MAX_LINE) };
-        let Ok(Some(FromVideo::Log { text })) = first(&line.to_bytes()) else { panic!() };
+        let line = FromVideo::Log { is_detail: false, text: "ü".repeat(MAX_LINE) };
+        let Ok(Some(FromVideo::Log { text, .. })) = first(&line.to_bytes()) else { panic!() };
         assert_eq!(text.len(), MAX_LINE);
     }
 

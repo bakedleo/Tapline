@@ -9,6 +9,8 @@ C++ version in the rest of this repository. The OBS plugin stays in C++.
 | `ipc` | The pipe between the service and the app (`\\.\pipe\Tapline`), with its access rules |
 | `service` | The Windows service: receivers, settings, the OBS feed, song links and the song API, updates |
 | `app` | Settings, tray popup and mini player (Slint) |
+| `screen` | The window for mirrored screens and videos, their decoding, and the pictures for OBS |
+| `video` | The program that has this window (`Tapline.exe --video`): see [docs/VIDEO.md](../docs/VIDEO.md) |
 
 It installs over 0.1.x and shares its settings, service name, pipe and OBS feed. So settings may be added, but
 never change their meaning or type: uninstalling and the installer of 0.1.x are the way back.
@@ -25,7 +27,8 @@ never change their meaning or type: uninstalling and the installer of 0.1.x are 
 - `node tools/sender.mjs --port …` plays to it like an iPhone; its first lines list the options.
 - `Tapline.exe --pictures FOLDER` (debug builds) saves pictures of all windows, light and dark.
 - `tools/package.sh OBS_PLUGIN_FOLDER` makes the installer (Inno Setup 6; `installer/Tapline.iss` says how to try it
-  without administrator rights).
+  without administrator rights). It signs Tapline's programs and the installers as "Zehner Software"
+  (`tools/codesign.sh`); on a PC without that certificate they stay unsigned, and it says so.
 
 ## Updates
 
@@ -34,12 +37,19 @@ Test builds are built without the updater. The feature `updates` (of `tapline-se
 it as an update.
 
 A release: `tools/package.sh OBS_PLUGIN_FOLDER updates`, then `tools/sign-release.sh` (needs the release key of this
-Windows user), then a release with the tag `v<version>` and the files in `target/release-<version>`:
+Windows user, and refuses files that aren't signed as "Zehner Software"), then a release with the tag `v<version>` and the files in `target/release-<version>`:
 `Tapline-<version>-x64-setup.exe`, `Tapline-<version>-x64.msi`, `SHA256SUMS` and `SHA256SUMS.minisig`.
+
+A version to try out before that: its version in `Cargo.toml` ends with `-beta.1`, and the release has nothing but
+the Setup.exe, whose checksum is in the notes. No `SHA256SUMS`, no signature, no MSI: all installed copies follow
+the prereleases, and without those files none takes it. Only its copies count the final version as newer.
+
+The Setup.exe tries both programs before it changes anything, and again when they are installed. If an antivirus
+program blocks one of them, the version from before stays, or the updater puts it back.
 
 The MSI (`installer/Bridge.wxs`) is for the updater of 0.1.18 to 0.1.27, which takes nothing else. It is the same
 version as an ordinary MSI update; the Setup.exe of the next release then replaces it. That updater looks at the
-newest 20 releases, so one of them needs an MSI. Older versions have no updater: their users run the Setup.exe
+newest 20 releases, so one of them needs an MSI (0.3.1 has it; `tools/package.sh … updates msi` makes another). Older versions have no updater: their users run the Setup.exe
 once. The way back to 0.1.x: uninstall Tapline (the settings stay), then run its MSI.
 
 Unsafe code is limited to calls of Windows and to shared memory. Each block says why it is sound.

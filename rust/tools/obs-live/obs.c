@@ -34,9 +34,14 @@ __declspec(dllexport) struct live_audio *live_audio(void) { return &live; }
 __declspec(dllexport) void obs_source_output_audio(obs_source_t *source, const struct obs_source_audio *audio)
 {
 	fake_output_audio(source, audio);
+	static SRWLOCK lock = SRWLOCK_INIT; /* (each source has its own thread) */
+	AcquireSRWLockExclusive(&lock);
 	const long n = live.blocks;
-	if (n >= LIVE_BLOCKS || live.frames + audio->frames > LIVE_FRAMES)
+	if (n >= LIVE_BLOCKS || live.frames + audio->frames > LIVE_FRAMES) {
+		ReleaseSRWLockExclusive(&lock);
 		return;
+	}
+	live.block[n].source = (int)(intptr_t)source;
 	live.block[n].at = live.frames;
 	live.block[n].frames = audio->frames;
 	live.block[n].rate = audio->samples_per_sec;
@@ -47,4 +52,5 @@ __declspec(dllexport) void obs_source_output_audio(obs_source_t *source, const s
 		live.left[live.frames + i] = samples[i * step];
 	live.frames += audio->frames;
 	InterlockedIncrement(&live.blocks);
+	ReleaseSRWLockExclusive(&lock);
 }

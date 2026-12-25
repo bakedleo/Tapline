@@ -453,6 +453,8 @@ struct Running {
 #[derive(Default)]
 struct TickState {
     is_playing: bool,
+    /// what is shown, and whether its window is hidden
+    video: (Option<Shows>, bool),
     last_session: Option<Instant>,
     sender: String,
     fader: Fader,
@@ -668,6 +670,9 @@ impl Receiver {
         live.ring.set_flag(FLAG_SESSION, live.heard_within(SESSION));
         live.now_playing.heartbeat();
         live.drop_old_cover(now);
+        if let Some(text) = live.feed.report() {
+            log::info!("{}: {text}", live.name);
+        }
 
         let client = engine.as_ref().and_then(|engine| engine.client());
         if client.is_some() {
@@ -688,7 +693,9 @@ impl Receiver {
         }
         let progress = engine.as_ref().and_then(|engine| progress_ms(engine));
         let is_playing = self.is_playing();
-        if std::mem::replace(&mut tick.is_playing, is_playing) != is_playing {
+        let video = (self.video.program.shows(&self.id), self.video.program.is_hidden());
+        let is_other_video = std::mem::replace(&mut tick.video, video) != video;
+        if std::mem::replace(&mut tick.is_playing, is_playing) != is_playing || is_other_video {
             live.status_changed();
         }
         live.now_playing.set_progress(is_playing, progress);
@@ -934,6 +941,7 @@ impl Receiver {
                 Some(Shows::Screen) => "screen",
                 Some(Shows::Video) => "app",
             },
+            "videoHidden": self.video.program.shows(&self.id).is_some() && self.video.program.is_hidden(),
             "connection": engine.as_ref().map(|engine| engine.connection_info()).unwrap_or_default(),
             "sender": engine.as_ref().map(|engine| engine.sender_details()).unwrap_or_default(),
             "senderAddress": client.map(|client| client.to_string()).unwrap_or_default(),

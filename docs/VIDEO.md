@@ -1,4 +1,4 @@
-# Video (experiment, branch `video`)
+# Video
 
 One receiver takes music, the screen of an iPhone and the videos of apps (YouTube). The branch
 `video-experiment` has the test program from before (`TaplineService --video-test`), where everything is in one
@@ -8,7 +8,7 @@ process.
 
 | What | Stream | Who plays it |
 | --- | --- | --- |
-| Music | 103, 96 | the engine, as in 0.3.0 |
+| Music | 103, 96 | the engine, as in 0.3.1 |
 | Screen | 110: H.264 over TCP; its sound 96: AAC over UDP, each packet three times | `tapline-screen` (`Screen`); the sound is a session of the engine (`video/sound.rs`) |
 | Video of an app | 130: commands only | `tapline-screen` (`Player`): the player of Windows |
 
@@ -28,6 +28,28 @@ redirect, without cookies, sign-ins or a proxy. The player would load the
 whole video at once, so a part that is more than a minute ahead waits, but at most 20 seconds: in a pause the
 player slowly loads on, into memory. Nothing is written to the disk. Videos with copy protection
 (`EXT-X-KEY`) are refused, and so is a single file (mp4).
+
+The player of Windows now and then hangs for good if it's told to jump while it opens. So a video that doesn't
+begin at its beginning first opens, then jumps, then plays. If the player still doesn't go on though it has everything
+it asked for, it's begun again at its place after 5 seconds, three times at most.
+
+**The size of an app's video** is chosen by us (`video/sizes.rs`), not by the player: `Stream` tells it the one size
+it may take (`DesiredMinBitrate` = `DesiredMaxBitrate`). Left alone it begins with the smallest one, and its idea of the
+speed counts the time we let it wait: at 50 Mbit/s it falls to the bitrate of the video within half a minute.
+
+- We measure while a part comes, without any waiting. The speed is remembered for 15 minutes, for the next video, too.
+- Nothing known: the largest size of H.264, else the largest that needs 1/1.3 of the speed.
+- A part that would take too long is given up, and the same seconds are fetched in a size that fits. If the player has
+  asked for the old size already, it gets the same seconds of the other one: each part can be decoded by itself.
+- Down when there is less than what is needed, at once with little in store; up with half as much again as needed.
+- The size of the window, or of the source in OBS, plays no part.
+- The log has the list of the phone in its order, each change with the speed, the seconds in store and the reason,
+  and the moment when it's seen.
+
+**What the phone asks** (`property` requests, `video/queue.rs`): `playbackAccessLog` has one entry for each size that
+was played, with the field names of an Apple TV (playlist address as the phone gave it, bytes, seconds, measured speed, bitrate,
+stalls), `playbackErrorLog` is empty, `selectedMediaArray` is what the phone has set. Others are answered without a
+value. Whether an app shows any of this is up to the app.
 
 ## Which process does what
 
@@ -80,11 +102,16 @@ something has changed. So the controls cost a mirrored picture nothing when they
 The volume and "sound off" of the window belong to the window: they don't change the volume of the receiver, and the
 next window begins with the sound on. As with the volume of the phone, what OBS gets of a mirrored screen isn't changed.
 
+**Closing it** (button, menu, Ctrl+W, Alt+F4) ends what is shown, unless a source in OBS takes the pictures: then the window
+only goes away, and the button says so. It stays away for this session, which is one mirrored screen or one play queue of an app with
+all its videos and changes of quality; the next one has its window again. Ten seconds after the last look
+of OBS a session without a window ends. The popup of the tray icon has "Show window" and "Stop video" meanwhile
+(`video.show` and `video.stop` of the service).
+
 ## Video in OBS
 
 The plugin has a third source, "Tapline Video" (`tapline_airplay_video`, `obs-plugin/src/tapline-video.cpp`): the
-picture of a mirrored screen or of an app video, without the controls of the window and without sound. The sound
-comes through the source "Tapline AirPlay" that people have in their scenes already.
+picture of a mirrored screen or of an app video, without the controls of the window, and its sound (since 0.1.29).
 
 ### The picture
 
@@ -92,8 +119,8 @@ The video program gives out finished pictures (`screen/src/share.rs`), so nothin
 decoded in OBS. `shared/include/tapline/video_ring.h` is the contract:
 
 - `Local\TaplineVideo`, a small shared memory, says what is there: version, receiver, size, number of the ring, and for
-  each picture its number and the time at which it is due. The source writes there that somebody looks, and which
-  graphics card OBS uses. Pictures are only made while somebody looks.
+  each picture its number and the time at which it is due. The source writes there that somebody looks (only while OBS
+  shows it somewhere, and for a second after that), and which graphics card OBS uses. Pictures are only made while somebody looks.
 - The pictures are BGRA textures with a keyed mutex (`Local\TaplineVideoTexture.<process>.<ring>.<slot>`). If OBS uses
   another graphics card, or not Direct3D 11, they go through the memory (`Local\TaplineVideoPixels.<process>.<ring>`):
   slower, the same picture, and the source says so in its properties and in the log of OBS.
@@ -119,14 +146,21 @@ the position of the player reaches it. The service puts it into the ring of the 
 the program plays, which was the first plan: this way the volume of the phone and "sound off" of the window don't
 change what OBS gets, as with music, and it needs no output device to work.
 
+"Tapline Video" reads the same ring with the same code as "Tapline AirPlay" (`tapline-source.c`). Its setting "Sound":
+"Automatic" gives sound while it shows a picture, unless a "Tapline AirPlay" source of the same receiver is active in OBS, or an older
+"Tapline Video" which shows the same;
+"Always" and "Never". The sources of the plugin know of each other (a list with a lock), and it's decided for each block of
+10 ms, so nothing is heard twice or missing when a source comes or goes. It has a fader of its own, which never sets the volume of the phone.
+
 ### One clock
 
 The performance counter of the PC, as in the ring of the sound and in OBS. Each picture has the time at which it is
 due, and the source draws the newest one that is due at the time of OBS's frame. For a mirrored screen that is the time
 the ring has for the sound of the same moment; with "Low latency" in the settings for OBS both go at once.
 
-### Not tried
+### How it's tested
 
-A real OBS, a real graphics card and two graphics cards: none of them is on the PC where this is built.
+The PC where this is built has no OBS, no graphics card and no speakers. A real OBS and a real graphics card were tried
+elsewhere; two graphics cards in one PC were not.
 `tools/obs-live` runs the real plugin in a stand-in for OBS with real textures (`obs-live-video.exe`), and measures how
 far flashes and tones of `tools/sender.mjs --flash` are apart.

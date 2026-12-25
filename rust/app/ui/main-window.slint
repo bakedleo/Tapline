@@ -137,13 +137,13 @@ component Routing inherits Page {
         }
         Row { glyph: "\u{E9D9}"; title: "Level"; description: "Live meter"; Meter { width: 180px; value: State.speaker-level; } }
     }
-    Section { title: "OBS feed (Tapline AirPlay source)"; }
+    Section { title: "OBS feed"; }
     Card {
         Row {
             first: true;
             glyph: "\u{E714}";
             title: "Send audio to OBS";
-            description: "Feeds the Tapline AirPlay sources in OBS that use this receiver";
+            description: "Feeds the Tapline sources in OBS that use this receiver";
             Toggle { label: "Send audio to OBS"; enabled: State.connected; checked: State.receiver.obs-enabled; toggled(on) => { Do.set-bool("receiver/obs.enabled", on); } }
         }
         Row {
@@ -237,7 +237,7 @@ component Obs inherits Page {
             first: true;
             glyph: "\u{E946}";
             title: "In OBS: Sources → + → Tapline AirPlay";
-            description: "Then use OBS's own fader, filters and monitoring as usual";
+            description: "Then use OBS's own fader, filters and monitoring as usual. For screens and videos there is Tapline Video";
             Btn { text: "Play test chime"; enabled: State.connected; clicked => { Do.run("chime", ""); } }
         }
     }
@@ -582,9 +582,11 @@ component Percent inherits HorizontalLayout {
     in property <float> maximum: 100;
     in property <float> step: 5;
     in property <length> slide-width: 150px;
+    in property <bool> enabled: true;
     spacing: 8px;
     slide := Slide {
         width: root.slide-width;
+        enabled: root.enabled;
         label: root.label;
         value: root.value;
         minimum: root.minimum;
@@ -805,7 +807,7 @@ component Video inherits Page {
             glyph: "\u{E740}";
             title: "Window width";
             description: "As a part of the screen's width. The picture of a phone held upright gets this height instead";
-            Percent { label: "Window width"; path: "app/videoSize"; minimum: 10; value: State.video.size; }
+            Percent { label: "Window width"; path: "app/videoSize"; minimum: 10; value: State.video.size; enabled: State.video.enabled && !State.video.obs-only; }
         }
         Row {
             glyph: "\u{E718}";
@@ -1104,7 +1106,7 @@ component Dialog inherits Rectangle {
                     wrap: word-wrap;
                 }
                 Text {
-                    text: State.dialog == "add" ? "iPhones and Macs list it under this name. It gets its own speakers and its own OBS feed (pick it in the Tapline AirPlay source in OBS)."
+                    text: State.dialog == "add" ? "iPhones and Macs list it under this name. It gets its own speakers and its own OBS feed (pick it in the Tapline sources in OBS)."
                         : State.dialog == "remove" ? "It disappears from the AirPlay list, and OBS sources that use it go quiet. Its settings are deleted."
                         : State.dialog == "go-back" ? "Tapline goes back to " + State.updates.previous + " as soon as nothing is playing. The version you leave isn't offered again; later ones are."
                         : State.dialog-text;

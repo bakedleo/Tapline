@@ -30,6 +30,7 @@ struct fake_state {
 	long texture_uploads;
 	long sprites_drawn;
 	float last_opacity;
+	volatile long hidden;     /* the sources are in no scene that is seen */
 	char texts[8192];         /* property descriptions and list items of the last get_properties */
 };
 

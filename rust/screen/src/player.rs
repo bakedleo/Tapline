@@ -11,7 +11,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows::Devices::Enumeration::DeviceInformation;
-use windows::Foundation::{IAsyncOperationWithProgress, IClosable, IClosable_Impl, TypedEventHandler, Uri};
+use windows::Foundation::{
+    IAsyncOperationWithProgress, IClosable, IClosable_Impl, IReference, PropertyValue, TypedEventHandler, Uri,
+};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DSurface;
 use windows::Media::Core::MediaSource;
 use windows::Media::Playback::{
@@ -38,6 +40,10 @@ const PAUSE: Duration = Duration::from_millis(15);
 const STATUS_INTERVAL: Duration = Duration::from_millis(100);
 /// A picture for the beginning has to come within this time.
 const OPEN_TIME: Duration = Duration::from_secs(40);
+/// Now and then the player of Windows stops for no reason, mostly at the beginning, while the PC is busy. It's
+/// begun again when it had all it wanted for so long.
+const STUCK_TIME: Duration = Duration::from_secs(5);
+const MAX_RESTARTS: u32 = 3;
 
 /// Where the stream comes from.
 pub trait Source: Send + Sync {
@@ -51,6 +57,14 @@ pub trait Source: Send + Sync {
     fn sound_list(&self, _address: &str) -> Option<usize> {
         None
     }
+
+    /// The BANDWIDTH of what is to be loaded from now on; None: the player chooses.
+    fn bandwidth(&self) -> Option<u32> {
+        None
+    }
+
+    /// There are pictures: so many were left out, and so often it had to wait.
+    fn seen(&self, _dropped: u32, _stalls: u32) {}
 
     /// The playback is there, in seconds: often while it goes on, and at once after a jump.
     fn at(&self, _seconds: f64) {}
@@ -130,6 +144,8 @@ pub struct Start {
     pub device: String,
     /// the id of the receiver, for OBS
     pub receiver: String,
+    /// see [`Stage::ask`]
+    pub session: u32,
     /// gets the sound, too, without the volume
     pub sink: Option<Sink>,
 }
@@ -158,7 +174,7 @@ impl Player {
             failure: Mutex::default(),
         });
         source.at(start.position);
-        let turn = stage.ask(&start.name, &start.receiver);
+        let turn = stage.ask(&start.name, &start.receiver, start.session);
         let thread = std::thread::Builder::new().name("video player".into()).spawn({
             let (control, source, device) = (control.clone(), source.clone(), start.device.clone());
             let sink = start.sink.clone();
@@ -310,6 +326,19 @@ fn output(device: &str) -> Result<DeviceInformation> {
     DeviceInformation::CreateFromIdAsync(&HSTRING::from(id))?.join()
 }
 
+/// Loads only this size from now on. The player would choose by itself, and begin with the smallest one.
+fn load_only(media: &AdaptiveMediaSource, bandwidth: u32) -> Result<()> {
+    let known = media.AvailableBitrates()?;
+    if !known.into_iter().any(|known| known == bandwidth) {
+        return Ok(());
+    }
+    let any: IReference<u32> = PropertyValue::CreateUInt32(bandwidth)?.cast()?;
+    // (never a limit below the other one)
+    media.SetDesiredMinBitrate(None::<&IReference<u32>>)?;
+    media.SetDesiredMaxBitrate(&any)?;
+    media.SetDesiredMinBitrate(&any)
+}
+
 fn open(
     control: &Arc<Control>,
     source: &Arc<dyn Source>,
@@ -322,7 +351,8 @@ fn open(
     stream.WriteAsync(&buffer(&text)?)?.join()?;
     stream.Seek(0)?;
     let kind = HSTRING::from(PLAYLIST_TYPE);
-    let answers: IHttpFilter = Answers { source: source.clone(), sound, requests: Arc::default() }.into();
+    let requests = Arc::<AtomicUsize>::default();
+    let answers: IHttpFilter = Answers { source: source.clone(), sound, requests: requests.clone() }.into();
     let client = HttpClient::Create(&answers)?;
     let input = stream.GetInputStreamAt(0)?;
     let uri = Uri::CreateUri(&HSTRING::from(address))?;
@@ -334,6 +364,11 @@ fn open(
         return Err(failed(format!("Windows doesn't take the playlist (status {}, {why})", status.0)));
     }
     let media = result.MediaSource()?;
+    if let Some(bandwidth) = source.bandwidth()
+        && let Err(e) = media.SetInitialBitrate(bandwidth).and_then(|()| load_only(&media, bandwidth))
+    {
+        log(format!("PROBLEM: the player doesn't take the size to begin with: {e}"));
+    }
     let player = MediaPlayer::new()?;
     // (not the player of the PC: the media keys belong to somebody else)
     player.CommandManager()?.SetIsEnabled(false)?;
@@ -384,11 +419,11 @@ fn open(
         }
     }))?;
     player.SetSource(&MediaSource::CreateFromAdaptiveMediaSource(&media)?)?;
-    Ok(Running(player, media))
+    Ok(Running(player, media, requests))
 }
 
-/// The player ends with this.
-struct Running(MediaPlayer, AdaptiveMediaSource);
+/// The player ends with this. And how many of its requests have no answer yet.
+struct Running(MediaPlayer, AdaptiveMediaSource, Arc<AtomicUsize>);
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -430,9 +465,12 @@ fn play(
     let _libraries = Libraries::start()?;
     let begin = Instant::now();
     let mut stage = turn.take()?;
-    let running = open(control, source, device, sound.clone(), log)?;
-    let (player, media) = (&running.0, &running.1);
-    let session = player.PlaybackSession()?;
+    let mut running = open(control, source, device, sound.clone(), log)?;
+    let (mut player, mut media) = (running.0.clone(), running.1.clone());
+    let mut session = player.PlaybackSession()?;
+    // since when it has everything it has asked for, but doesn't go on; and how often it was begun again for that
+    let (mut stuck, mut restarts, mut played_before) = (None::<Instant>, 0, 0.);
+    let mut bandwidth = source.bandwidth();
     let (mut rate, mut volume) = (0., -1.);
     let mut picture: Option<Picture> = None;
     let (mut frames, mut copies, mut longest_copy) = (0u32, Duration::ZERO, Duration::ZERO);
@@ -441,14 +479,14 @@ fn play(
     // seconds of the video that were played, and where it was last
     let (mut played, mut last) = (0., None);
     let mut was_waiting = false;
+    let mut is_held = false;
     let mut to_stream = None;
     let end = loop {
         let seek = {
             let wishes = lock(&control.wishes);
             let is_idle = |wishes: &mut Wishes| {
                 !wishes.is_over
-                    && wishes.seek.is_none()
-                    && wishes.rate == rate
+                    && (is_held || wishes.seek.is_none() && wishes.rate == rate)
                     && wishes.volume * stage.window.gain() == volume
                     && !control.has_frame.load(Acquire)
             };
@@ -463,7 +501,12 @@ fn play(
                 volume = wanted;
                 player.SetVolume(volume.clamp(0., 1.))?;
             }
-            if rate != wishes.rate {
+            // A jump before there is anything would be lost, and one while it opens now and then stops the player of
+            // Windows for good. So it doesn't play before it's at its place.
+            let is_open = session.PlaybackState()? != MediaPlaybackState::Opening;
+            let can_jump = is_open && (picture.is_some() || session.NaturalDuration()?.duration > 0);
+            is_held = wishes.seek.is_some() && picture.is_none();
+            if rate != wishes.rate && !is_held {
                 let new = wishes.rate;
                 if new > 0. {
                     session.SetPlaybackRate(new.clamp(0.25, 4.))?;
@@ -475,8 +518,6 @@ fn play(
                 }
                 rate = new;
             }
-            // (a jump before there is anything would be lost)
-            let can_jump = picture.is_some() || session.NaturalDuration()?.duration > 0;
             wishes.seek.take_if(|_| can_jump)
         };
         if !stage.is_mine() {
@@ -534,11 +575,16 @@ fn play(
             let clock = to_stream.filter(|_| is_playing).map(|more| Clock { time: time + more, at, rate });
             sound.set_clock(clock);
         }
+        let wanted = source.bandwidth();
+        if let Some(new) = wanted.filter(|_| wanted != bandwidth) {
+            bandwidth = wanted;
+            load_only(&media, new)?;
+        }
         if Instant::now() < next_status && !control.has_ended.load(Acquire) {
             continue;
         }
         next_status = Instant::now() + STATUS_INTERVAL;
-        to_stream = distance(media).or(to_stream);
+        to_stream = distance(&media).or(to_stream);
         let state = session.PlaybackState()?;
         let is_ready = picture.is_some() || state == MediaPlaybackState::Playing;
         if !is_ready && begin.elapsed() > OPEN_TIME {
@@ -551,12 +597,42 @@ fn play(
         waited += u32::from(is_waiting && !was_waiting && is_ready);
         was_waiting = is_waiting;
         // (a jump that isn't done yet is where it is already)
-        let ahead = lock(&control.wishes).seek;
+        let mut ahead = lock(&control.wishes).seek;
         let position = session.Position()?.duration as f64 / TICKS;
+        let is_stuck = (rate > 0. || is_held)
+            && state != MediaPlaybackState::Playing
+            && running.2.load(Acquire) == 0
+            && !is_live
+            && !control.has_ended.load(Acquire);
+        stuck = stuck.filter(|_| is_stuck).or_else(|| is_stuck.then(Instant::now));
+        if stuck.is_some_and(|since| since.elapsed() > STUCK_TIME) {
+            if played - played_before > 30. {
+                restarts = 0;
+            }
+            if restarts >= MAX_RESTARTS {
+                return Err(failed("the player doesn't go on"));
+            }
+            (restarts, played_before, stuck) = (restarts + 1, played, None);
+            // (one which hasn't begun may not know its place yet)
+            let place = if picture.is_some() { position } else { lock(&control.status).position };
+            let place = *lock(&control.wishes).seek.get_or_insert(place);
+            ahead = Some(place);
+            log(format!(
+                "the player of Windows doesn't go on: once more, from {place:.0} s (state {})",
+                state.0
+            ));
+            running = open(control, source, device, sound.clone(), log)?;
+            (player, media) = (running.0.clone(), running.1.clone());
+            session = player.PlaybackSession()?;
+            (rate, volume, picture, last, to_stream) = (0., -1., None, None, None);
+            bandwidth = source.bandwidth();
+            control.has_frame.store(false, Release);
+        }
         source.at(ahead.unwrap_or(position));
         if picture.is_some() {
             let step = position - last.replace(position).unwrap_or(position);
             played += if (0. ..2.).contains(&step) { step } else { 0. };
+            source.seen(control.pictures.load(Relaxed).saturating_sub(frames), waited);
         }
         let mut status = lock(&control.status);
         status.position = ahead.unwrap_or(position);

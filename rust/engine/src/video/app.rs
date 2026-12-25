@@ -9,13 +9,14 @@ use super::describe::{describe, describe_playlist, describe_url, first_entry, pr
 use super::log::Reporter;
 use crate::airplay2::plist::Plist;
 use crate::rtsp::{Request, Response, RtspStream};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 pub const XML_TYPE: &str = "text/x-apple-plist+xml";
 const SESSION_HEADER: &str = "X-Apple-Session-ID";
-const MAX_LINKS: usize = 8;
+/// Of all senders: they stay open without a word, and take the places of other connections.
+const MAX_LINKS: usize = 3;
 const MAX_HEAD: usize = 16 * 1024;
 const MAX_EVENT: usize = 1024 * 1024;
 /// How many playlists are asked for: the one with the variants, and one of them.
@@ -192,6 +193,14 @@ impl AppVideo {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub fn is_known(request: &Request) -> bool {
+        const PATHS: [&str; 11] = [
+            "/reverse", "/play", "/action", "/server-info", "/setProperty", "/getProperty", "/playback-info",
+            "/rate", "/scrub", "/stop", "/fp-setup2",
+        ];
+        PATHS.contains(&request.path())
+    }
+
     /// None: it isn't one of the requests for videos.
     pub fn handle(&self, request: &Request, about: &About, reporter: &Reporter) -> Option<Answer> {
         let session = printable(request.headers.get(SESSION_HEADER), 100);
@@ -228,8 +237,9 @@ impl AppVideo {
     fn open_reverse(&self, session: &str, reporter: &Reporter) -> (Response, Option<Reverse>) {
         let mut state = self.state();
         if state.links.len() >= MAX_LINKS {
+            // (the oldest one ends: it notices that nobody can send anything there any more)
             reporter.say("app video: too many reverse connections");
-            return (Response::with_status(503), None);
+            state.links.remove(0);
         }
         let (sender, messages) = sync_channel(8);
         state.last_link += 1;
@@ -299,10 +309,16 @@ impl AppVideo {
         reporter.say("app video: this is a reverse connection now");
         let mut events = 0;
         'connection: loop {
-            while let Ok(message) = reverse.messages.try_recv() {
-                reporter.say("app video: asking the sender for a playlist");
-                if stream.write_raw(&message).is_err() {
-                    break 'connection;
+            loop {
+                match reverse.messages.try_recv() {
+                    Ok(message) => {
+                        reporter.say("app video: asking the sender for a playlist");
+                        if stream.write_raw(&message).is_err() {
+                            break 'connection;
+                        }
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => break 'connection,
                 }
             }
             loop {
@@ -390,7 +406,7 @@ fn describe_event(body: &[u8]) -> String {
         let key = safe_text(key, 60);
         let value = rest.split_once("<string>").and_then(|(before, value)| {
             let value = value.split('<').next()?;
-            let is_open = matches!(&*key, "category" | "state" | "type" | "reason" | "name");
+            let is_open = matches!(&*key, "category" | "state" | "type" | "reason");
             (is_open && before.trim().is_empty()).then(|| format!(": {}", safe_text(value, 60)))
         });
         parts.push(key + &value.unwrap_or_default());
@@ -457,7 +473,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("first entry https://(…).googlevideo.com/(1 parts)/seg.ts (and a query)"),
+            text.contains("first entry https://(…).googlevideo.com/(1 parts)/(…).ts (and a query)"),
             "{text}"
         );
         assert!(!text.contains("SECRET"));
@@ -485,10 +501,10 @@ mod tests {
         assert_eq!(status("POST", "/play", b"?"), Some(400));
         assert_eq!(status("GET", "/info", b""), None);
         assert_eq!(status("POST", "/feedback", b""), None);
-        for _ in 0..MAX_LINKS {
-            assert_eq!(status("POST", "/reverse", b""), Some(101));
-        }
-        assert_eq!(status("POST", "/reverse", b""), Some(503));
+        let open = || video.handle(&request("POST", "/reverse", Vec::new()), &ABOUT, &reporter).unwrap().reverse;
+        let links: Vec<_> = (0..=MAX_LINKS).map(|_| open().unwrap()).collect();
+        let is_over = |link: &Reverse| link.messages.try_recv() == Err(TryRecvError::Disconnected);
+        assert!(is_over(&links[0]) && !links[1..].iter().any(is_over));
     }
 
     #[test]

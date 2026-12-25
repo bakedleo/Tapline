@@ -1,5 +1,8 @@
 // The source "Tapline Video" and the sound of the same receiver, in a fake OBS with real graphics:
-//   obs-live-video RECEIVER-ID SECONDS [memory] [PICTURE.bmp every second: a folder]
+//   obs-live-video RECEIVER-ID SECONDS [memory] [PICTURE.bmp every second: a folder, or -] [SCENE]
+// SCENE: what happens to the sources, e.g. "0:-a,5:+a,9:a0,12:a1,15:never": "Tapline AirPlay" goes, comes, isn't in
+// the scene any more, is again; "+w", "-w": a second "Tapline Video"; "hide", "show": the scene isn't seen; else the
+// setting "Sound" of "Tapline Video". Then it's told what was heard, and from whom.
 // Tells what is seen, when it changes, and how far the white flashes of the test pictures are from their tones.
 extern "C" {
 #include <obs-module.h>
@@ -44,7 +47,13 @@ int main(int argc, char** argv)
     if (argc < 3)
         return 2;
     const bool isMemory = argc > 3 && !std::strcmp(argv[3], "memory");
-    const std::string folder = argc > 4 ? argv[4] : "";
+    const std::string folder = argc > 4 && std::strcmp(argv[4], "-") ? argv[4] : "";
+    std::vector<std::pair<double, std::string>> scene;
+    for (const char* at = argc > 5 ? argv[5] : ""; *at;) {
+        const std::string step(at, std::strcspn(at, ","));
+        at += step.size() + (at[step.size()] == ',');
+        scene.emplace_back(std::atof(step.c_str()), step.substr(step.find(':') + 1));
+    }
     if (!gfx_start(!isMemory))
         return 1;
     ::timeBeginPeriod(1);
@@ -70,10 +79,15 @@ int main(int argc, char** argv)
     sound->get_defaults(soundSettings);
     fake_data_set_string(soundSettings, "receiver", argv[1]);
     void* soundSource = sound->create(soundSettings, reinterpret_cast<obs_source_t*>(1));
+    if (sound->activate)
+        sound->activate(soundSource);
+    size_t steps = 0;
     video->get_defaults(settings);
     if (std::strcmp(argv[1], "any"))
         fake_data_set_string(settings, "receiver", argv[1]);
     void* source = video->create(settings, reinterpret_cast<obs_source_t*>(2));
+    void* second = nullptr;
+    video->activate(source);
     const int w = static_cast<int>(video->get_width(source)), h = static_cast<int>(video->get_height(source));
 
     // 60 pictures per second, each with the time of its beginning, as OBS does it
@@ -89,8 +103,37 @@ int main(int argc, char** argv)
         const uint64_t time = begin + n * step;
         while (os_gettime_ns() < time)
             ::Sleep(1);
+        for (; steps < scene.size() && scene[steps].first * 60 <= static_cast<double>(n); ++steps) {
+            const std::string& what = scene[steps].second;
+            std::printf("%6.2f s: --- %s\n", (time - begin) / 1e9, what.c_str());
+            if (what == "+a" && !soundSource) {
+                soundSource = sound->create(soundSettings, reinterpret_cast<obs_source_t*>(1));
+                sound->activate(soundSource);
+            } else if (what == "-a" && soundSource) {
+                sound->destroy(soundSource);
+                soundSource = nullptr;
+            } else if (what == "a1" && soundSource)
+                sound->activate(soundSource);
+            else if (what == "a0" && soundSource)
+                sound->deactivate(soundSource);
+            else if (what == "+w" && !second) {
+                second = video->create(settings, reinterpret_cast<obs_source_t*>(3));
+                video->activate(second);
+            } else if (what == "-w" && second) {
+                video->destroy(second);
+                second = nullptr;
+            } else if (what == "hide" || what == "show") {
+                fake_obs_state()->hidden = what == "hide";
+                (what == "hide" ? video->deactivate : video->activate)(source);
+            } else {
+                fake_data_set_string(settings, "sound_from", what.c_str());
+                video->update(source, settings);
+            }
+        }
         gfx_frame(time);
         const uint64_t before = os_gettime_ns();
+        if (second)
+            video->video_tick(second, 1.f / 60);
         video->video_tick(source, 1.f / 60);
         const uint64_t took = os_gettime_ns() - before;
         busy += took;
@@ -106,6 +149,11 @@ int main(int argc, char** argv)
                                         std::to_string(static_cast<int>(y))
                                   : "nothing";
         text += std::string("; ") + (status ? std::string(status + 6, std::strcspn(status + 6, ".:")) : "");
+        const char* from = std::strstr(fake->texts, "\nsoundThe ");
+        if (!from)
+            from = std::strstr(fake->texts, "\nsoundNo ");
+        if (from && !scene.empty())
+            text += "; " + std::string(from + 6, std::strcspn(from + 6, ".:"));
         if (text != last) {
             std::printf("%6.2f s: %s\n", (time - begin) / 1e9, text.c_str());
             std::fflush(stdout);
@@ -128,9 +176,36 @@ int main(int argc, char** argv)
             save(folder + "/" + std::to_string(n / 60) + ".bmp", w / 2, h / 2, isSeen ? dots : nullptr, pw, ph, x / 2, y / 2, scale / 2);
     }
     video->destroy(source);
-    sound->destroy(soundSource);
+    if (second)
+        video->destroy(second);
+    if (soundSource)
+        sound->destroy(soundSource);
     std::printf("%ld pictures of OBS with something in them, %ld of them new; the source took %.2f ms each, %.1f at most\n", seen, changed,
         busy / 1e6 / static_cast<double>(count), longest / 1e6);
+
+    if (!scene.empty()) {
+        // everything on one line of time: what is missing, and what is there twice
+        const auto& all = *live_audio();
+        std::vector<std::pair<double, double>> parts;
+        double of[3]{};
+        for (long n = 0; n < all.blocks; ++n) {
+            const auto& block = all.block[n];
+            const double at = (static_cast<double>(block.timestamp) - static_cast<double>(begin)) / 1e9, length = static_cast<double>(block.frames) / block.rate;
+            parts.emplace_back(at, at + length);
+            of[block.source == 1 ? 1 : 2] += length;
+        }
+        std::sort(parts.begin(), parts.end());
+        double twice = 0, end = parts.empty() ? 0 : parts[0].first;
+        for (const auto& [from, to] : parts) {
+            if (from - end > .003)
+                std::printf("a gap of %.0f ms at %.2f s\n", (from - end) * 1000, end);
+            twice += (std::max)(0., (std::min)(end, to) - from);
+            end = (std::max)(end, to);
+        }
+        std::printf("sound from %.2f to %.2f s: %.2f s from \"Tapline AirPlay\", %.2f s from \"Tapline Video\"; %.0f ms of it twice\n",
+            parts.empty() ? 0 : parts[0].first, end, of[1], of[2], twice * 1000);
+        std::fflush(stdout);
+    }
 
     // the beginnings of tones: something after a tenth of a second of silence
     const auto& a = *live_audio();

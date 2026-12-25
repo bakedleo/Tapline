@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use tapline_engine::clock::local_time_ns;
 use tapline_engine::video::log::Reporter;
 use tapline_engine::video::screen::{Gain, ScreenHost, ScreenInfo, ScreenSink};
-use tapline_engine::video::stream::{self, Start, Video, VideoHost, VideoPlayer, is_on_phone};
+use tapline_engine::video::stream::{self, Start, Video, VideoHost, VideoPlayer, is_on_phone, new_session};
 use tapline_ipc::edition::PRODUCT;
 use tapline_ipc::pipe::{Peer, Pipe};
 use tapline_ipc::security::SecurityDescriptor;
@@ -78,6 +78,9 @@ struct Part {
     copy: Option<SoundCopy>,
     /// about playlists, which wait for the phone
     questions: AtomicUsize,
+    played: Mutex<Vec<stream::Played>>,
+    /// the app has said so: as if the window had been closed
+    is_stopped: AtomicBool,
 }
 
 #[derive(Default)]
@@ -98,6 +101,8 @@ struct Link {
     parts: Mutex<HashMap<u32, Arc<Part>>>,
     last_id: AtomicU32,
     last_use: Mutex<Instant>,
+    /// there is no window for what is shown
+    is_hidden: AtomicBool,
     /// when a program ended without being asked to
     faults: Arc<Mutex<Vec<Instant>>>,
 }
@@ -242,15 +247,49 @@ impl Link {
                     copy(None);
                 }
             }
-            FromVideo::Log { text } => {
+            FromVideo::Hidden { is_hidden } => self.is_hidden.store(is_hidden, Release),
+            FromVideo::Played { id, number, played } => {
+                let played = stream::Played {
+                    location: played.location,
+                    size: played.size,
+                    bandwidth: played.bandwidth,
+                    bytes: played.bytes,
+                    parts: played.parts,
+                    late: played.late,
+                    loaded: played.loaded,
+                    watched: played.watched,
+                    start: played.start,
+                    startup: played.startup,
+                    speed: played.speed,
+                    stalls: played.stalls,
+                    dropped: played.dropped,
+                };
+                // (it goes back to the phone it's from)
+                let is_odd = played.location.chars().any(char::is_control);
+                let Some(part) = part(id).filter(|part| part.video.is_some() && !is_odd) else {
+                    return Ok(());
+                };
+                let mut known = lock(&part.played);
+                let (number, count) = (number as usize, known.len());
+                if let Some(old) = known.get_mut(number) {
+                    *old = played;
+                } else if number == count && count < stream::MAX_PLAYED {
+                    known.push(played);
+                }
+            }
+            FromVideo::Log { is_detail, text } => {
                 if lines.0.elapsed() > Duration::from_secs(60) {
                     *lines = (Instant::now(), 0);
                 }
                 lines.1 += 1;
                 if lines.1 <= MAX_LINES {
                     let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-                    let is_bad = text.contains("PROBLEM");
-                    log::log!(if is_bad { log::Level::Warn } else { log::Level::Info }, "{text}");
+                    let level = match () {
+                        () if text.contains("PROBLEM") => log::Level::Warn,
+                        () if is_detail => log::Level::Debug,
+                        () => log::Level::Info,
+                    };
+                    log::log!(level, "{text}");
                 }
             }
         }
@@ -303,6 +342,8 @@ impl Link {
             gain,
             copy,
             questions: AtomicUsize::new(0),
+            played: Mutex::default(),
+            is_stopped: AtomicBool::new(false),
         });
         lock(&self.parts).insert(id, part.clone());
         Entry { link: self.clone(), id, part, is_low_latency: false }
@@ -384,10 +425,16 @@ impl VideoPlayer for Entry {
     fn status(&self) -> stream::Status {
         let (mut status, at) = *lock(&self.part.status);
         let is_known = matches!(status.phase, stream::Phase::Closed | stream::Phase::Failed);
-        if !is_known && (self.link.is_dead() || at.elapsed() > SILENCE) {
+        if self.part.is_stopped.load(Acquire) {
+            status.phase = stream::Phase::Closed;
+        } else if !is_known && (self.link.is_dead() || at.elapsed() > SILENCE) {
             status.phase = stream::Phase::Failed;
         }
         status
+    }
+
+    fn played(&self) -> Vec<stream::Played> {
+        lock(&self.part.played).clone()
     }
 }
 
@@ -403,6 +450,16 @@ impl VideoProgram {
     pub fn new(rpc: &RpcServer) -> Arc<Self> {
         let this = Arc::new(Self { apps: Mutex::default(), link: Mutex::default(), faults: Arc::default() });
         let weak = Arc::downgrade(&this);
+        for (method, is_stop) in [("video.show", false), ("video.stop", true)] {
+            let weak = Arc::downgrade(&this);
+            rpc.register(method, move |params| {
+                let this = weak.upgrade();
+                let this =
+                    this.ok_or_else(|| RpcError::new(tapline_ipc::FAILED, "the service is stopping"))?;
+                let receiver = params["receiver"].as_str().ok_or_else(|| RpcError::invalid("receiver"))?;
+                Ok(json!({ "ok": this.act(receiver, is_stop) }))
+            });
+        }
         rpc.register_for("video.register", move |params, caller| match weak.upgrade() {
             Some(this) => this.register(params, caller),
             None => Err(RpcError::new(tapline_ipc::FAILED, "the service is stopping")),
@@ -481,6 +538,7 @@ impl VideoProgram {
             parts: Mutex::default(),
             last_id: AtomicU32::new(0),
             last_use: Mutex::new(now),
+            is_hidden: AtomicBool::new(false),
             faults,
         });
         std::thread::Builder::new().name("video reader".into()).spawn({
@@ -518,6 +576,30 @@ impl VideoProgram {
         }
     }
 
+    /// The app wants to see the window, or has had enough of what is shown for this receiver.
+    fn act(&self, receiver: &str, is_stop: bool) -> bool {
+        let Some(link) = lock(&self.link).clone() else { return false };
+        let is_ours = |part: &&Arc<Part>| part.receiver == receiver && !part.is_over.load(Acquire);
+        // (not under the lock: a program that hangs is ended by it, and that takes the lock, too)
+        let ours: Vec<_> = lock(&link.parts).values().filter(is_ours).cloned().collect();
+        if ours.is_empty() {
+            return false;
+        }
+        if !is_stop {
+            link.send(&ToVideo::Show);
+        }
+        for part in ours.iter().filter(|_| is_stop) {
+            part.is_stopped.store(true, Release);
+            part.is_over.store(true, Release);
+        }
+        true
+    }
+
+    /// Whether there is a window for what is shown.
+    pub fn is_hidden(&self) -> bool {
+        lock(&self.link).as_ref().is_some_and(|link| link.is_hidden.load(Acquire))
+    }
+
     /// What is shown for this receiver.
     pub fn shows(&self, receiver: &str) -> Option<Shows> {
         let link = lock(&self.link).clone()?;
@@ -553,7 +635,7 @@ impl ScreenHost for ReceiverVideo {
         let mut entry = self.program.link()?.add(&self.receiver, 0., Content::Screen(info.gain.clone()));
         entry.is_low_latency = (self.is_low_latency)();
         let (receiver, name) = (self.receiver.clone(), info.name.clone());
-        entry.link.send(&ToVideo::Screen { id: entry.id, receiver, name });
+        entry.link.send(&ToVideo::Screen { id: entry.id, session: new_session(), receiver, name });
         Some(Box::new(entry))
     }
 }
@@ -565,11 +647,12 @@ impl VideoHost for ReceiverVideo {
 
     fn open(&self, _: &Reporter, video: Video, start: Start) -> Option<Box<dyn VideoPlayer>> {
         let link = self.program.link()?;
-        let (location, name) = (video.location.clone(), video.name.clone());
+        let (location, name, session) = (video.location.clone(), video.name.clone(), video.session);
         let position = number(start.position, MAX_TIME);
         let entry = link.add(&self.receiver, position, Content::Video(video, self.copy.clone()));
         entry.link.send(&ToVideo::Open {
             id: entry.id,
+            session,
             location,
             position,
             rate: number(start.rate, 4.),

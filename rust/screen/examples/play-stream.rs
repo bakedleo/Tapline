@@ -1,4 +1,5 @@
 //! Plays what test-stream has made, without a phone and without a network: `play-stream FOLDER [SECONDS]`.
+//! `play-stream FOLDER many COUNT POSITION`: begins so often there, and tells how long each picture took.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -39,7 +40,16 @@ impl Source for Folder {
     }
 
     fn get(&self, address: &str) -> Option<Vec<u8>> {
-        println!("wanted: {address}");
+        if std::env::args().nth(2).is_none_or(|text| text != "many") {
+            println!("wanted: {address}");
+        } else {
+            // (the network)
+            std::thread::sleep(Duration::from_millis(if address.ends_with("8") {
+                40
+            } else {
+                number("DELAY", 300)
+            }));
+        }
         let name = address.strip_prefix(BASE)?;
         let data = std::fs::read(self.0.join(name)).ok()?;
         if !name.ends_with(".m3u8") {
@@ -54,16 +64,74 @@ impl Source for Folder {
                     .map_or(line.into(), |rest| format!("{BASE}{}", rest.replace('/', "-")))
             })
             .collect();
-        Some((lines.join("\n") + "\n").into_bytes())
+        let mut text = lines.join("\n") + "\n";
+        if number("TAG", 0) > 0 {
+            let tag = format!("#EXTM3U\n#EXT-X-START:TIME-OFFSET={}.0,PRECISE=YES\n", number("TAG", 0));
+            text = text.replacen("#EXTM3U\n", &tag, 1);
+        }
+        Some(text.into_bytes())
     }
 
     fn end(&self) {}
 }
 
+fn number(name: &str, usual: u64) -> u64 {
+    std::env::var(name).map_or(usual, |text| text.parse().unwrap())
+}
+
+fn many(folder: &str, count: u32, position: f64) {
+    let log: tapline_screen::Log = Arc::new(|text: String| {
+        if text.contains("PROBLEM") || text.contains("doesn't go on") {
+            println!("{text}");
+        }
+    });
+    let look = Arc::new(tapline_screen::place::Look::default);
+    let stage = Stage::new("Tapline test".into(), look, log.clone()).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    let mut times = Vec::new();
+    for _ in 0..count {
+        let start = Start {
+            position,
+            rate: if number("LATER", 0) > 0 { 0. } else { 1. },
+            volume: 0.,
+            name: "A test".into(),
+            device: String::new(),
+            receiver: String::new(),
+            session: 0,
+            sink: (number("SINK", 0) > 0).then(|| Arc::new(|_: Sound<'_>| {}) as Sink),
+        };
+        let begin = Instant::now();
+        let player = Player::open(&stage, Arc::new(Folder(folder.into())), &start, log.clone()).unwrap();
+        if number("LATER", 0) > 0 {
+            std::thread::sleep(Duration::from_millis(number("LATER", 0)));
+            player.set_rate(1.);
+        }
+        while player.status().size.0 == 0 && begin.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        times.push(begin.elapsed().as_millis());
+        let place = player.status().position;
+        if (place - position).abs() > 1. {
+            println!("it begins at {place:.1}");
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    times.sort_unstable();
+    println!("{times:?} ms");
+}
+
 fn main() {
     let mut arguments = std::env::args().skip(1);
     let folder = arguments.next().expect("where from?");
-    let seconds = arguments.next().map_or(15, |text| text.parse().unwrap());
+    let seconds = arguments.next();
+    if seconds.as_deref() == Some("many") {
+        return many(
+            &folder,
+            arguments.next().unwrap().parse().unwrap(),
+            arguments.next().unwrap().parse().unwrap(),
+        );
+    }
+    let seconds = seconds.map_or(15, |text| text.parse().unwrap());
     let begin = Instant::now();
     let log: tapline_screen::Log =
         Arc::new(move |text| println!("{:.3} {text}", begin.elapsed().as_secs_f64()));
@@ -80,7 +148,8 @@ fn main() {
                 return log("flush".into());
             };
             let gap = state.1.map_or(0., |next: Instant| {
-                due.saturating_duration_since(next).as_secs_f64() - next.saturating_duration_since(due).as_secs_f64()
+                due.saturating_duration_since(next).as_secs_f64()
+                    - next.saturating_duration_since(due).as_secs_f64()
             });
             if gap.abs() > 0.002 {
                 log(format!("a gap of {:.1} ms", gap * 1000.));
@@ -102,7 +171,16 @@ fn main() {
         }
     });
     let speed = std::env::var("SPEED").map_or(1., |text| text.parse().unwrap());
-    let start = Start { position: 0., rate: speed, volume: 0.5, name: "A test".into(), device: String::new(), receiver: String::new(), sink: Some(sink) };
+    let start = Start {
+        position: 0.,
+        rate: speed,
+        volume: 0.5,
+        name: "A test".into(),
+        device: String::new(),
+        receiver: String::new(),
+        session: 0,
+        sink: Some(sink),
+    };
     let player = Player::open(&stage, Arc::new(Folder(folder.into())), &start, log.clone()).unwrap();
     for i in 0..seconds * 2 {
         std::thread::sleep(Duration::from_millis(500));

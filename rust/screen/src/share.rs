@@ -23,6 +23,7 @@ use windows_core::{Error, HSTRING, Interface, Result};
 const NAME: &str = "Local\\TaplineVideo";
 const MAGIC: u32 = 0x3156_5054;
 const VERSION: u32 = 1;
+const MAX_FAILURES: u32 = 5;
 const SLOTS: usize = 8;
 const WRITING: i64 = -1;
 const SHOWN: u32 = 1;
@@ -163,6 +164,8 @@ pub struct Share {
     /// the last picture was left out: somebody had its place
     is_missed: bool,
     last_due: i64,
+    /// so often in a row there was no texture for OBS
+    failures: u32,
 }
 
 fn failed() -> Error {
@@ -202,6 +205,7 @@ impl Share {
             looked: [false; 2],
             is_missed: false,
             last_due: 0,
+            failures: 0,
         };
         // (there may be one of a program that has ended, which a source still has open)
         let head = share.head();
@@ -253,6 +257,16 @@ impl Share {
         let now = now_ns();
         let is_near = |looks: i64| now.abs_diff(looks) < LOOK_TIME as u64;
         [0, 1].map(|way| is_near(self.head().way[way].looks.load(Relaxed)))
+    }
+
+    /// This was the last try with textures.
+    pub fn has_failed(&self) -> bool {
+        self.failures == MAX_FAILURES
+    }
+
+    /// Whether a source in OBS takes the pictures.
+    pub fn is_taken(&self) -> bool {
+        self.looks() != [false; 2]
     }
 
     /// Now and then. True: the last picture is wanted again, as somebody has begun to look, or has missed it.
@@ -387,7 +401,15 @@ impl Share {
             });
             if let Err(e) = result {
                 self.forget();
+                self.failures += u32::from(way == 0);
+                if self.has_failed() {
+                    // (as if it were another graphics card: the source takes the other way then)
+                    self.head().adapter.store(0, Release);
+                }
                 return Err(e);
+            }
+            if way == 0 {
+                self.failures = 0;
             }
             self.head().heartbeat_ns.store(now, Relaxed);
             self.head().flags.store(SHOWN, Release);

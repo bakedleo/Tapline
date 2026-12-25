@@ -47,8 +47,20 @@ const REMOTE_CONTROL_STREAM: i64 = 130;
 const MAX_WRONG_PASSWORDS: u32 = 10;
 const WRONG_PASSWORD_WAIT: Duration = Duration::from_secs(60);
 pub const SOURCE_VERSION: &str = "366.0";
+/// Ours without what is behind the numbers ("-beta.1"): phones expect only those.
+macro_rules! version {
+    () => {
+        concat!(
+            env!("CARGO_PKG_VERSION_MAJOR"),
+            ".",
+            env!("CARGO_PKG_VERSION_MINOR"),
+            ".",
+            env!("CARGO_PKG_VERSION_PATCH")
+        )
+    };
+}
 /// The certified receivers announce "p20." and the version of their maker.
-const FIRMWARE_VERSION: &str = concat!("p20.", env!("CARGO_PKG_VERSION"));
+const FIRMWARE_VERSION: &str = concat!("p20.", version!());
 const PLIST_TYPE: &str = "application/x-apple-binary-plist";
 
 /// ALAC/44.1k/16, AAC-LC/44.1k
@@ -80,7 +92,8 @@ pub trait Ap2Host: Send + Sync {
     /// Somebody is playing, with AirPlay 1 or 2.
     fn has_session(&self) -> bool;
     /// The video of an app begins: the audio session ends.
-    fn video_started(&self) {}
+    /// `is_mine`: it's still this video that plays, and not something newer.
+    fn video_started(&self, _is_mine: &dyn Fn() -> bool) {}
 }
 
 /// Commands to the sender (MediaRemote).
@@ -336,20 +349,23 @@ impl Ap2Service {
             .map(|controllers| Arc::new(Home::new(controllers)));
         let playing = config.video.as_ref().and_then(|video| {
             let audio = audio.clone();
+            let turn = Arc::<AtomicU64>::default();
             Some(Playing {
                 host: video.player.clone()?,
                 volume: Arc::new(move || f64::from(audio.speaker_gain())),
-                turn: Arc::<AtomicU64>::default(),
+                turn: turn.clone(),
                 take_over: {
                     let host = host.clone();
-                    Arc::new(move || {
+                    Arc::new(move |mine| {
                         if let Some(host) = host.upgrade() {
-                            host.video_started();
+                            host.video_started(&|| turn.load(Acquire) == mine);
                         }
                     })
                 },
             })
         });
+        // (a queue for videos is number 1)
+        let relay = Relay::after(u32::from(config.video.is_some()));
         Self {
             playing,
             current: Current::default(),
@@ -361,7 +377,7 @@ impl Ap2Service {
             control: Arc::default(),
             active_sessions: AtomicI32::new(0),
             wrong_passwords: Mutex::default(),
-            relay: Relay::default(),
+            relay,
         }
     }
 
@@ -534,7 +550,7 @@ impl Ap2Service {
         if self.home.is_some() {
             // the Home app shows them
             info.set("serialNumber", self.serial_number());
-            info.set("firmwareRevision", env!("CARGO_PKG_VERSION"));
+            info.set("firmwareRevision", version!());
         }
         if self.config.video.is_some() {
             info.set("displays", displays(&identity.psi));
@@ -632,6 +648,8 @@ impl Ap2Service {
             ),
             "SETUP" => request.content_type().contains(PLIST_TYPE),
             "RECORD" | "TEARDOWN" => connection.in_use,
+            // (that of the old AirPlay, for the sound of a screen)
+            "FLUSH" => connection.screen.as_ref().is_some_and(|screen| screen.is_active()),
             _ => false,
         }
     }
@@ -685,6 +703,7 @@ impl Ap2Service {
                 let stream = streams.as_ref().and_then(|s| s.as_array().first());
                 let id = stream.and_then(|s| s.get("streamID").as_uint()).and_then(|id| id.try_into().ok());
                 self.relay.end_stream(connection.id, id);
+                connection.queue.take_if(|queue| id.is_none_or(|id| id == queue.stream()));
                 Ok(())
             }
             "TEARDOWN" if self.end_screen(connection, request) => Ok(()),
@@ -699,6 +718,13 @@ impl Ap2Service {
             }
             "SETRATEANCHORTIME" => Self::set_rate_anchor(connection, request),
             "FLUSHBUFFERED" => Self::flush_buffered(connection, request),
+            "FLUSH" => {
+                // (its streams stay; if there is no sound yet, there is nothing to forget)
+                if let Some(sound) = connection.screen.as_ref().and_then(|screen| screen.sound()) {
+                    sound.flush();
+                }
+                Ok(())
+            }
             "SETPEERS" | "SETPEERSX" => {
                 if let Some(peers) = Plist::from_binary(&request.body) {
                     self.set_timing_peers(connection, client, &peers);
@@ -814,7 +840,7 @@ impl Ap2Service {
         })?;
         let has_video = || setup.get("streams").as_array().iter().any(is_video_control);
         if connection.screen.is_some()
-            && setup.has("streams")
+            && !setup.get("streams").as_array().is_empty()
             && (connection.controller.is_none() || has_video())
         {
             return self.setup_streams(connection, client, &setup, response);

@@ -252,6 +252,30 @@ mod tests {
         }
     }
 
+    /// The test version which could send had sections of its own.
+    #[test]
+    fn ignores_what_the_sending_left() {
+        let path = temp("sending");
+        let text = json!({
+            "receivers": [{ "id": "abc", "name": "PC", "homeControllers": "x" }],
+            "video": { "enabled": false },
+            "sending": { "latencyMs": 2000, "mutePc": true },
+            "speakers": { "paired": { "a": { "id": "a", "key": [1, 2] } }, "muted": { "device": null } },
+        });
+        std::fs::write(&path, text.to_string()).unwrap();
+        let settings = Settings::new(path.clone());
+        settings.register_defaults("video", json!({ "enabled": true }));
+        settings.load();
+        assert_eq!(
+            (&settings.get("video")["enabled"], &settings.get("receivers")),
+            (&json!(false), &text["receivers"])
+        );
+        settings.patch("video", &json!({ "enabled": true }));
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!((&saved["receivers"], &saved["speakers"]), (&text["receivers"], &text["speakers"]));
+        assert_eq!(saved["video"]["enabled"], true);
+    }
+
     #[test]
     fn patches() {
         let mut value = json!({ "a": 1, "b": { "c": 2, "d": 3 } });

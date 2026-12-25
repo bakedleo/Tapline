@@ -49,7 +49,7 @@ impl AudioHost for Player {
     fn on_flush(&self) {}
 
     fn play(&self, pipe: Arc<AudioPipe>) -> io::Result<JoinHandle<()>> {
-        self.log.line(self.name, "MUSIC: the playback begins");
+        self.log.line(log::Level::Info, self.name, "MUSIC: the playback begins");
         play(
             pipe,
             OutputContext { settings: Arc::new(OutputSettings::default), refused: self.refused.clone() },
@@ -63,7 +63,7 @@ impl ReceiverEvents for Player {
             Ok(()) => "announced in the network".into(),
             Err(e) => format!("CAN'T BE ANNOUNCED in the network: {e}"),
         };
-        self.log.line(self.name, &text);
+        self.log.line(log::Level::Info, self.name, &text);
     }
 
     // (what is played stays private)
@@ -71,7 +71,7 @@ impl ReceiverEvents for Player {
     fn cover_changed(&self, _: Option<Cover>) {}
     fn remote_changed(&self, _: Option<&Remote>) {}
     fn home_changed(&self, _: Vec<Controller>) {
-        self.log.line(self.name, "the Apple Home has changed (only for this run)");
+        self.log.line(log::Level::Info, self.name, "the Apple Home has changed (only for this run)");
     }
 
     fn volume_changed(&self, milli_db: i64) {
@@ -109,7 +109,7 @@ impl log::Log for EngineMessages {
 
     fn log(&self, record: &log::Record) {
         if let Some(text) = engine_message(record.level(), &record.args().to_string()) {
-            self.0.line("engine", &text);
+            self.0.line(log::Level::Info, "engine", &text);
         }
     }
 
@@ -193,8 +193,8 @@ pub fn run(folder: &Path, for_time: Option<Duration>, test_server: Option<String
     .map_err(io::Error::other)?;
 
     let commit = option_env!("TAPLINE_COMMIT").unwrap_or("not told");
-    log.line("test", &format!("Tapline {} video test, commit {commit}", env!("CARGO_PKG_VERSION")));
-    log.line("test", "The times are seconds since the start. Names, addresses, ids and keys are left out.");
+    log.line(log::Level::Info, "test", &format!("Tapline {} video test, commit {commit}", env!("CARGO_PKG_VERSION")));
+    log.line(log::Level::Info, "test", "The times are seconds since the start. Names, addresses, ids and keys are left out.");
     let (manufacturer, model) = maker_and_model(&Value::Null);
     let mut receivers = Vec::new();
     for (profile, identity) in PROFILES.iter().zip(identities(folder)?) {
@@ -230,7 +230,7 @@ pub fn run(folder: &Path, for_time: Option<Duration>, test_server: Option<String
         let features = profile.features | if profile.home { 1 << 46 } else { 0 };
         let kind = if profile.legacy { "the old way, " } else { "" };
         let text = format!("{kind}port {}, features {features:#x}: {}", receiver.port(), set_bits(features));
-        log.line(profile.name, &text);
+        log.line(log::Level::Info, profile.name, &text);
         receivers.push(receiver);
     }
     println!("\r\nThe receiver \"Tapline Video\" is running. PRESS ENTER HERE to end the test.\r\n");
@@ -249,9 +249,9 @@ pub fn run(folder: &Path, for_time: Option<Duration>, test_server: Option<String
             other => other.unwrap_or("?"),
         },
     };
-    log.line("test", &format!("the test ends ({reason})"));
+    log.line(log::Level::Info, "test", &format!("the test ends ({reason})"));
     drop(receivers);
-    log.line("test", "ended");
+    log.line(log::Level::Info, "test", "ended");
     println!("\r\nThe log: {}", logs.join(name).display());
     Ok(())
 }

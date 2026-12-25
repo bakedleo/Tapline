@@ -55,9 +55,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::fs::write(folder.join("frames.aac"), packed)?;
         }
     }
-    for (kind, width, height, bitrate) in
-        [("229", 426, 240, 300_000), ("231", 854, 480, 900_000), ("270", 1920, 1080, 4_000_000)]
-    {
+    for (kind, width, height, bitrate) in [
+        ("229", 426, 240, 300_000),
+        ("230", 640, 360, 600_000),
+        ("231", 854, 480, 1_100_000),
+        ("232", 1280, 720, 2_300_000),
+        ("270", 1920, 1080, 4_300_000),
+    ] {
         let frames = video(width, height, seconds * FPS, bitrate)?;
         let mut durations = Vec::new();
         for (i, part) in frames.chunks((SEGMENT * FPS) as usize).enumerate() {
@@ -67,7 +71,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let index = i as u64 * u64::from(SEGMENT * FPS) + j as u64;
                 stream.frame(frame, FIRST_TIME + index * 90_000 / u64::from(FPS));
             }
-            std::fs::write(folder.join(format!("{kind}-{i}")), stream.take())?;
+            // (bars are easier than a real picture: with empty packets it's as large as that)
+            let mut data = stream.take();
+            let size = part.len() * bitrate as usize / 8 / FPS as usize;
+            let mut empty = [0xFF; 188];
+            empty[..4].copy_from_slice(&[0x47, 0x1F, 0xFF, 0x10]);
+            while data.len() < size {
+                data.extend_from_slice(&empty);
+            }
+            std::fs::write(folder.join(format!("{kind}-{i}")), data)?;
             durations.push(part.len() as f64 / f64::from(FPS));
         }
         std::fs::write(folder.join(format!("{kind}.m3u8")), playlist(kind, &durations))?;

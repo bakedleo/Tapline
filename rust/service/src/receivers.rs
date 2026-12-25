@@ -360,7 +360,7 @@ impl Receivers {
         let entry = |receiver: &Arc<Receiver>| {
             let mut entry = public_entry(receiver.entry());
             let mut status = receiver.status();
-            for key in ["running", "receiving", "sender"] {
+            for key in ["running", "receiving", "sender", "video"] {
                 entry[key] = status[key].take();
             }
             entry

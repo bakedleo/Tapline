@@ -1,7 +1,8 @@
 # Tapline
 
-AirPlay 1 and 2 audio into Windows: a background service plays it on the PC's speakers and feeds a
-**Tapline AirPlay** source in OBS Studio at its own level, independent of the sender's volume.
+AirPlay into Windows: music (AirPlay 1 and 2), mirrored screens and the videos of apps such as YouTube. A
+background service plays the sound on the PC's speakers and feeds a **Tapline AirPlay** source in OBS Studio at
+its own level, independent of the sender's volume; pictures come in a window and in the source **Tapline Video**.
 
 Design: see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -35,3 +36,4 @@ Query it: `TaplineService.exe --call service.status`.
 ## Licence
 
 GPL-3.0 (the engine fork is GPL-3.0). The OBS plugin and `shared/` are GPL-2.0-or-later so they suit OBS.
+The key of old mirroring (`rust/engine/src/video/fairplay`) comes from RustPlay and UxPlay (GPL-3.0), parts of the video window from Porchlight (MIT, `rust/screen/LICENSE-Porchlight.txt`).

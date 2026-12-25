@@ -22,6 +22,9 @@ pub struct NowPlaying {
     /// Its server is up: iPhones can see it (`error` says why not).
     pub running: bool,
     pub error: String,
+    /// What the video window has of it: "screen", "app" or nothing.
+    pub video: String,
+    pub is_video_hidden: bool,
     pub volume_db: f64,
     pub duration_ms: i64,
     /// The cover to show ("" without one).
@@ -107,6 +110,8 @@ impl NowPlaying {
         self.artist = text(&status["artist"]);
         self.album = text(&status["album"]);
         self.sender = text(&status["senderAddress"]);
+        self.video = text(&status["video"]);
+        self.is_video_hidden = status["videoHidden"] == true;
         self.volume_db = status["senderVolumeDb"].as_f64().unwrap_or(0.0);
         self.duration_ms = status["durationMs"].as_i64().unwrap_or(0);
         let position = status["positionMs"].as_i64().filter(|ms| *ms >= 0);
