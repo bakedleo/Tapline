@@ -144,7 +144,12 @@ function Glide([int]$x, [int]$y) {
 function Release { [T]::mouse_event(4, 0, 0, 0, 0); Start-Sleep -Milliseconds 150 }
 # drags window $h so that its top left is at $x,$y, and runs $held before letting go
 function Drag([long]$h, [int]$x, [int]$y, [scriptblock]$held) {
-    $w = Win $h; $cx = [int]($w.X + $w.W / 2); $cy = [int]($w.Y + $w.Ht / 2)
+    $w = Win $h
+    # (where a notification lies over the middle, somewhere else)
+    foreach ($f in @(0.5, 0.5), @(0.12, 0.5), @(0.12, 0.25), @(0.5, 0.25)) {
+        $cx = [int]($w.X + $w.W * $f[0]); $cy = [int]($w.Y + $w.Ht * $f[1])
+        if ([T]::Over($h, $cx, $cy)) { break }
+    }
     Press $h $cx $cy
     # (a small first step, as by hand: the window follows from where the drag is noticed)
     [void][T]::SetCursorPos($cx - 6, $cy); Start-Sleep -Milliseconds 60
@@ -312,7 +317,8 @@ Scenario "closed while OBS goes on" {
     Show; $a = Open-Peer; [void](Settled "opened" 3 0 2)
     [void][T]::PostMessage([IntPtr]$h, 0x10, 0, 0); [void](Settled "put away" 3 0 1)
     Expect ($null -eq (Win $h)) "it is still there"; Expect ((Ask $ours "closed") -eq "no") "the video ended"
-    Ours "show 1280 720 one"; Start-Sleep 3; [void](Settled "another size meanwhile" 3 0 1)
+    Ours "picture 1280 720"; Start-Sleep 3; [void](Settled "another size meanwhile" 3 0 1)
+    Expect ($null -eq (Win $h)) "another size has brought it back"
     Ours "again"; [void](Settled "Show window" 3 0 2); Expect ($null -ne (Win $h)) "it isn't back"
     Ours "taken 0"; [void][T]::PostMessage([IntPtr]$h, 0x10, 0, 0); [void](Settled "closed" 3 0 1)
     Expect ((Ask $ours "closed") -eq "yes") "the video goes on"

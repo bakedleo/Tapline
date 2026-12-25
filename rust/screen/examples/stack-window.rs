@@ -3,6 +3,7 @@
 //! Commands on standard input, one per line; each is answered with one line:
 //!   show W H NAME   a picture of this size comes      hide   it ends
 //!   corner N        1 to 4 as in the stack, 5: centre   size F   a part of the width of the screen
+//!   picture W H     the same video goes on in another size
 //!   taken 0|1       OBS has the picture              again    "Show window" of the tray icon
 //!   closed          whether somebody has closed it    quit
 
@@ -25,6 +26,10 @@ fn main() {
         let answer = match words.first().copied().unwrap_or("") {
             "show" => {
                 window.reopen(words.get(3).copied().unwrap_or("A phone"), 0);
+                window.set_picture_size((number(1) as u32, number(2) as u32));
+                "ok"
+            }
+            "picture" => {
                 window.set_picture_size((number(1) as u32, number(2) as u32));
                 "ok"
             }
