@@ -8,7 +8,7 @@ use crate::now_playing::{
     MUTE, NowPlaying, format_db, format_time, level, limit_volume, percent, step_volume,
 };
 use crate::obs::Plugin;
-use crate::{appearance, data_dir, desktop, shortcuts, toast, tray, ui, views};
+use crate::{appearance, data_dir, desktop, shortcuts, toast, tray, ui, video, views};
 use base64::Engine;
 use serde_json::{Map, Value, json};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use tapline_ipc::edition::PRODUCT;
+use tapline_ipc::edition::{IS_TEST, PRODUCT};
 use ui::{Do, State, Theme};
 use winit::platform::windows::WindowAttributesExtWindows;
 
@@ -67,6 +67,8 @@ struct App {
     entries: RefCell<HashMap<String, Value>>,
     devices: RefCell<Value>,
     share: RefCell<Value>,
+    /// the settings of the service for videos
+    video: RefCell<Value>,
     update_status: RefCell<Value>,
     update_settings: RefCell<Value>,
     service_version: RefCell<String>,
@@ -172,6 +174,7 @@ impl App {
             entries: RefCell::default(),
             devices: RefCell::default(),
             share: RefCell::default(),
+            video: RefCell::default(),
             update_status: RefCell::default(),
             update_settings: RefCell::default(),
             service_version: RefCell::default(),
@@ -342,6 +345,9 @@ impl App {
                 self.start_error.take();
                 self.main.global::<State>().set_connected(connected);
                 if connected {
+                    // from now on it can ask for the video program
+                    let version = json!({ "protocol": tapline_ipc::video::PROTOCOL });
+                    self.call("video.register", version, false, |_, _| {});
                     self.load();
                     self.refresh_playing();
                 } else {
@@ -373,7 +379,16 @@ impl App {
                     self.update_settings.replace(params["values"].clone());
                     self.show_updates();
                 }
+                "settings.changed" if params["section"] == "video" => {
+                    self.video.replace(params["values"].clone());
+                    self.show_video();
+                }
                 "update.status" => self.on_update_status(params),
+                "video.start" => {
+                    if let Err(e) = video::start(&params) {
+                        log::error!("can't start the video program: {e}");
+                    }
+                }
                 _ => {}
             },
         }
@@ -474,6 +489,10 @@ impl App {
         self.call("settings.get", json!({ "section": "updates" }), false, |app, settings| {
             app.update_settings.replace(settings);
             app.show_updates();
+        });
+        self.call("settings.get", json!({ "section": "video" }), false, |app, settings| {
+            app.video.replace(settings);
+            app.show_video();
         });
         self.call("update.status", json!({}), false, Self::on_update_status);
         self.call("service.info", json!({}), false, |app, info| {
@@ -597,6 +616,20 @@ impl App {
                         (None, _) => return self.show_app_settings(),
                     },
                     // (from lists; the first scheme is the default)
+                    _ if key == "videoScreen" => {
+                        let screens = video::Screens::now(&self.settings.borrow());
+                        let Some((id, name)) = screens.get(value.as_f64().unwrap_or(0.0) as usize) else {
+                            return;
+                        };
+                        // (for while it's unplugged; one that is now keeps its name)
+                        if !name.ends_with("(not connected)") {
+                            self.settings.borrow_mut().set("videoScreenName", name.as_str());
+                        }
+                        id.as_str().into()
+                    }
+                    _ if key == "videoCorner" => {
+                        video::corner(value.as_f64().unwrap_or(0.0) as usize).unwrap_or_default().into()
+                    }
                     _ if key == "icon" => icon_id(value.as_f64()).into(),
                     _ if key == "scheme" => icon_id(value.as_f64().map(|index| index - 1.0)).into(),
                     _ => value,
@@ -604,6 +637,12 @@ impl App {
                 self.set_app(key, value);
             }
             "share" => self.set_share(key, value),
+            "video" => {
+                merge(&mut self.video.borrow_mut(), nested(key, value.clone()));
+                self.show_video();
+                let params = json!({ "section": "video", "values": nested(key, value) });
+                self.call("settings.set", params, true, |_, _| {});
+            }
             "updates" => {
                 merge(&mut self.update_settings.borrow_mut(), nested(key, value.clone()));
                 self.show_updates();
@@ -1019,6 +1058,11 @@ impl App {
         self.main.global::<State>().set_updates(updates);
     }
 
+    fn show_video(&self) {
+        let settings = video::view(&self.settings.borrow(), &self.video.borrow());
+        self.main.global::<State>().set_video(settings);
+    }
+
     fn show_obs(&self) {
         self.main.global::<State>().set_obs(views::obs());
     }
@@ -1088,7 +1132,7 @@ impl App {
         self.main.global::<State>().set_appearance(views::appearance(&self.settings.borrow()));
         let earlier = self.shown_theme.replace(Some((look, is_windows_dark)));
         // (also at every start: a shortcut may be new)
-        if earlier.is_none_or(|(earlier, _)| earlier.icon != look.icon) && !IS_QUIET.get() {
+        if earlier.is_none_or(|(earlier, _)| earlier.icon != look.icon) && !IS_QUIET.get() && !IS_TEST {
             shortcuts::use_icon(look.icon, data_dir(PRODUCT).join("icons"));
         }
         self.show_title_bar();
@@ -1144,6 +1188,7 @@ impl App {
                 let _ = self.mini.hide();
             }
         }
+        self.show_video();
         self.show_look();
         self.keep_on_top();
         self.show_players();

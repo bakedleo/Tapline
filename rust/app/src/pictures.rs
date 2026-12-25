@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-const PAGES: [&str; 9] =
-    ["overview", "routing", "obs", "receiver", "share", "player", "appearance", "updates", "advanced"];
+const PAGES: [&str; 10] = [
+    "overview", "routing", "video", "obs", "receiver", "share", "player", "appearance", "updates", "advanced",
+];
 
 fn save(window: &slint::Window, file: &Path) {
     match window.take_snapshot() {
@@ -73,18 +74,18 @@ impl App {
                 self.example(true);
                 self.main.global::<ui::State>().set_page(PAGES[0].into());
             }
-            1..=9 => {
+            1..=10 => {
                 save(self.main.window(), &name(PAGES[step - 1]));
-                if step < 9 {
+                if step < 10 {
                     self.main.global::<ui::State>().set_page(PAGES[step].into());
                 }
                 self.example(true);
             }
-            10 => {
+            11 => {
                 self.show_look();
                 self.fill_popup();
             }
-            11 => {
+            12 => {
                 save(self.flyout.window(), &name("flyout"));
                 save(self.mini.window(), &name("mini"));
                 save(self.popup.window(), &name("popup"));
@@ -103,7 +104,7 @@ impl App {
                 let (look, _) = views::look(&settings, &self.main.global::<ui::Theme>().get_colors());
                 self.mini.set_look(look);
             }
-            12 => {
+            13 => {
                 save(self.flyout.window(), &name("flyout-stopped"));
                 save(self.mini.window(), &name("mini-own"));
                 self.settings.borrow_mut().reset_look();

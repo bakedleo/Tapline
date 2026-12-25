@@ -1,0 +1,223 @@
+//! The video program, `Tapline.exe --video`: it shows the screen of a phone and the videos of apps, see
+//! docs/VIDEO.md. The service asks the app to start it, as it has no windows itself. It ends with its
+//! pipe, or with the app.
+
+use crate::app_settings::AppSettings;
+use crate::{data_dir, ui, views};
+use serde_json::Value;
+use std::error::Error;
+use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::SystemTime;
+use tapline_ipc::edition::{IS_TEST, PRODUCT};
+use tapline_screen::monitors::{Monitor, monitors};
+use tapline_screen::place::{Corner, Look, size_of};
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+};
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+pub const OPTION: &str = "--video";
+/// As the settings have them, in the order of the page.
+const CORNERS: [(&str, Corner); 5] = [
+    ("bottom-right", Corner::BottomRight),
+    ("bottom-left", Corner::BottomLeft),
+    ("top-right", Corner::TopRight),
+    ("top-left", Corner::TopLeft),
+    ("centre", Corner::Centre),
+];
+
+fn settings_file() -> PathBuf {
+    data_dir(PRODUCT).join("app.json")
+}
+
+pub fn look(settings: &AppSettings) -> Look {
+    let corner = CORNERS.iter().find(|(name, _)| *name == settings.text("videoCorner"));
+    Look {
+        monitor: settings.text("videoScreen").into(),
+        corner: corner.map_or(Corner::BottomRight, |(_, corner)| *corner),
+        size: settings.number("videoSize").clamp(10., 100.) / 100.,
+        is_on_top: settings.is_on("videoOnTop"),
+        is_full: settings.is_on("videoFullScreen"),
+    }
+}
+
+/// The settings as the file has them; the app changes it while a video is shown.
+fn current_look() -> Look {
+    static LAST: Mutex<Option<(SystemTime, Look)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    let time = std::fs::metadata(settings_file()).and_then(|data| data.modified()).ok();
+    match (&*last, time) {
+        (Some((known, look)), Some(time)) if *known == time => look.clone(),
+        (Some((_, look)), None) => look.clone(),
+        (_, time) => {
+            let look = look(&AppSettings::read(settings_file()));
+            *last = Some((time.unwrap_or(SystemTime::UNIX_EPOCH), look.clone()));
+            look
+        }
+    }
+}
+
+/// `Tapline.exe --video PIPE SERVICE`, with the id of the process of the service.
+pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
+    let [pipe, service] = args else { return Err("--video is for Tapline itself".into()) };
+    let test_server = if IS_TEST { std::env::var("TAPLINE_TEST_SERVER").ok() } else { None };
+    Ok(tapline_video::process::run(pipe, service.parse()?, Arc::new(current_look), test_server)?)
+}
+
+/// Everything in it ends with this process, however that ends.
+fn job() -> windows::core::Result<HANDLE> {
+    static JOB: OnceLock<usize> = OnceLock::new();
+    if let Some(job) = JOB.get() {
+        return Ok(HANDLE(*job as *mut _));
+    }
+    // SAFETY: the structure has the size that is told; the handle stays open until this process ends
+    let job = unsafe {
+        let job = CreateJobObjectW(None, None)?;
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of_val(&limits) as u32,
+        )?;
+        job
+    };
+    Ok(HANDLE(*JOB.get_or_init(|| job.0 as usize) as *mut _))
+}
+
+/// The service needs it.
+pub fn start(params: &Value) -> Result<(), Box<dyn Error>> {
+    let pipe = params["pipe"].as_str().unwrap_or_default();
+    let is_ours = pipe.strip_prefix(&format!("{PRODUCT}-video-")).is_some_and(|random| {
+        random.len() == 32 && random.bytes().all(|letter| letter.is_ascii_hexdigit())
+    });
+    let service = params["process"].as_u64().and_then(|id| u32::try_from(id).ok());
+    let (true, Some(service)) = (is_ours, service) else { return Err("the service asks for something odd".into()) };
+    let mut child = Command::new(std::env::current_exe()?)
+        .args([OPTION, pipe, &service.to_string()])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .spawn()?;
+    // SAFETY: both handles are open
+    let in_job = job().and_then(|job| unsafe { AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())) });
+    if let Err(e) = in_job {
+        // (without it: it still ends with its pipe, which the service closes when the app is gone)
+        log::warn!("the video program may stay for a moment after the app: {e}");
+    }
+    std::thread::spawn(move || {
+        if let Ok(status) = child.wait()
+            && !status.success()
+        {
+            log::warn!("the video program has ended: {status}");
+        }
+    });
+    Ok(())
+}
+
+fn name_of(index: usize, monitor: &Monitor) -> String {
+    let (width, height) = size_of(&monitor.area);
+    let name = if monitor.name.is_empty() { format!("Screen {}", index + 1) } else { monitor.name.clone() };
+    format!("{name} ({width} × {height})")
+}
+
+/// The screens to choose from: their ids and names, the main one first, whichever it is.
+pub struct Screens {
+    list: Vec<(String, String)>,
+    chosen: usize,
+    is_missing: bool,
+}
+
+impl Screens {
+    fn new(monitors: &[Monitor], id: &str, name: &str) -> Self {
+        let mut list = vec![(String::new(), "Main screen".to_owned())];
+        let known = monitors.iter().enumerate().filter(|(_, monitor)| !monitor.id.is_empty());
+        list.extend(known.map(|(index, monitor)| (monitor.id.clone(), name_of(index, monitor))));
+        let found = list.iter().position(|(other, _)| other == id);
+        let chosen = found.unwrap_or_else(|| {
+            let name = if name.is_empty() { "Your chosen screen" } else { name };
+            list.push((id.into(), format!("{name} (not connected)")));
+            list.len() - 1
+        });
+        Self { list, chosen, is_missing: found.is_none() }
+    }
+
+    pub fn now(settings: &AppSettings) -> Self {
+        Self::new(&monitors(), settings.text("videoScreen"), settings.text("videoScreenName"))
+    }
+
+    /// The id and the name of one in the list.
+    pub fn get(&self, index: usize) -> Option<&(String, String)> {
+        self.list.get(index)
+    }
+}
+
+pub fn corner(index: usize) -> Option<&'static str> {
+    CORNERS.get(index).map(|(name, _)| *name)
+}
+
+/// `service`: its settings for videos.
+pub fn view(settings: &AppSettings, service: &Value) -> ui::VideoSettings {
+    let (screens, look) = (Screens::now(settings), look(settings));
+    ui::VideoSettings {
+        enabled: service["enabled"] == true,
+        screens: views::strings(screens.list.iter().map(|(_, name)| name.clone())),
+        screen: screens.chosen as i32,
+        screen_missing: screens.is_missing,
+        corner: CORNERS.iter().position(|(_, corner)| *corner == look.corner).unwrap_or(0) as i32,
+        size: (look.size * 100.) as f32,
+        on_top: look.is_on_top,
+        full_screen: look.is_full,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use windows::Win32::Foundation::RECT;
+
+    #[test]
+    fn settings_of_the_window() {
+        let mut settings = AppSettings::read(PathBuf::from("none"));
+        let look_now = look(&settings);
+        assert_eq!((look_now.corner, look_now.is_on_top, look_now.is_full), (Corner::BottomRight, true, false));
+        assert!((look_now.size - 1. / 3.).abs() < 0.01);
+        settings.set("videoCorner", "centre");
+        settings.set("videoSize", 1000);
+        assert_eq!((look(&settings).corner, look(&settings).size), (Corner::Centre, 1.));
+        settings.set("videoCorner", 7);
+        assert_eq!(look(&settings).corner, Corner::BottomRight);
+    }
+
+    #[test]
+    fn screens() {
+        let monitor = |id: &str, name: &str| Monitor {
+            id: id.into(),
+            name: name.into(),
+            area: RECT { left: 0, top: 0, right: 1920, bottom: 1080 },
+            work: RECT::default(),
+            dpi: 96,
+            is_main: false,
+        };
+        let list = [monitor("a", "Dell"), monitor("b", ""), monitor("", "?")];
+        let screens = Screens::new(&list, "b", "old");
+        assert_eq!((screens.list.len(), screens.chosen, screens.is_missing), (3, 2, false));
+        assert_eq!(screens.get(2).unwrap().1, "Screen 2 (1920 × 1080)");
+        let screens = Screens::new(&list, "c", "TV");
+        assert_eq!(screens.get(screens.chosen).unwrap().1, "TV (not connected)");
+        assert_eq!(Screens::new(&list, "", "").chosen, 0);
+    }
+
+    #[test]
+    fn starts_nothing_else() {
+        for pipe in ["", "Tapline-video-1", r"Tapline-video-..\..\00000000000000000000000000"] {
+            assert!(start(&json!({ "pipe": pipe, "process": 4 })).is_err());
+        }
+    }
+}

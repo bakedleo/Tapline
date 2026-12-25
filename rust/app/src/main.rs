@@ -5,6 +5,7 @@
 //! Tapline                opens the settings window (of the running copy, if there is one)
 //! Tapline --tray         starts in the tray only
 //! Tapline --page NAME    opens on this page; --flyout and --mini-player open those
+//! Tapline --video PIPE SERVICE  shows screens and videos, started by the running copy (see [`video`])
 //! Tapline --obs-plugin ACTION  changes the OBS plugin, as administrator (see [`obs`])
 //! ```
 
@@ -21,6 +22,7 @@ mod obs;
 mod toast;
 mod shortcuts;
 mod tray;
+mod video;
 mod views;
 
 mod ui {
@@ -78,6 +80,13 @@ fn main() {
         && option == "--obs-plugin"
     {
         std::process::exit(obs::Plugin::new().run(action) as i32);
+    }
+    if let Some((option, args)) = args.split_first()
+        && option == video::OPTION
+    {
+        let result = video::run(args).inspect_err(|e| log::error!("the video program: {e}"));
+        // (what is still playing ends with it)
+        std::process::exit(i32::from(result.is_err()));
     }
     if let Err(e) = app::run(&args) {
         log::error!("{e}");

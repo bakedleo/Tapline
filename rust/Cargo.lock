@@ -4622,6 +4622,8 @@ dependencies = [
  "slint",
  "slint-build",
  "tapline-ipc",
+ "tapline-screen",
+ "tapline-video",
  "windows 0.101.0",
  "winit",
  "winresource",

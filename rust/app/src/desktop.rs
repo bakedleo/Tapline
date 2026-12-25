@@ -490,7 +490,11 @@ pub fn find_obs() -> Option<PathBuf> {
 pub fn is_first_copy(shows: bool, on_show: impl Fn() + Send + 'static) -> io::Result<bool> {
     // SAFETY: the handle lives as long as the process: in the thread, or closed at its end.
     unsafe {
-        let event = CreateEventW(None, false, false, w!(r"Local\Tapline.App.Show"))?;
+        // (every version of Tapline has this name; a build for tests runs beside it)
+        let is_test = tapline_ipc::edition::IS_TEST;
+        let product = if is_test { tapline_ipc::edition::PRODUCT } else { "Tapline" };
+        let name = HSTRING::from(format!(r"Local\{product}.App.Show"));
+        let event = CreateEventW(None, false, false, &name)?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             if shows {
                 SetEvent(event)?;

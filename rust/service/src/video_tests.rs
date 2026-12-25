@@ -195,6 +195,8 @@ fn a_program_that_says_nonsense() {
         until("the end", || player.status().phase == Playing::Failed);
         assert!(!matches!(pipe.read(&mut [0; 10]), Ok(1..)));
     }
+    // that was too often
+    assert!(setting.open("mlhls://localhost/a").is_none() && setting.starts.try_recv().is_err());
     let app = setting.app.take().unwrap();
     assert!(app.call("video.register", json!({ "protocol": 0 })).is_err());
     drop(app);

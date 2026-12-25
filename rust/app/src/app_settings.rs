@@ -21,15 +21,23 @@ fn read(file: &Path) -> Option<Map<String, Value>> {
 }
 
 impl AppSettings {
+    /// Only to look at them.
+    pub fn read(file: PathBuf) -> Self {
+        Self { values: read(&file).unwrap_or_default(), file, is_saved: true }
+    }
+
     pub fn load(file: PathBuf) -> Self {
         if let Err(e) = tapline_ipc::edition::back_up(&file) {
             log::warn!("can't make a copy of the app's settings: {e}");
         }
-        Self { values: read(&file).unwrap_or_default(), file, is_saved: true }
+        Self::read(file)
     }
 
     pub fn is_on(&self, key: &str) -> bool {
-        let default = matches!(key, "miniPlayerOnTop" | "popupHideFullScreen" | "mediaKeys" | "hotkeys");
+        let default = matches!(
+            key,
+            "miniPlayerOnTop" | "popupHideFullScreen" | "mediaKeys" | "hotkeys" | "videoOnTop"
+        );
         self.values.get(key).and_then(Value::as_bool).unwrap_or(default)
     }
 
@@ -38,6 +46,7 @@ impl AppSettings {
             "miniBackgroundOpacity" | "miniOpacity" => 100.0,
             "miniCorners" => 8.0,
             "popupSeconds" => 5.0,
+            "videoSize" => 33.0,
             _ => 0.0,
         })
     }
@@ -48,6 +57,7 @@ impl AppSettings {
             "theme" => "windows",
             "popup" => "off",
             "popupPosition" => "tray",
+            "videoCorner" => "bottom-right",
             _ => "",
         })
     }

@@ -96,6 +96,19 @@ export struct PlayerSettings {
     volume-keys: bool,
 }
 
+/// Screens and videos of phones: `enabled` is a setting of the service.
+export struct VideoSettings {
+    enabled: bool,
+    screens: [string],
+    screen: int,
+    screen-missing: bool,
+    /// Bottom right, bottom left, top right, top left, centre
+    corner: int,
+    size: float,
+    on-top: bool,
+    full-screen: bool,
+}
+
 /// Theme, colours and icon.
 export struct AppearanceSettings {
     theme: string,
@@ -181,6 +194,7 @@ export global State {
     in property <float> speaker-level;
     in property <float> obs-level;
     in property <PlayerSettings> player;
+    in property <VideoSettings> video;
     in property <[Outline]> outlines;
     in property <AppearanceSettings> appearance;
     in property <[IconChoice]> icons;
@@ -196,7 +210,7 @@ export global State {
     in-out property <string> dialog-text;
 }
 
-/// A setting's path starts with where it is: "receiver", "share", "updates" or "app".
+/// A setting's path starts with where it is: "receiver", "share", "video", "updates" or "app".
 export global Do {
     callback set-bool(path: string, value: bool);
     callback set-number(path: string, value: float);

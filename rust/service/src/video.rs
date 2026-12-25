@@ -34,6 +34,9 @@ const MAX_WAITING: usize = 4000;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_QUESTIONS: usize = 8;
 const MAX_APPS: usize = 32;
+/// So many ends by a fault in this time: something is broken, and the next ones have to wait.
+const MAX_FAULTS: usize = 4;
+const FAULT_TIME: Duration = Duration::from_secs(60);
 /// Lines of the program for the log, per minute.
 const MAX_LINES: u32 = 300;
 
@@ -80,6 +83,8 @@ struct Link {
     parts: Mutex<HashMap<u32, Arc<Part>>>,
     last_id: AtomicU32,
     last_use: Mutex<Instant>,
+    /// when a program ended without being asked to
+    faults: Arc<Mutex<Vec<Instant>>>,
 }
 
 impl Link {
@@ -91,6 +96,10 @@ impl Link {
     fn end(&self, why: &str) {
         if self.is_dead.swap(true, AcqRel) {
             return;
+        }
+        // (what nobody uses may end)
+        if !lock(&self.parts).is_empty() {
+            lock(&self.faults).push(Instant::now());
         }
         log::info!("video: the program ends: {why}");
         self.pipe.disconnect();
@@ -338,11 +347,12 @@ pub struct VideoProgram {
     /// the tray apps which can start it
     apps: Mutex<Vec<(Caller, Peer)>>,
     link: Mutex<Option<Arc<Link>>>,
+    faults: Arc<Mutex<Vec<Instant>>>,
 }
 
 impl VideoProgram {
     pub fn new(rpc: &RpcServer) -> Arc<Self> {
-        let this = Arc::new(Self { apps: Mutex::default(), link: Mutex::default() });
+        let this = Arc::new(Self { apps: Mutex::default(), link: Mutex::default(), faults: Arc::default() });
         let weak = Arc::downgrade(&this);
         rpc.register_for("video.register", move |params, caller| match weak.upgrade() {
             Some(this) => this.register(params, caller),
@@ -386,14 +396,23 @@ impl VideoProgram {
             log::warn!("video: PROBLEM: the Tapline app doesn't run, there is nobody to show it");
             return None;
         };
-        let link = Self::start(&app, peer)
+        let is_broken = {
+            let mut faults = lock(&self.faults);
+            faults.retain(|at| at.elapsed() < FAULT_TIME);
+            faults.len() >= MAX_FAULTS
+        };
+        if is_broken {
+            log::warn!("video: PROBLEM: the program has ended too often; it has to wait");
+            return None;
+        }
+        let link = Self::start(&app, peer, self.faults.clone())
             .inspect_err(|e| log::error!("video: PROBLEM: no pipe for the program: {e}"))
             .ok()?;
         *current = Some(link.clone());
         Some(link)
     }
 
-    fn start(app: &Caller, peer: Peer) -> io::Result<Arc<Link>> {
+    fn start(app: &Caller, peer: Peer, faults: Arc<Mutex<Vec<Instant>>>) -> io::Result<Arc<Link>> {
         let mut random = [0u8; 16];
         getrandom::fill(&mut random).map_err(io::Error::other)?;
         let random: String = random.iter().map(|b| format!("{b:02x}")).collect();
@@ -413,6 +432,7 @@ impl VideoProgram {
             parts: Mutex::default(),
             last_id: AtomicU32::new(0),
             last_use: Mutex::new(now),
+            faults,
         });
         std::thread::Builder::new().name("video reader".into()).spawn({
             let link = link.clone();
