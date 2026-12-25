@@ -53,9 +53,10 @@ pub enum ToVideo {
         id: u32,
         name: String,
     },
-    /// its parameter sets
+    /// its parameter sets. `part`: left, top, width and height of the picture in it, as the sender says; or zeros
     Format {
         id: u32,
+        part: [u32; 4],
         data: Vec<u8>,
     },
     /// `arrived`: the performance counter of the PC, in nanoseconds
@@ -276,7 +277,9 @@ impl Message for ToVideo {
     fn write(&self, out: &mut Writer) {
         match self {
             Self::Screen { id, name } => out.kind(1).u32(*id).data(name.as_bytes()),
-            Self::Format { id, data } => out.kind(2).u32(*id).data(data),
+            Self::Format { id, part, data } => {
+                part.iter().fold(out.kind(2).u32(*id), |out, side| out.u32(*side)).data(data)
+            }
             Self::Frame { id, arrived, data } => out.kind(3).u32(*id).i64(*arrived).data(data),
             Self::Open { id, location, position, rate, volume, device, name } => out
                 .kind(4)
@@ -306,7 +309,10 @@ impl Message for ToVideo {
         let id = fields.u32()?;
         Ok(match kind {
             1 => Self::Screen { id, name: fields.text(MAX_NAME)? },
-            2 => Self::Format { id, data: fields.data(MAX_FORMAT)?.to_vec() },
+            2 => {
+                let part = [fields.u32()?, fields.u32()?, fields.u32()?, fields.u32()?];
+                Self::Format { id, part, data: fields.data(MAX_FORMAT)?.to_vec() }
+            }
             3 => Self::Frame { id, arrived: fields.i64()?, data: fields.data(MAX_FRAME)?.to_vec() },
             4 => Self::Open {
                 id,
@@ -472,7 +478,7 @@ mod tests {
     fn to_video() -> Vec<ToVideo> {
         vec![
             ToVideo::Screen { id: 1, name: "A phone".into() },
-            ToVideo::Format { id: 1, data: vec![1, 2, 3] },
+            ToVideo::Format { id: 1, part: [656, 0, 608, 1080], data: vec![1, 2, 3] },
             ToVideo::Frame { id: 1, arrived: -5, data: vec![7; 100_000] },
             ToVideo::Open {
                 id: 2,

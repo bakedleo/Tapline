@@ -319,7 +319,13 @@ impl Inner {
 
     fn fill_screen(&self, window: HWND) {
         let (list, before) = (monitors(), rect_of(window));
-        let Some(monitor) = monitor_of(&list, &before) else { return };
+        // (where somebody has put it, else on the chosen one, also when that comes back)
+        let monitor = if self.is_moved.get() {
+            monitor_of(&list, &before)
+        } else {
+            find(&list, &self.look.borrow().monitor)
+        };
+        let Some(monitor) = monitor else { return };
         if self.full.get().is_none() {
             self.full.set(Some(before));
             Self::set_style(window, WS_POPUP);

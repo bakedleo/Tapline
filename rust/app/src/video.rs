@@ -14,7 +14,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::SystemTime;
 use tapline_ipc::edition::{IS_TEST, PRODUCT};
-use tapline_screen::monitors::{Monitor, monitors};
+use tapline_screen::monitors::{Monitor, find_chosen, monitors};
 use tapline_screen::overlay;
 use tapline_screen::place::{Corner, Look, size_of};
 use tapline_screen::window::Desk;
@@ -164,28 +164,51 @@ pub fn start(params: &Value) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn name_of(index: usize, monitor: &Monitor) -> String {
-    let (width, height) = size_of(&monitor.area);
-    let name = if monitor.name.is_empty() { format!("Screen {}", index + 1) } else { monitor.name.clone() };
-    format!("{name} ({width} × {height})")
+/// One to choose.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Screen {
+    /// empty: the main one, whichever it is
+    pub id: String,
+    /// for while it's off
+    pub name: String,
+    label: String,
 }
 
-/// The screens to choose from: their ids and names, the main one first, whichever it is.
+impl Screen {
+    fn new(index: usize, monitor: &Monitor) -> Self {
+        let (width, height) = size_of(&monitor.area);
+        let size = format!("{width} × {height}");
+        let name = if monitor.name.is_empty() { size.clone() } else { format!("{}, {size}", monitor.name) };
+        let main = if monitor.is_main { " (primary)" } else { "" };
+        Self { id: monitor.id.clone(), label: format!("{} - {name}{main}", index + 1), name }
+    }
+}
+
+/// The screens to choose from, the main one first.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Screens {
-    list: Vec<(String, String)>,
+    list: Vec<Screen>,
     chosen: usize,
     is_missing: bool,
 }
 
 impl Screens {
     fn new(monitors: &[Monitor], id: &str, name: &str) -> Self {
-        let mut list = vec![(String::new(), "Main screen".to_owned())];
+        let mut list =
+            vec![Screen { id: String::new(), name: String::new(), label: "Primary monitor".into() }];
         let known = monitors.iter().enumerate().filter(|(_, monitor)| !monitor.id.is_empty());
-        list.extend(known.map(|(index, monitor)| (monitor.id.clone(), name_of(index, monitor))));
-        let found = list.iter().position(|(other, _)| other == id);
+        list.extend(known.map(|(index, monitor)| Screen::new(index, monitor)));
+        let found = if id.is_empty() {
+            Some(0)
+        } else {
+            let id = find_chosen(monitors, id).map(|index| monitors[index].id.as_str());
+            id.and_then(|id| list.iter().position(|screen| screen.id == id))
+        };
+        // (it stays chosen while it's off, until somebody takes another one)
         let chosen = found.unwrap_or_else(|| {
-            let name = if name.is_empty() { "Your chosen screen" } else { name };
-            list.push((id.into(), format!("{name} (not connected)")));
+            let name = if name.is_empty() { "Your chosen monitor" } else { name };
+            let label = format!("{name} (not connected)");
+            list.push(Screen { id: id.into(), name: name.into(), label });
             list.len() - 1
         });
         Self { list, chosen, is_missing: found.is_none() }
@@ -195,8 +218,7 @@ impl Screens {
         Self::new(&monitors(), settings.text("videoScreen"), settings.text("videoScreenName"))
     }
 
-    /// The id and the name of one in the list.
-    pub fn get(&self, index: usize) -> Option<&(String, String)> {
+    pub fn get(&self, index: usize) -> Option<&Screen> {
         self.list.get(index)
     }
 }
@@ -206,11 +228,11 @@ pub fn corner(index: usize) -> Option<&'static str> {
 }
 
 /// `service`: its settings for videos.
-pub fn view(settings: &AppSettings, service: &Value) -> ui::VideoSettings {
-    let (screens, look) = (Screens::now(settings), look(settings, false));
+pub fn view(settings: &AppSettings, screens: &Screens, service: &Value) -> ui::VideoSettings {
+    let look = look(settings, false);
     ui::VideoSettings {
         enabled: service["enabled"] == true,
-        screens: views::strings(screens.list.iter().map(|(_, name)| name.clone())),
+        screens: views::strings(screens.list.iter().map(|screen| screen.label.clone())),
         screen: screens.chosen as i32,
         screen_missing: screens.is_missing,
         corner: CORNERS.iter().position(|(_, corner)| *corner == look.corner).unwrap_or(0) as i32,
@@ -250,14 +272,19 @@ mod tests {
             area: RECT { left: 0, top: 0, right: 1920, bottom: 1080 },
             work: RECT::default(),
             dpi: 96,
-            is_main: false,
+            is_main: id == "a",
         };
         let list = [monitor("a", "Dell"), monitor("b", ""), monitor("", "?")];
         let screens = Screens::new(&list, "b", "old");
         assert_eq!((screens.list.len(), screens.chosen, screens.is_missing), (3, 2, false));
-        assert_eq!(screens.get(2).unwrap().1, "Screen 2 (1920 × 1080)");
+        assert_eq!(screens.get(0).unwrap().label, "Primary monitor");
+        assert_eq!(screens.get(1).unwrap().label, "1 - Dell, 1920 × 1080 (primary)");
+        assert_eq!(screens.get(2).unwrap().label, "2 - 1920 × 1080");
         let screens = Screens::new(&list, "c", "TV");
-        assert_eq!(screens.get(screens.chosen).unwrap().1, "TV (not connected)");
+        assert_eq!(screens.get(screens.chosen).unwrap().label, "TV (not connected)");
+        // nothing at all for a moment: the choice is still there
+        let screens = Screens::new(&[], "b", "TV");
+        assert_eq!((screens.get(1).unwrap().id.as_str(), screens.chosen, screens.is_missing), ("b", 1, true));
         assert_eq!(Screens::new(&list, "", "").chosen, 0);
     }
 

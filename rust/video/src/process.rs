@@ -125,9 +125,9 @@ impl Program {
                 let shown = self.windows.show(&self.reporter(id), &name);
                 self.add(id, shown.map(|shown| Part::Screen { shown, is_told: false, gain: 1. }))?;
             }
-            ToVideo::Format { id, data } => {
+            ToVideo::Format { id, part, data } => {
                 if let Some(Part::Screen { shown, .. }) = lock(&self.parts).get_mut(&id) {
-                    shown.format(&data);
+                    shown.format(&data, part);
                 }
             }
             ToVideo::Frame { id, arrived, data } => {

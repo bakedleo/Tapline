@@ -168,9 +168,9 @@ fn a_program_that_ends() {
     let mut program = setting.program();
     assert!(program.hear().is_some());
     assert_eq!(program.hear(), Some(ToVideo::Screen { id: 2, name: "A phone".into() }));
-    screen.format(&[1, 2]);
+    screen.format(&[1, 2], [3; 4]);
     assert!(screen.frame(vec![9; 200_000], Instant::now()));
-    assert_eq!(program.hear(), Some(ToVideo::Format { id: 2, data: vec![1, 2] }));
+    assert_eq!(program.hear(), Some(ToVideo::Format { id: 2, part: [3; 4], data: vec![1, 2] }));
     let Some(ToVideo::Frame { id: 2, arrived, data }) = program.hear() else { panic!() };
     assert!(data.len() == 200_000 && (0..1_000_000_000).contains(&(local_time_ns() - arrived)));
     drop(program);

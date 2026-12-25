@@ -1,5 +1,6 @@
 //! Draws the decoded pictures into a window, as large as possible with their aspect ratio.
 
+use crate::bars::{DARK, Line, Profile};
 use crate::decoder::{Layout, Picture, Pixels};
 use crate::overlay::{Painter, Scene};
 use std::sync::Arc;
@@ -31,6 +32,24 @@ float4 pixel(Corner corner) : SV_Target {
     float2 c = colour.Sample(smooth_sampler, at) - 128.0 / 255.0;
     float3 rgb = float3(y + colours.x * c.y, y - colours.y * c.x - colours.z * c.y, y + colours.w * c.x);
     return float4(saturate(rgb), 1);
+}
+// Row 0: the columns of the picture; row 1: its rows. The brightest place, and how much is lit.
+float4 profile(Corner corner) : SV_Target {
+    float2 size = round((area.zw - area.xy) / range.zw);
+    bool is_column = corner.position.y < 1;
+    float along = floor(corner.position.x) + 0.5;
+    float across = is_column ? size.y : size.x;
+    float brightest = 0, lit = 0, count = 0;
+    if (along > (is_column ? size.x : size.y)) return 0;
+    // (each place is the mean of two)
+    [loop] for (float i = 1; i < across; i += 2) {
+        float2 at = is_column ? float2(along, i) : float2(i, along);
+        float y = (brightness.SampleLevel(smooth_sampler, area.xy + at * range.zw, 0) - range.x) * range.y;
+        brightest = max(brightest, y);
+        lit += y > colours.x ? 1 : 0;
+        count += 1;
+    }
+    return float4(saturate(brightest), lit / max(count, 1), 0, 1);
 }
 Texture2D<float4> picture : register(t0);
 float4 plain(Corner corner) : SV_Target { return float4(picture.Sample(smooth_sampler, corner.at).rgb, 1); }
@@ -121,6 +140,25 @@ struct Source {
     views: [Option<ID3D11ShaderResourceView>; 2],
 }
 
+impl Source {
+    /// What is to be seen of the texture: the picture, or this part of it.
+    fn visible(&self, cut: Option<RECT>) -> RECT {
+        let all = self.layout.visible;
+        let Some(cut) = cut.filter(|_| self.kind != Kind::Plain) else { return all };
+        let part = RECT {
+            left: all.left + cut.left,
+            top: all.top + cut.top,
+            right: (all.left + cut.right).min(all.right),
+            bottom: (all.top + cut.bottom).min(all.bottom),
+        };
+        if part.left < part.right && part.top < part.bottom { part } else { all }
+    }
+
+    fn size(&self, cut: Option<RECT>) -> (u32, u32) {
+        Layout { visible: self.visible(cut), ..self.layout }.size()
+    }
+}
+
 /// The controls over the picture.
 #[derive(Clone)]
 pub struct Overlay {
@@ -139,6 +177,17 @@ struct Over {
     texture: Option<(ID3D11Texture2D, Option<ID3D11ShaderResourceView>)>,
 }
 
+/// A profile the graphics card works on.
+struct Asked {
+    target: ID3D11Texture2D,
+    view: Option<ID3D11RenderTargetView>,
+    /// the same, for the processor
+    copy: ID3D11Texture2D,
+    /// of the picture
+    size: (u32, u32),
+    is_pending: bool,
+}
+
 pub struct Renderer {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
@@ -151,6 +200,12 @@ pub struct Renderer {
     target: Option<ID3D11RenderTargetView>,
     size: (u32, u32),
     source: Option<Source>,
+    /// only this part of the picture is shown
+    cut: Option<RECT>,
+    profile: ID3D11PixelShader,
+    /// as `constants`, for the profile
+    whole: ID3D11Buffer,
+    asked: Option<Asked>,
     over: Over,
 }
 
@@ -241,7 +296,8 @@ impl Renderer {
             factory.MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER)?;
             let (mut vertex, mut pixel, mut plain) = (None, None, None);
             let (mut over, mut blend, mut opacity) = (None, None, None);
-            let (mut sampler, mut constants) = (None, None);
+            let (mut sampler, mut constants, mut whole, mut profile) = (None, None, None, None);
+            device.CreatePixelShader(&compile(s!("profile"), s!("ps_5_0"))?, None, Some(&mut profile))?;
             device.CreateVertexShader(&vertex_code, None, Some(&mut vertex))?;
             device.CreatePixelShader(&pixel_code, None, Some(&mut pixel))?;
             device.CreatePixelShader(&plain_code, None, Some(&mut plain))?;
@@ -274,6 +330,7 @@ impl Renderer {
                 ..Default::default()
             };
             device.CreateBuffer(&buffer, None, Some(&mut constants))?;
+            device.CreateBuffer(&buffer, None, Some(&mut whole))?;
             let buffer = D3D11_BUFFER_DESC { ByteWidth: 16, ..buffer };
             device.CreateBuffer(&buffer, None, Some(&mut opacity))?;
             let over = Over {
@@ -296,6 +353,10 @@ impl Renderer {
                 target: None,
                 size: (0, 0),
                 source: None,
+                cut: None,
+                profile: profile.ok_or_else(missing)?,
+                whole: whole.ok_or_else(missing)?,
+                asked: None,
                 over,
             })
         }
@@ -365,7 +426,7 @@ impl Renderer {
 
     /// The last picture isn't shown again. The window becomes black.
     pub fn forget(&mut self) {
-        self.source = None;
+        (self.source, self.cut) = (None, None);
         (self.over.scene, self.over.texture) = (None, None);
         let _ = self.draw(self.size, None);
     }
@@ -376,7 +437,7 @@ impl Renderer {
         if self.source.as_ref().is_some_and(|s| s.layout == layout && s.kind == kind) {
             return Ok(());
         }
-        self.source = None;
+        (self.source, self.asked) = (None, None);
         // (NV12 has sides with even numbers)
         let (width, height) = (layout.width.next_multiple_of(2), layout.height.next_multiple_of(2));
         let (brightness, colour) = (DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM);
@@ -390,13 +451,111 @@ impl Renderer {
             let views = [self.view(&first, brightness)?, self.view(&second, colour)?];
             (vec![first, second], views)
         };
-        // SAFETY: the structure is as large as the buffer
-        unsafe {
-            let look = Look::new(&layout);
-            self.context.UpdateSubresource(&self.constants, 0, None, (&raw const look).cast(), 0, 0);
-        }
         self.source = Some(Source { layout, kind, textures, views });
+        self.set_constants();
         Ok(())
+    }
+
+    fn set_constants(&self) {
+        let Some(source) = &self.source else { return };
+        let whole = Look::new(&source.layout);
+        let part = Look::new(&Layout { visible: source.visible(self.cut), ..source.layout });
+        // (the limit for a place that is lit takes the place of a colour)
+        let whole = Look { colours: [f32::from(DARK) / 255., 0., 0., 0.], ..whole };
+        for (look, buffer) in [(&part, &self.constants), (&whole, &self.whole)] {
+            // SAFETY: the structure is as large as the buffer
+            unsafe {
+                self.context.UpdateSubresource(buffer, 0, None, std::ptr::from_ref(look).cast(), 0, 0);
+            }
+        }
+    }
+
+    /// From now on only this part of the picture is shown.
+    pub fn cut(&mut self, part: Option<RECT>) {
+        if self.cut != part {
+            self.cut = part;
+            self.set_constants();
+        }
+    }
+
+    /// Lets the graphics card look at the picture; [`Self::take_profile`] has the result later. Nobody waits for
+    /// it. False: it's still busy with the last one, or there is no picture.
+    pub fn start_profile(&mut self) -> Result<bool> {
+        if self.asked.as_ref().is_some_and(|asked| asked.is_pending) {
+            return Ok(false);
+        }
+        let Some(source) = self.source.as_ref().filter(|source| source.kind != Kind::Plain) else {
+            return Ok(false);
+        };
+        let size = source.layout.size();
+        if self.asked.is_none() {
+            let (length, format) = (size.0.max(size.1), DXGI_FORMAT_R8G8_UNORM);
+            let target = self.texture_for(D3D11_BIND_RENDER_TARGET, length, 2, format)?;
+            let mut description = D3D11_TEXTURE2D_DESC::default();
+            let (mut view, mut copy) = (None, None);
+            // SAFETY: valid arguments
+            unsafe {
+                target.GetDesc(&mut description);
+                description.Usage = D3D11_USAGE_STAGING;
+                description.BindFlags = 0;
+                description.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+                self.device.CreateTexture2D(&description, None, Some(&mut copy))?;
+                self.device.CreateRenderTargetView(&target, None, Some(&mut view))?;
+            }
+            let copy = copy.ok_or_else(missing)?;
+            self.asked = Some(Asked { target, view, copy, size, is_pending: false });
+        }
+        let (Some(asked), Some(source)) = (&mut self.asked, &self.source) else { return Ok(false) };
+        let context = &self.context;
+        let port = D3D11_VIEWPORT {
+            Width: size.0.max(size.1) as f32,
+            Height: 2.,
+            MaxDepth: 1.,
+            ..Default::default()
+        };
+        // SAFETY: COM calls with valid arguments; the two textures are alike
+        unsafe {
+            context.OMSetRenderTargets(Some(std::slice::from_ref(&asked.view)), None);
+            context.RSSetViewports(Some(&[port]));
+            context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            context.VSSetShader(&self.vertex, None);
+            context.PSSetShader(&self.profile, None);
+            context.PSSetConstantBuffers(0, Some(&[Some(self.whole.clone())]));
+            context.PSSetShaderResources(0, Some(&source.views));
+            context.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
+            context.Draw(3, 0);
+            context.PSSetShaderResources(0, Some(&[None, None]));
+            context.OMSetRenderTargets(None, None);
+            context.CopyResource(&asked.copy, &asked.target);
+            context.Flush();
+        }
+        asked.is_pending = true;
+        Ok(true)
+    }
+
+    /// The result, once: None if it isn't there yet.
+    pub fn take_profile(&mut self) -> Result<Option<Profile>> {
+        let Some(asked) = self.asked.as_mut().filter(|asked| asked.is_pending) else { return Ok(None) };
+        let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+        let flags = D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32;
+        // SAFETY: a texture for the processor; an error if the graphics card still writes to it
+        match unsafe { self.context.Map(&asked.copy, 0, D3D11_MAP_READ, flags, Some(&mut map)) } {
+            Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING => return Ok(None),
+            result => result?,
+        }
+        asked.is_pending = false;
+        let line = |row: usize, length: u32| {
+            // SAFETY: a row has at least two bytes for each place, and there are two rows
+            let bytes = unsafe {
+                let start = map.pData.cast::<u8>().add(row * map.RowPitch as usize);
+                std::slice::from_raw_parts(start, 2 * length as usize)
+            };
+            bytes.chunks_exact(2).map(|pair| Line { brightest: pair[0], lit: pair[1] }).collect()
+        };
+        let profile = Profile { columns: line(0, asked.size.0), rows: line(1, asked.size.1) };
+        // SAFETY: it's mapped, and nothing of it is used after this
+        unsafe { self.context.Unmap(&asked.copy, 0) };
+        Ok(Some(profile))
     }
 
     /// Takes a picture over; [`Self::draw`] shows it.
@@ -506,7 +665,7 @@ impl Renderer {
             let context = &self.context;
             context.ClearRenderTargetView(target, &[0., 0., 0., 1.]);
             if let Some(source) = &self.source {
-                let (x, y, width, height) = fit(source.layout.size(), size);
+                let (x, y, width, height) = fit(source.size(self.cut), size);
                 let port = D3D11_VIEWPORT {
                     TopLeftX: x,
                     TopLeftY: y,
@@ -572,6 +731,7 @@ mod tests {
         assert!(!compile(s!("vertex"), s!("vs_5_0")).unwrap().is_empty());
         assert!(!compile(s!("pixel"), s!("ps_5_0")).unwrap().is_empty());
         assert!(!compile(s!("plain"), s!("ps_5_0")).unwrap().is_empty());
+        assert!(!compile(s!("profile"), s!("ps_5_0")).unwrap().is_empty());
         assert!(!compile(s!("over"), s!("ps_5_0")).unwrap().is_empty());
     }
 }

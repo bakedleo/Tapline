@@ -124,9 +124,36 @@ pub fn monitors() -> Vec<Monitor> {
     list
 }
 
-/// The one with this id; the main one if it isn't there, or no id is given.
+/// The model part of an id: "\\?\DISPLAY#DELA0B1#5&2d1a&0&UID4353#{…}".
+fn model(id: &str) -> Option<&str> {
+    id.split('#').nth(1).filter(|model| !model.is_empty())
+}
+
+/// The place of the one with this id. None: it isn't there now, or no id is given. (As Porchlight does it,
+/// src/core/monitor.rs there, MIT License, Copyright (c) 2026 Porchlight contributors.)
+pub fn find_chosen(list: &[Monitor], id: &str) -> Option<usize> {
+    if id.is_empty() {
+        return None;
+    }
+    let known = list.iter().position(|monitor| monitor.id.eq_ignore_ascii_case(id));
+    if known.is_some() {
+        return known;
+    }
+    // the same model in another socket, or after an update of the driver, if there is no doubt
+    let wanted = model(id)?;
+    let is_same =
+        |monitor: &Monitor| model(&monitor.id).is_some_and(|model| model.eq_ignore_ascii_case(wanted));
+    let same: Vec<usize> = (0..list.len()).filter(|i| is_same(&list[*i])).collect();
+    let second: Vec<usize> = same.iter().copied().filter(|i| !list[*i].is_main).collect();
+    match (same.as_slice(), second.as_slice()) {
+        ([one], _) | (_, [one]) => Some(*one),
+        _ => None,
+    }
+}
+
+/// The chosen one; the main one while it isn't there, or if none is chosen.
 pub fn find<'a>(list: &'a [Monitor], id: &str) -> Option<&'a Monitor> {
-    let known = list.iter().find(|monitor| !id.is_empty() && monitor.id == id);
+    let known = find_chosen(list, id).map(|i| &list[i]);
     known.or_else(|| list.iter().find(|monitor| monitor.is_main)).or(list.first())
 }
 
@@ -134,16 +161,39 @@ pub fn find<'a>(list: &'a [Monitor], id: &str) -> Option<&'a Monitor> {
 mod tests {
     use super::*;
 
+    fn monitor(id: &str, is_main: bool) -> Monitor {
+        let (area, work) = (RECT::default(), RECT::default());
+        Monitor { id: id.into(), name: String::new(), area, work, dpi: 96, is_main }
+    }
+
+    const DELL: &str = r"\\?\DISPLAY#DELA0B1#5&2d1a&0&UID4353#{e6f07b5f}";
+    const DELL2: &str = r"\\?\DISPLAY#DELA0B1#5&2d1a&0&UID4357#{e6f07b5f}";
+    const DELL3: &str = r"\\?\DISPLAY#DELA0B1#5&2d1a&0&UID4399#{e6f07b5f}";
+    const LG: &str = r"\\?\DISPLAY#GSM5B08#5&2d1a&0&UID4355#{e6f07b5f}";
+
+    #[test]
+    fn found_by_its_id() {
+        let list = [monitor(LG, true), monitor(DELL, false)];
+        assert_eq!(find_chosen(&list, DELL), Some(1));
+        assert_eq!(find_chosen(&list, &DELL.to_lowercase()), Some(1));
+        // off, or nothing is there for a moment
+        assert_eq!(find_chosen(&list[..1], DELL), None);
+        assert_eq!(find(&list[..1], DELL), Some(&list[0]));
+        assert_eq!((find_chosen(&[], DELL), find(&[], DELL)), (None, None));
+    }
+
+    #[test]
+    fn the_same_model_in_another_socket() {
+        assert_eq!(find_chosen(&[monitor(LG, true), monitor(DELL2, false)], DELL), Some(1));
+        // two alike: the one that isn't the main one, when that is clear
+        assert_eq!(find_chosen(&[monitor(DELL2, true), monitor(DELL3, false)], DELL), Some(1));
+        let list = [monitor(LG, true), monitor(DELL2, false), monitor(DELL3, false)];
+        assert_eq!(find_chosen(&list, DELL), None);
+        assert_eq!(find_chosen(&[monitor("", true)], "odd"), None);
+    }
+
     #[test]
     fn falls_back_to_the_main_one() {
-        let monitor = |id: &str, is_main| Monitor {
-            id: id.into(),
-            name: String::new(),
-            area: RECT::default(),
-            work: RECT::default(),
-            dpi: 96,
-            is_main,
-        };
         let list = [monitor("a", false), monitor("b", true), monitor("", false)];
         assert_eq!(find(&list, "a"), Some(&list[0]));
         for id in ["", "gone"] {

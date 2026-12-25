@@ -150,8 +150,8 @@ impl Shown {
 }
 
 impl ScreenSink for Shown {
-    fn format(&mut self, data: &[u8]) {
-        if !self.0.set_format(data) {
+    fn format(&mut self, data: &[u8], part: [u32; 4]) {
+        if !self.0.set_format(data, part) {
             self.1.say("PICTURE: a format that can't be shown");
         }
     }

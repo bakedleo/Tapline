@@ -64,8 +64,9 @@ pub trait ScreenHost: Send + Sync {
 }
 
 pub trait ScreenSink: Send {
-    /// The parameter sets, as an avcC (or what the sender has for another codec).
-    fn format(&mut self, data: &[u8]);
+    /// The parameter sets, as an avcC (or what the sender has for another codec). `part`: left, top, width and
+    /// height of the picture in it, as far as the sender says so; zeros else.
+    fn format(&mut self, data: &[u8], part: [u32; 4]);
 
     /// A decrypted frame: units with their length in front. False: nobody looks at it any more, the stream can end.
     fn frame(&mut self, data: Vec<u8>, arrived: Instant) -> bool;
@@ -314,7 +315,7 @@ impl Analyzer {
         };
         let info = parse_codec(payload);
         if let Some(sink) = &mut self.sink {
-            sink.format(payload);
+            sink.format(payload, [size(48), size(52), size(56), size(60)]);
         }
         let is_paused = matches!(header[6], 0x56 | 0x5E);
         let is_new = self.codec != info.as_ref().map(|info| info.codec) || self.is_paused != is_paused;
@@ -324,8 +325,10 @@ impl Analyzer {
         if is_new || self.counts.packets < 200 {
             let text = info.map_or_else(|| "a format we don't know".into(), |info| info.text);
             let (wide, high) = (size(16), size(20));
+            // (what these mean is known only in part: the log is to tell)
+            let others = [40, 44, 48, 52, 56, 60].map(|at| size(at).to_string()).join(" ");
             let paused = if is_paused { ", the picture stops here (the sender's screen is off)" } else { "" };
-            self.lines.push(format!("format packet: {text}, {wide} x {high}{paused}"));
+            self.lines.push(format!("format packet: {text}, {wide} x {high} (then {others}){paused}"));
         }
     }
 

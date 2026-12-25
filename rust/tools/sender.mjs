@@ -15,6 +15,8 @@
 // For the receivers of the video experiment (TaplineService --video-test); their log tells what they understood:
 // `--screen`: mirrors a screen the AirPlay 2 way: a stream of type 110 with encrypted frames, and its sound.
 // The picture is a real one: coloured bars and a white square which moves; it's turned after half of the time.
+// `--shapes`: instead of that the pictures of a phone which plays an upright video, each for some seconds: see SHAPES.
+// `--told`: the headers say where in the picture the video is.
 // `--broken`: every 10th frame is damaged. `--burst`: all frames of a second at once.
 // `--old-screen`: the same as to an old Apple TV: the old pairing, NTP, AES. (The receiver can't be checked
 // for the FairPlay key: that takes an Apple device. So it doesn't decrypt this one.)
@@ -761,7 +763,25 @@ async function airplay1() {
 
 // --- a screen, and the video of apps ---
 
-function screenHeader(size, kind, flags, option) {
+/** Seconds, the size of the picture, and what's in it: areas in blocks of 16 (left, top, right, bottom). */
+const VIDEO = [27, 0, 53, 45];
+const SHAPES = [
+    [2, 320, 640],
+    // the phone begins to play an upright video: a dark beginning with a title, the video, a dark scene
+    [2, 1280, 720, [30, 20, 50, 23]],
+    [3, 1280, 720, VIDEO],
+    [2, 1280, 720],
+    [2, 1280, 720, VIDEO],
+    // a button in the bars
+    [2, 1280, 720, VIDEO, [4, 4, 8, 6]],
+    [3, 1280, 720, VIDEO],
+    // a film, a wide video, and the phone again
+    [3, 1280, 720, [0, 6, 80, 39]],
+    [2, 1280, 720, [0, 0, 80, 45]],
+    [2, 640, 320],
+];
+
+function screenHeader(size, kind, flags, option, part) {
     const header = Buffer.alloc(128);
     header.writeUInt32LE(size, 0);
     if (kind === 0) header.writeBigUInt64LE(phoneTime(false), 8);
@@ -770,6 +790,7 @@ function screenHeader(size, kind, flags, option) {
         header.writeFloatLE(1920, at);
         header.writeFloatLE(1080, at + 4);
     }
+    (part ?? []).forEach((side, i) => header.writeFloatLE(side, 48 + 4 * i));
     return header;
 }
 
@@ -817,7 +838,9 @@ class Picture {
             for (let x = 0; x < width; x += 16) {
                 if (x || y) parts.push(Buffer.from([0x0d, 0x00]));
                 const isSquare = x + 16 > at && x < at + 64 && y >= height / 2 && y < height / 2 + 64;
-                const [light, blue, red] = isSquare ? [235, 128, 128] : bars[Math.floor((x * 8) / width)];
+                const isIn = (area) => x >= area[0] * 16 && y >= area[1] * 16 && x < area[2] * 16 && y < area[3] * 16;
+                const isDark = this.areas && !this.areas.some(isIn);
+                const [light, blue, red] = isDark ? [17, 128, 128] : isSquare ? [235, 128, 128] : bars[Math.floor((x * 8) / width)];
                 const block = Buffer.alloc(384, light);
                 block.fill(blue, 256, 320);
                 block.fill(red, 320);
@@ -896,15 +919,25 @@ async function sendScreen(port, size, encrypt) {
     const data = await connect(port);
     data.on("error", () => {});
     const send = (header, payload) => data.write(Buffer.concat([header, payload]));
-    const count = SECONDS * 30;
+    const isShapes = has("--shapes");
+    const count = (isShapes ? SHAPES.reduce((sum, [seconds]) => sum + seconds, 0) : SECONDS) * 30;
+    let next = 0;
+    const shapes = SHAPES.map(([seconds, ...rest]) => ({ at: (next += seconds * 30) - seconds * 30, rest }));
     const begin = performance.now();
     let picture;
     for (let n = 0; n < count; n++) {
-        const isNew = n === 0 || n === Math.floor(count / 2);
-        if (isNew) {
-            picture = n ? new Picture(640, 320) : new Picture(320, 640);
-            send(screenHeader(picture.avcc.length, 1, 0, 0x16), picture.avcc);
-        }
+        let isNew = !isShapes && (n === 0 || n === Math.floor(count / 2));
+        let part;
+        const shape = isShapes && shapes.find(({ at }) => at === n)?.rest;
+        if (shape) {
+            const [width, height, ...areas] = shape;
+            isNew = picture?.width !== width;
+            if (isNew) picture = new Picture(width, height);
+            picture.areas = width === 1280 ? areas : undefined;
+            if (width === 1280 && has("--told")) part = [27 * 16, 0, 26 * 16, 720];
+            print(`  ${n / 30} s: ${width} x ${height}, ${JSON.stringify(areas)}`);
+        } else if (isNew) picture = n ? new Picture(640, 320) : new Picture(320, 640);
+        if (isNew) send(screenHeader(picture.avcc.length, 1, 0, 0x16, part), picture.avcc);
         const isKey = isNew || n % 60 === 0;
         const frame = picture.frame(isKey);
         if (has("--broken") && n % 10 === 9) randomBytes(3000).copy(frame, 5);

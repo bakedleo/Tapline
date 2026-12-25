@@ -69,6 +69,9 @@ struct App {
     share: RefCell<Value>,
     /// the settings of the service for videos
     video: RefCell<Value>,
+    /// as the page shows them
+    screens: RefCell<video::Screens>,
+    last_screens: Cell<Option<Instant>>,
     update_status: RefCell<Value>,
     update_settings: RefCell<Value>,
     service_version: RefCell<String>,
@@ -175,6 +178,8 @@ impl App {
             devices: RefCell::default(),
             share: RefCell::default(),
             video: RefCell::default(),
+            screens: RefCell::default(),
+            last_screens: Cell::default(),
             update_status: RefCell::default(),
             update_settings: RefCell::default(),
             service_version: RefCell::default(),
@@ -617,15 +622,11 @@ impl App {
                     },
                     // (from lists; the first scheme is the default)
                     _ if key == "videoScreen" => {
-                        let screens = video::Screens::now(&self.settings.borrow());
-                        let Some((id, name)) = screens.get(value.as_f64().unwrap_or(0.0) as usize) else {
-                            return;
-                        };
-                        // (for while it's unplugged; one that is now keeps its name)
-                        if !name.ends_with("(not connected)") {
-                            self.settings.borrow_mut().set("videoScreenName", name.as_str());
-                        }
-                        id.as_str().into()
+                        // (as somebody has seen them, not as they are now)
+                        let index = value.as_f64().unwrap_or(0.0) as usize;
+                        let Some(screen) = self.screens.borrow().get(index).cloned() else { return };
+                        self.settings.borrow_mut().set("videoScreenName", screen.name);
+                        screen.id.into()
                     }
                     _ if key == "videoCorner" => {
                         video::corner(value.as_f64().unwrap_or(0.0) as usize).unwrap_or_default().into()
@@ -1058,8 +1059,23 @@ impl App {
         self.main.global::<State>().set_updates(updates);
     }
 
+    /// While somebody looks at the page, screens may come and go.
+    fn update_screens(&self) {
+        let is_seen =
+            is_visible(self.main.window()) && self.main.global::<State>().get_page().as_str() == "video";
+        let is_new = self.last_screens.get().is_none_or(|last| last.elapsed() >= Duration::from_secs(1));
+        if is_seen && is_new {
+            self.last_screens.set(Some(Instant::now()));
+            let screens = video::Screens::now(&self.settings.borrow());
+            if *self.screens.borrow() != screens {
+                self.show_video();
+            }
+        }
+    }
+
     fn show_video(&self) {
-        let settings = video::view(&self.settings.borrow(), &self.video.borrow());
+        self.screens.replace(video::Screens::now(&self.settings.borrow()));
+        let settings = video::view(&self.settings.borrow(), &self.screens.borrow(), &self.video.borrow());
         self.main.global::<State>().set_video(settings);
     }
 
@@ -1326,6 +1342,7 @@ impl App {
         self.show_tray_state();
         self.show_position();
         self.update_theme();
+        self.update_screens();
         if !is_visible(self.mini.window()) {
             return;
         }

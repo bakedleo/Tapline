@@ -338,9 +338,9 @@ impl Drop for Entry {
 }
 
 impl ScreenSink for Entry {
-    fn format(&mut self, data: &[u8]) {
+    fn format(&mut self, data: &[u8], part: [u32; 4]) {
         if data.len() <= MAX_FORMAT {
-            self.link.send(&ToVideo::Format { id: self.id, data: data.to_vec() });
+            self.link.send(&ToVideo::Format { id: self.id, part, data: data.to_vec() });
         }
     }
 

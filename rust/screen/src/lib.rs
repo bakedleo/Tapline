@@ -3,6 +3,7 @@
 //! The content is the sender's, so this belongs into the process of the user, never into a service with
 //! more rights. It knows nothing of AirPlay: [`Screen`] gets the parameter sets and the frames.
 
+pub mod bars;
 pub mod bitstream;
 mod controls;
 pub mod decoder;
@@ -19,8 +20,9 @@ pub mod stage;
 pub mod test_media;
 pub mod window;
 
+use self::bars::Bars;
 use self::bitstream::Order;
-use self::decoder::{Decoder, Picture};
+use self::decoder::{Decoder, Layout, Picture};
 use self::stage::{Stage, Turn};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -37,6 +39,8 @@ const MAX_FRAMES: usize = 120;
 const MAX_BYTES: usize = 48 * 1024 * 1024;
 /// A picture is shown at least so often, also when more are waiting.
 const MAX_SKIPPED: Duration = Duration::from_millis(100);
+/// Between two looks for black bars.
+const BARS_INTERVAL: Duration = Duration::from_millis(80);
 const FIRST_REPORT: Duration = Duration::from_secs(10);
 const NEXT_REPORTS: Duration = Duration::from_secs(60);
 /// So long the decoder is asked for a picture that isn't there yet, and so often.
@@ -50,6 +54,8 @@ pub type Log = Arc<dyn Fn(String) + Send + Sync>;
 
 struct Frame {
     data: Vec<u8>,
+    /// of [`Screen::set_format`], if it came with this frame
+    part: Option<[u32; 4]>,
     is_key: bool,
     arrived: Instant,
 }
@@ -60,6 +66,7 @@ struct Waiting {
     bytes: usize,
     /// for the next key frame
     parameters: Option<Vec<u8>>,
+    part: Option<[u32; 4]>,
     needs_key: bool,
     dropped: u64,
     is_over: bool,
@@ -88,7 +95,8 @@ impl Waiting {
             data = parameters;
         }
         self.bytes += data.len();
-        self.frames.push_back(Frame { data, is_key, arrived });
+        let part = self.part.take_if(|_| is_key);
+        self.frames.push_back(Frame { data, part, is_key, arrived });
     }
 
     fn pop(&mut self) -> Option<Frame> {
@@ -146,8 +154,8 @@ impl Screen {
     }
 
     /// The parameter sets, as an avcC: with the first frame, and when the picture changes its size. False:
-    /// it's something else.
-    pub fn set_format(&mut self, avcc: &[u8]) -> bool {
+    /// it's something else. `part`: left, top, width and height of what there is to see, if the sender says so.
+    pub fn set_format(&mut self, avcc: &[u8], part: [u32; 4]) -> bool {
         let Some((parameters, order)) = bitstream::parameters(avcc) else { return false };
         if self.last_order.replace(order) != Some(order) {
             (self.log)(match order {
@@ -158,7 +166,8 @@ impl Screen {
             });
         }
         self.last_parameters.clone_from(&parameters);
-        self.queue.lock().parameters = Some(parameters);
+        let mut waiting = self.queue.lock();
+        (waiting.parameters, waiting.part) = (Some(parameters), Some(part));
         true
     }
 
@@ -347,6 +356,10 @@ fn show(queue: &Queue, start: Instant, turn: Turn, log: &Log) -> Result<()> {
     let mut next_report = Instant::now() + FIRST_REPORT;
     let mut pictures: Vec<Picture> = Vec::new();
     let mut given: Option<Given> = None;
+    let mut part = [0; 4];
+    let mut bars = Bars::new(size, part);
+    // (since the last look for bars there was another picture)
+    let (mut is_unseen, mut last_look) = (false, start);
     let _timer = ShortWaits::start();
     let end = loop {
         let (frame, more) = {
@@ -370,6 +383,10 @@ fn show(queue: &Queue, start: Instant, turn: Turn, log: &Log) -> Result<()> {
         }
         queue.gain.store((stage.window.gain() * 1000.) as u32, Relaxed);
         let mut is_new = false;
+        if let Some(told) = frame.as_ref().and_then(|frame| frame.part).filter(|told| *told != part) {
+            part = told;
+            size = (0, 0);
+        }
         if let Some(frame) = &frame {
             let time = (frame.arrived.saturating_duration_since(start).as_nanos() / 100) as i64;
             given = Some(Given { time, arrived: frame.arrived, begin: Instant::now(), is_done: false });
@@ -419,12 +436,19 @@ fn show(queue: &Queue, start: Instant, turn: Turn, log: &Log) -> Result<()> {
                     let new_size = picture.layout.size();
                     if new_size != size {
                         size = new_size;
+                        bars = Bars::new(size, part);
+                        stage.renderer.cut(None);
                         stage.window.set_picture_size(size);
-                        log(format!("the picture has {} x {} pixels", size.0, size.1));
+                        let Layout { width, height, visible, .. } = picture.layout;
+                        log(format!(
+                            "the picture has {} x {} pixels ({width} x {height} with what isn't to be seen, from {}, {})",
+                            size.0, size.1, visible.left, visible.top
+                        ));
                     }
                     stage.renderer.load(&picture)?;
                     stage.window.set_moving();
                     is_new = true;
+                    is_unseen = true;
                     stage.draw()?;
                     last_shown = Instant::now();
                     let arrived = start + Duration::from_nanos(picture.time.max(0) as u64 * 100);
@@ -451,6 +475,26 @@ fn show(queue: &Queue, start: Instant, turn: Turn, log: &Log) -> Result<()> {
         }
         if !is_new && stage.window.take_dirty() {
             stage.draw()?;
+        }
+        if let Some(profile) = stage.renderer.take_profile()?
+            && let Some(visible) = bars.look(&profile, Instant::now())
+        {
+            let shown = visible
+                .map_or(size, |part| ((part.right - part.left) as u32, (part.bottom - part.top) as u32));
+            log(match visible {
+                Some(_) => format!("black bars around {} x {} pixels: they aren't shown", shown.0, shown.1),
+                None => "there is something in the black bars: all is shown".into(),
+            });
+            stage.renderer.cut(visible);
+            stage.window.set_picture_size(shown);
+            stage.draw()?;
+        }
+        if is_unseen
+            && bars.is_possible()
+            && last_look.elapsed() >= BARS_INTERVAL
+            && stage.renderer.start_profile()?
+        {
+            (is_unseen, last_look) = (false, Instant::now());
         }
         if let Some(first) = beginning.take_if(|first| first.shown >= 60) {
             log(format!("the first pictures: {}", first.times()));
