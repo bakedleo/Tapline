@@ -21,7 +21,13 @@ if [ "$2" = updates ]; then
     features=(--features tapline-service/updates,tapline-app/updates)
     defines=(//DUpdates)
 fi
-cargo build --release -j 7 "${features[@]}"
+# The programs hold the paths of source files, for messages about errors: without the folders of this PC, which
+# have the name of its user. (The variable takes the place of the flags in .cargo/config.toml; its parts are
+# separated by the character 1F, and the last path that fits counts.)
+home=$(cygpath -w "$HOME")
+flags=(-C target-feature=+crt-static "--remap-path-prefix=$home=home" "--remap-path-prefix=$(cygpath -w "$(realpath ..)")=tapline"
+    "--remap-path-prefix=$(cygpath -w "${CARGO_HOME:-$HOME/.cargo}")=cargo")
+CARGO_ENCODED_RUSTFLAGS=$(IFS=$'\x1f'; echo "${flags[*]}") cargo build --release -j 7 "${features[@]}"
 rm -rf "$stage" "target/$out.exe" "target/$out.zip" "target/Tapline-$version-x64.msi"
 mkdir -p "$stage/obs-plugin"
 cp target/release/TaplineService.exe target/release/Tapline.exe "$stage/"
@@ -33,6 +39,12 @@ if grep -qiaE "vcruntime140|msvcp140" "$stage"/*.exe; then
     echo "the programs need the Visual C++ runtime as files" >&2
     exit 1
 fi
+for file in "$stage"/*.exe; do
+    if tr -d '\0' < "$file" | grep -qiaF -e "$home" -e "${home//\\//}"; then
+        echo "$file holds paths of this PC's user" >&2
+        exit 1
+    fi
+done
 # before they go into the installers; only Tapline's own files
 find "$stage" -type f \( -iname 'tapline*.exe' -o -iname 'tapline*.dll' \) -print0 | xargs -0 tools/codesign.sh
 iscc="$LOCALAPPDATA/Programs/Inno Setup 6/ISCC.exe"
