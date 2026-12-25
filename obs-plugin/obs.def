@@ -66,3 +66,4 @@ EXPORTS
     gs_get_device_type
     gs_get_device_obj
     gs_texture_get_obj
+    obs_source_showing

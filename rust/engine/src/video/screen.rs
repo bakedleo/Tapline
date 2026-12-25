@@ -479,7 +479,7 @@ pub fn open(
                 }
             }
         };
-        reporter.say(format!("screen: the stream is over ({end}). In all: {}", analyzer.summary()));
+        reporter.tell(format!("screen: the stream is over ({end}). In all: {}", analyzer.summary()));
     })
 }
 

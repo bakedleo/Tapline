@@ -277,15 +277,19 @@ impl Link {
                     known.push(played);
                 }
             }
-            FromVideo::Log { text } => {
+            FromVideo::Log { is_detail, text } => {
                 if lines.0.elapsed() > Duration::from_secs(60) {
                     *lines = (Instant::now(), 0);
                 }
                 lines.1 += 1;
                 if lines.1 <= MAX_LINES {
                     let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-                    let is_bad = text.contains("PROBLEM");
-                    log::log!(if is_bad { log::Level::Warn } else { log::Level::Info }, "{text}");
+                    let level = match () {
+                        () if text.contains("PROBLEM") => log::Level::Warn,
+                        () if is_detail => log::Level::Debug,
+                        () => log::Level::Info,
+                    };
+                    log::log!(level, "{text}");
                 }
             }
         }
@@ -575,9 +579,9 @@ impl VideoProgram {
     /// The app wants to see the window, or has had enough of what is shown for this receiver.
     fn act(&self, receiver: &str, is_stop: bool) -> bool {
         let Some(link) = lock(&self.link).clone() else { return false };
-        let parts = lock(&link.parts);
-        let ours: Vec<_> =
-            parts.values().filter(|part| part.receiver == receiver && !part.is_over.load(Acquire)).collect();
+        let is_ours = |part: &&Arc<Part>| part.receiver == receiver && !part.is_over.load(Acquire);
+        // (not under the lock: a program that hangs is ended by it, and that takes the lock, too)
+        let ours: Vec<_> = lock(&link.parts).values().filter(is_ours).cloned().collect();
         if ours.is_empty() {
             return false;
         }

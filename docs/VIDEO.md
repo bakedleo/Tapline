@@ -29,6 +29,24 @@ whole video at once, so a part that is more than a minute ahead waits, but at mo
 player slowly loads on, into memory. Nothing is written to the disk. Videos with copy protection
 (`EXT-X-KEY`) are refused, and so is a single file (mp4).
 
+**The size of an app's video** is chosen by us (`video/sizes.rs`), not by the player: `Stream` tells it the one size
+it may take (`DesiredMinBitrate` = `DesiredMaxBitrate`). Left alone it begins with the smallest one, and its idea of the
+speed counts the time we let it wait: at 50 Mbit/s it falls to the bitrate of the video within half a minute.
+
+- We measure while a part comes, without any waiting. The speed is remembered for 15 minutes, for the next video, too.
+- Nothing known: the largest size of H.264, else the largest that needs 1/1.3 of the speed.
+- A part that would take too long is given up, and the same seconds are fetched in a size that fits. If the player has
+  asked for the old size already, it gets the same seconds of the other one: each part can be decoded by itself.
+- Down when there is less than what is needed, at once with little in store; up with half as much again as needed.
+- The size of the window, or of the source in OBS, plays no part.
+- The log has the list of the phone in its order, each change with the speed, the seconds in store and the reason,
+  and the moment when it's seen.
+
+**What the phone asks** (`property` requests, `video/queue.rs`): `playbackAccessLog` has one entry for each size that
+was played, with the field names of an Apple TV (playlist address as the phone gave it, bytes, seconds, measured speed, bitrate,
+stalls), `playbackErrorLog` is empty, `selectedMediaArray` is what the phone has set. Others are answered without a
+value. Whether an app shows any of this is up to the app.
+
 ## Which process does what
 
 What a phone or a server in the internet sends as a picture is never decoded in the service. The two traits
@@ -73,11 +91,16 @@ something has changed. So the controls cost a mirrored picture nothing when they
 The volume and "sound off" of the window belong to the window: they don't change the volume of the receiver, and the
 next window begins with the sound on. As with the volume of the phone, what OBS gets of a mirrored screen isn't changed.
 
+**Closing it** (button, menu, Ctrl+W, Alt+F4) ends what is shown, unless a source in OBS takes the pictures: then the window
+only goes away, and the button says so. It stays away for this session, which is one mirrored screen or one play queue of an app with
+all its videos and changes of quality; the next one has its window again. Ten seconds after the last look
+of OBS a session without a window ends. The popup of the tray icon has "Show window" and "Stop video" meanwhile
+(`video.show` and `video.stop` of the service).
+
 ## Video in OBS
 
 The plugin has a third source, "Tapline Video" (`tapline_airplay_video`, `obs-plugin/src/tapline-video.cpp`): the
-picture of a mirrored screen or of an app video, without the controls of the window and without sound. The sound
-comes through the source "Tapline AirPlay" that people have in their scenes already.
+picture of a mirrored screen or of an app video, without the controls of the window, and its sound (since 0.1.29).
 
 ### The picture
 
@@ -111,6 +134,11 @@ through our hands anyway (`screen/src/parts.rs`, `sound.rs`; the AAC decoder of 
 the position of the player reaches it. The service puts it into the ring of the receiver. It isn't a recording of what
 the program plays, which was the first plan: this way the volume of the phone and "sound off" of the window don't
 change what OBS gets, as with music, and it needs no output device to work.
+
+"Tapline Video" reads the same ring with the same code as "Tapline AirPlay" (`tapline-source.c`). Its setting "Sound":
+"Automatic" gives sound while it shows a picture, unless a "Tapline AirPlay" source of the same receiver is active in OBS;
+"Always" and "Never". The sources of the plugin know of each other (a list with a lock), and it's decided for each block of
+10 ms, so nothing is heard twice or missing when a source comes or goes. It has a fader of its own, which never sets the volume of the phone.
 
 ### One clock
 

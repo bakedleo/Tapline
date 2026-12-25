@@ -144,6 +144,7 @@ void obs_property_int_set_suffix(obs_property_t *p, const char *suffix) { (void)
 void obs_property_set_modified_callback(obs_property_t *p, obs_property_modified_t modified) { (void)p; (void)modified; }
 void obs_property_set_visible(obs_property_t *p, bool visible) { (void)p; (void)visible; }
 
+bool obs_source_showing(const obs_source_t *source) { (void)source; return !state.hidden; }
 uint64_t obs_get_video_frame_time(void) { return os_gettime_ns(); }
 
 /* ---- graphics: counts what a source draws. There is no Direct3D behind it */

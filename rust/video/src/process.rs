@@ -49,6 +49,10 @@ fn asker(id: u32, questions: Questions, out: SyncSender<FromVideo>) -> Asker {
     let last = AtomicU32::new(0);
     Box::new(move |url: &str, is_over: &AtomicBool| {
         let question = last.fetch_add(1, Relaxed) + 1;
+        // (the service would take a longer one for nonsense, and end everything)
+        if url.len() > MAX_ADDRESS {
+            return None;
+        }
         let (sender, answer) = sync_channel(1);
         lock(&questions).insert(question, sender);
         let end = Instant::now() + ANSWER_TIME;
@@ -230,11 +234,18 @@ fn news_of(id: u32, played: Vec<stream::Played>, told: &mut Vec<stream::Played>)
 }
 
 /// Tells the service again and again where everything is.
-fn report(parts: &Parts, window: impl Fn() -> Option<Remote>, out: &SyncSender<FromVideo>) {
+fn report(
+    parts: &Parts,
+    window: impl Fn() -> Option<Remote>,
+    has_failed: impl Fn() -> bool,
+    out: &SyncSender<FromVideo>,
+) {
     let (mut was_hidden, mut round) = (false, 0u32);
     loop {
         round = round.wrapping_add(1);
         std::thread::sleep(STATUS_INTERVAL);
+        // (first the service hears what has become of everything)
+        let is_last = has_failed();
         let is_hidden = window().is_some_and(|window| window.is_hidden());
         if is_hidden != was_hidden && out.try_send(FromVideo::Hidden { is_hidden }).is_ok() {
             was_hidden = is_hidden;
@@ -262,6 +273,9 @@ fn report(parts: &Parts, window: impl Fn() -> Option<Remote>, out: &SyncSender<F
                 Part::Screen { .. } => continue,
             };
             let _ = out.try_send(news);
+        }
+        if is_last {
+            return;
         }
     }
 }
@@ -298,15 +312,22 @@ pub fn run(name: &str, server: u32, desk: Arc<dyn Desk>, test_server: Option<Str
     })?;
     let log = TestLog::to(Box::new({
         let out = out.clone();
-        move |who, text| {
-            let _ = out.try_send(FromVideo::Log { text: format!("{who}: {text}") });
+        move |level, who, text| {
+            let is_detail = level > log::Level::Info;
+            let _ = out.try_send(FromVideo::Log { is_detail, text: format!("{who}: {text}") });
         }
     }));
     let windows = Windows::new("Tapline", desk, log.clone(), test_server)?;
     let parts = Parts::default();
     std::thread::Builder::new().name("video status".into()).spawn({
-        let (parts, out, stage) = (parts.clone(), out.clone(), windows.remote());
-        move || report(&parts, stage, &out)
+        let (parts, out, pipe) = (parts.clone(), out.clone(), pipe.clone());
+        let (window, has_failed) = (windows.remote(), windows.failure());
+        move || {
+            report(&parts, window, has_failed, &out);
+            // without a window there is nothing to do here: the service starts another program when it needs one
+            std::thread::sleep(STATUS_INTERVAL * 3);
+            pipe.close();
+        }
     })?;
     let program = Program { windows, log, parts, out };
 

@@ -10,6 +10,7 @@ publish = false
 workspace = true
 
 [dependencies]
+log = "0.4"
 tapline-engine = { path = "../engine" }
 tapline-ipc = { path = "../ipc" }
 tapline-screen = { path = "../screen" }

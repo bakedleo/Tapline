@@ -31,7 +31,8 @@
 //   (`--insert-first`: a change of the quality in the other order; `--location URL`: another one, from the
 //   internet; `--watch SECONDS` and `--pause SECONDS`: longer)
 //   `--speed 50,60:2,120:50`: Mbit/s of that server, here with changes after 60 and 120 seconds; `--delay MS`:
-//   before each answer. `--only-watch`: nothing else than `--watch`, `--jump SECONDS` after half of it.
+//   before each answer. `--only-watch`: nothing else than `--watch`, `--jump SECONDS` or
+//   `--pause SECONDS` after half of it.
 //   With `--screen` its sound (frames.aac) goes with the picture; without it that is silence.
 
 import {
@@ -986,9 +987,12 @@ async function screen() {
     });
     let isOver = false;
     const sending = sendSound(sound.streams[0], streamKey(soundId), () => isOver);
+    // (iOS does so when the sound pauses)
+    const flushed = sleep(SECONDS * 500).then(() => rtsp.request("FLUSH", "rtsp://127.0.0.1/1", { headers: { "RTP-Info": "seq=1;rtptime=1" } }));
     const { data, count } = await sendScreen(streams[0].dataPort, 16, (header, frame, n) => seal(key, counterNonce(n), frame, header));
     isOver = true;
     await sending;
+    await flushed; // (it fails unless the answer is 200)
     print(`  ${count} frames sent`);
     check(clock.answers > 5, "the receiver doesn't ask for the time");
     await rtsp.plist("TEARDOWN", { streams: [{ type: 110 }, { type: 96 }] });
@@ -1130,6 +1134,7 @@ async function playStream({ command, heard, seconds, time }) {
     await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
     const states = [];
     const infos = [];
+    const properties = [];
     let isOver = false;
     const questions = [];
     const listen = async () => {
@@ -1147,6 +1152,7 @@ async function playStream({ command, heard, seconds, time }) {
                     response: { FCUP_Response_URL: message.url, FCUP_Response_RequestID: message.id, FCUP_Response_StatusCode: 0, FCUP_Response_Data: data },
                 });
             } else if (message.type === "playbackInfo") infos.push(message.info);
+            else if (message.type === "property") properties.push(message);
             else {
                 const name = message.name ?? message.kind;
                 print(`  the receiver says ${message.type}/${name}`);
@@ -1186,6 +1192,20 @@ async function playStream({ command, heard, seconds, time }) {
     if (has("--only-watch")) {
         const half = 500 * Number(option("--watch", 3));
         await sleep(half);
+        if (has("--pause")) {
+            await command({ type: "setRate", rate: 0.0 });
+            await sleep(1000 * PAUSE);
+            await command({ type: "setRate", rate: 1.0 });
+        }
+        // what a phone wants to know now and then, and something nobody knows
+        for (const property of ["playbackAccessLog", "playbackErrorLog", "selectedMediaArray", "somethingElse"]) {
+            await command({ type: "property", kind: "request", messageID: ++number, property });
+            await until(() => properties.length, property);
+            const answer = properties.pop();
+            check(Number(answer.messageID) === number, "an answer to something else");
+            print(`  ${property}: ${JSON.stringify(answer.value, (_, value) => (typeof value === "bigint" ? Number(value) : value))}`);
+            if (property === "playbackAccessLog") check(answer.value.length && answer.value.at(-1).uri.startsWith("mlhls:"), "no access log");
+        }
         if (has("--jump")) await command({ type: "seek", kind: "request", messageID: ++number, time: time(Number(option("--jump"))) });
         await sleep(half);
         await position();

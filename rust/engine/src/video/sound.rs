@@ -276,7 +276,7 @@ impl Drop for Feed {
     fn drop(&mut self) {
         self.timeline.has_stream.store(false, Relaxed);
         self.timeline.sound_ns.store(i64::MIN, Relaxed);
-        self.reporter.say(format!("SOUND: the stream is over. In all: {}", self.text()));
+        self.reporter.tell(format!("SOUND: the stream is over. In all: {}", self.text()));
     }
 }
 

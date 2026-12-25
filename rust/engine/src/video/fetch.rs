@@ -76,7 +76,8 @@ fn split(url: &str) -> Option<(&str, &str)> {
 /// Where a redirect goes to.
 fn redirect(from: &str, to: &str) -> Option<String> {
     let (host, path) = split(from)?;
-    if to.contains("://") {
+    // (an address in the query is none of its own)
+    if to.split(['/', '?', '#']).next().is_some_and(|scheme| scheme.ends_with(':')) {
         return Some(to.into());
     }
     if let Some(rest) = to.strip_prefix("//") {

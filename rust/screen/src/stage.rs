@@ -33,6 +33,9 @@ pub struct Tools {
     share: Option<Share>,
     /// when somebody took the pictures last
     last_taken: Instant,
+    log: Log,
+    /// the last picture is of the one that has the window now
+    is_fresh: bool,
 }
 
 // SAFETY: one thread has them at a time; the threads are in the same apartment of COM (the thread of the stage
@@ -47,7 +50,7 @@ impl Tools {
         let renderer = Renderer::new(&device, window.handle())?;
         let share = Share::new(&device);
         let share = share.inspect_err(|e| log(format!("PROBLEM: no pictures for OBS: {e}"))).ok();
-        let mut tools = Self { device, has_video, window, renderer, decoder: None, share, last_taken: start };
+        let mut tools = Self { device, has_video, window, renderer, decoder: None, share, last_taken: start, log: log.clone(), is_fresh: false };
         tools.make_decoder(log);
         let place = if tools.decoder.as_ref().is_some_and(Decoder::is_on_card) {
             "the graphics card"
@@ -76,15 +79,25 @@ impl Tools {
     /// The last picture for OBS, if a source there looks. `due`: when it's to be seen, on the clock of
     /// [`now_ns`]. What goes wrong with it isn't the window's problem.
     pub fn give(&mut self, due: i64) {
-        let Self { share: Some(share), renderer, .. } = self else { return };
+        self.is_fresh = true;
+        self.give_again(due);
+    }
+
+    fn give_again(&mut self, due: i64) {
+        // (that of the one before stays in the window until there is another one, but isn't for OBS)
+        let Self { share: Some(share), renderer, is_fresh: true, log, .. } = self else { return };
         let Some(size) = renderer.picture_size() else { return };
-        let _ = share.write(size, due, |target| renderer.draw_picture(target, size));
+        if let Err(e) = share.write(size, due, |target| renderer.draw_picture(target, size))
+            && share.has_failed()
+        {
+            log(format!("PROBLEM: OBS doesn't get the pictures from the graphics card, but from the memory: {e}"));
+        }
     }
 
     /// All the time while there is a picture.
     pub fn look_after(&mut self) {
         if self.share.as_mut().is_some_and(Share::poll) {
-            self.give(now_ns());
+            self.give_again(now_ns());
         }
         let is_taken = self.share.as_ref().is_some_and(Share::is_taken);
         self.window.set_taken(is_taken);
@@ -168,6 +181,12 @@ impl Stage {
         Turn { shared: self.shared.clone(), number, name: name.into(), receiver: receiver.into(), session }
     }
 
+    /// There is no window (any more), for example as the graphics card got another driver: only a new stage has one.
+    pub fn failure(&self) -> impl Fn() -> bool + Send + use<> {
+        let shared = self.shared.clone();
+        move || shared.lock().has_failed
+    }
+
     /// The window, once there is one.
     pub fn window(&self) -> Option<Remote> {
         self.window.get().cloned()
@@ -202,6 +221,8 @@ fn run(
             break;
         }
         if let Some(mut tools) = state.tools.take() {
+            // SAFETY: the object lives, and the call has no requirements
+            unsafe { tools.device.GetDeviceRemovedReason()? };
             drop(state);
             tools.make_decoder(log);
             let has_decoder = tools.decoder.is_some();
@@ -256,7 +277,7 @@ impl Turn {
                     share.begin(&self.receiver);
                 }
                 tools.window.reopen(&self.name, self.session);
-                tools.last_taken = Instant::now();
+                (tools.last_taken, tools.is_fresh) = (Instant::now(), false);
                 return Ok(Taken { tools: Some(tools), turn: self });
             }
             let result = self.shared.changed.wait_timeout(state, Duration::from_millis(100));

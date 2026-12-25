@@ -17,7 +17,7 @@ use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use windows_service::{Error, Result, define_windows_service, service_dispatcher};
 
 const DESCRIPTION: &str =
-    "Receives AirPlay 1 and 2 audio, plays it on this PC and feeds the Tapline AirPlay source in OBS Studio.";
+    "Receives music, screens and videos by AirPlay for this PC and for OBS Studio.";
 
 define_windows_service!(ffi_main, service_main);
 

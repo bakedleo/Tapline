@@ -201,6 +201,8 @@ pub enum Output {
         item: String,
     },
     Log(String),
+    /// the same for everybody's log
+    Told(String),
     /// for the player: a new one, with the address of the video
     Open(String, Start),
     Close,
@@ -385,7 +387,7 @@ impl Queue {
     /// The first item of the queue is the current one from now on.
     fn load(&mut self, reason: &str, now: f64) {
         (self.playlists, self.is_waiting) = (0, false);
-        self.questions.clear();
+        self.forget_questions();
         self.played.clear();
         self.clock = PretendClock::default();
         let Some(item) = self.items.front() else {
@@ -412,6 +414,12 @@ impl Queue {
         }
     }
 
+    /// Nobody waits for the answers any more.
+    fn forget_questions(&mut self) {
+        let askers = self.questions.drain(..).filter_map(|question| question.asker);
+        self.out.extend(askers.map(|asker| Output::Give(asker, None)));
+    }
+
     fn close(&mut self) {
         if std::mem::take(&mut self.is_open) {
             self.out.push(Output::Close);
@@ -427,7 +435,7 @@ impl Queue {
     /// Nothing is left in the queue. The last picture stays for the moment, without sound.
     fn wait_for_another(&mut self, now: f64) {
         self.state = State::Between(Deadline(now + GAP));
-        self.questions.clear();
+        self.forget_questions();
         self.is_waiting = false;
         self.clock.set_rate(0., now);
         if self.is_open {
@@ -504,7 +512,7 @@ impl Queue {
             // (it has begun, but there isn't enough yet)
             Phase::Ready if self.state == State::Loading && status.is_waiting => {}
             Phase::Ready if self.state == State::Loading => {
-                self.say("VIDEO QUEUE: the video plays".into());
+                self.out.push(Output::Told("a video of an app plays".into()));
                 self.state = State::Ready;
                 self.tell_ready(now);
             }
@@ -531,7 +539,7 @@ impl Queue {
     /// The playback is over, whoever wanted that.
     pub fn end(&mut self, now: f64) {
         self.items.clear();
-        self.questions.clear();
+        self.forget_questions();
         self.is_waiting = false;
         self.clock.set_rate(0., now);
         self.stopped();
@@ -599,7 +607,7 @@ impl Queue {
         }
         self.questions.retain(|question| question.next < f64::INFINITY);
         for asker in unanswered {
-            self.say("VIDEO QUEUE: the phone gave no playlist, whichever way it was asked".into());
+            self.out.push(Output::Told("the phone gave no playlist for its video, whichever way it was asked".into()));
             match asker {
                 Some(asker) => self.out.push(Output::Give(asker, None)),
                 None => self.ready(now),
@@ -623,8 +631,9 @@ impl Queue {
         let has_id = |question: &Question| question.sent.iter().any(|(sent, _)| Some(i64::from(*sent)) == id);
         let known = self.questions.iter().position(has_id);
         let known = known.or_else(|| self.questions.iter().position(|question| question.url == url));
-        // (without any hint it's for the only one there is)
-        let known = known.or_else(|| (self.questions.len() == 1).then_some(0));
+        // (without any hint it's for the only one there is; with one it's for one of the item before)
+        let has_hint = id.is_some() || !url.is_empty();
+        let known = known.or_else(|| (self.questions.len() == 1 && !has_hint).then_some(0));
         let Some(known) = known else {
             return self.say(format!("VIDEO QUEUE: a playlist nobody waits for ({status})"));
         };
@@ -859,7 +868,7 @@ pub struct Playing {
     /// Goes on with each thing that is played, of whatever kind and by whomever: the one before ends.
     pub turn: Arc<AtomicU64>,
     /// Ends the music.
-    pub take_over: Arc<dyn Fn() + Send + Sync>,
+    pub take_over: Arc<dyn Fn(u64) + Send + Sync>,
 }
 
 impl Playing {
@@ -923,7 +932,7 @@ impl Worker {
         self.close();
         let Some(playing) = &self.playing else { return };
         self.turn = playing.turn.fetch_add(1, AcqRel) + 1;
-        (playing.take_over)();
+        (playing.take_over)(self.turn);
         self.volume = (playing.volume)();
         let (languages, ask) = (self.queue.languages.clone(), Playing::asker(self.inputs.clone()));
         let name = self.queue.items.front().map(|item| item.app.clone()).unwrap_or_default();
@@ -974,6 +983,7 @@ impl Worker {
         };
         match output {
             Output::Log(text) => self.reporter.say(text),
+            Output::Told(text) => self.reporter.tell(text),
             Output::Open(location, start) => self.open(location, start),
             Output::Close => self.close(),
             Output::Rate(rate) => {
@@ -1169,7 +1179,7 @@ mod tests {
                 Some(format!("{} {}", m.get("type").as_str(), m.get(last).as_str()))
             }
             Output::Ask { form, id, url, .. } => Some(format!("ask {id} {form:?} {url}")),
-            Output::Log(_) => None,
+            Output::Told(_) | Output::Log(_) => None,
             Output::Open(url, start) => Some(format!("open {url} at {}", start.position)),
             Output::Close => Some("close".into()),
             Output::Rate(rate) => Some(format!("rate {rate}")),

@@ -503,8 +503,13 @@ impl Media {
                         Some(range) => Some(byte_range(range, 0).ok_or(Problem::Malformed)?),
                         None => None,
                     };
+                    let url = url.ok_or(Problem::Malformed)?;
+                    urls += url.len();
+                    if urls > MAX_URLS {
+                        return Err(Problem::TooLarge);
+                    }
                     map = Some(media.parts.len());
-                    media.parts.push(Part { url: url.ok_or(Problem::Malformed)?, range });
+                    media.parts.push(Part { url, range });
                 }
                 "#EXT-X-KEY" if attribute(value, "METHOD") != Some("NONE") => return Err(Problem::Protected),
                 "#EXT-X-PLAYLIST-TYPE" => media.is_event = value.trim() == "EVENT",

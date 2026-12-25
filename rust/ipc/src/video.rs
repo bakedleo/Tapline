@@ -143,8 +143,9 @@ pub enum FromVideo {
     Gone {
         id: u32,
     },
-    /// for the log
+    /// for the log; `is_detail`: only if it's to have everything
     Log {
+        is_detail: bool,
         text: String,
     },
     /// What somebody at the window has made of the sound of a screen, 0 to 1. The service plays it.
@@ -434,9 +435,9 @@ impl Message for FromVideo {
                 out.kind(3).u32(*id).u32(*question).data(location.as_bytes())
             }
             Self::Gone { id } => out.kind(4).u32(*id),
-            Self::Log { text } => {
+            Self::Log { is_detail, text } => {
                 let end = (0..=text.len().min(MAX_LINE)).rev().find(|at| text.is_char_boundary(*at));
-                out.kind(5).data(&text.as_bytes()[..end.unwrap_or(0)])
+                out.kind(5).u8((*is_detail).into()).data(&text.as_bytes()[..end.unwrap_or(0)])
             }
             Self::Gain { id, gain } => out.kind(6).u32(*id).f64(*gain),
             Self::Sound { id, due, rate, samples } => {
@@ -490,7 +491,7 @@ impl Message for FromVideo {
                 Self::Want { id: fields.u32()?, question: fields.u32()?, location: fields.text(MAX_ADDRESS)? }
             }
             4 => Self::Gone { id: fields.u32()? },
-            5 => Self::Log { text: fields.text(MAX_LINE)? },
+            5 => Self::Log { is_detail: fields.bool()?, text: fields.text(MAX_LINE)? },
             6 => Self::Gain { id: fields.u32()?, gain: fields.number(1.)? },
             7 => {
                 let (id, due, rate) = (fields.u32()?, fields.i64()?, fields.u32()?);
@@ -642,7 +643,7 @@ mod tests {
             status(Phase::Closed, None),
             FromVideo::Want { id: 3, question: 1, location: "mlhls://localhost/a".into() },
             FromVideo::Gone { id: 3 },
-            FromVideo::Log { text: "a line".into() },
+            FromVideo::Log { is_detail: true, text: "a line".into() },
             FromVideo::Gain { id: 3, gain: 0.5 },
             FromVideo::Sound { id: 3, due: -7, rate: 44100, samples: vec![0.5, -1.] },
             FromVideo::Flush { id: 3 },
@@ -726,8 +727,8 @@ mod tests {
         more.push(0);
         assert_eq!(first::<ToVideo>(&more), Err(Broken));
         // a long line is cut, between two letters
-        let line = FromVideo::Log { text: "ü".repeat(MAX_LINE) };
-        let Ok(Some(FromVideo::Log { text })) = first(&line.to_bytes()) else { panic!() };
+        let line = FromVideo::Log { is_detail: false, text: "ü".repeat(MAX_LINE) };
+        let Ok(Some(FromVideo::Log { text, .. })) = first(&line.to_bytes()) else { panic!() };
         assert_eq!(text.len(), MAX_LINE);
     }
 

@@ -18,7 +18,7 @@ use crate::net::{peer_address, remember_scope, wake_and_join};
 use crate::rtsp::{ReadError, Request, Response, RtspStream};
 use crate::session::{AudioHost, AudioSession};
 use crate::video::VideoConfig;
-use crate::video::app::Reverse;
+use crate::video::app::{Answer, Reverse};
 use crate::video::requests::{VideoConnection, VideoReceiver};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
@@ -294,7 +294,18 @@ impl Shared {
         let id = connection.id;
         let mut log = connection.video.take().unwrap_or_else(|| video.connection(id));
         log.request(request);
-        let response = match video.handle(&mut log, request, connection.client) {
+        let mut refused = Response::default();
+        let answer = if VideoReceiver::is_for_videos(request)
+            && let Err(status) = self.check_password(connection, request, &mut refused)
+        {
+            refused.status = status;
+            refused.headers.set("CSeq", request.headers.get("CSeq"));
+            Some(Answer { response: refused, reverse: None })
+        } else {
+            video.handle(&mut log, request, connection.client)
+        };
+        let response = match answer {
+            Some(answer) if answer.response.status == 401 => answer.response,
             Some(answer) => {
                 connection.reverse = answer.reverse;
                 if let Some(airplay2) = &mut connection.airplay2 {
@@ -907,8 +918,13 @@ impl Ap2Host for Shared {
         self.state().current.is_some()
     }
 
-    fn video_started(&self) {
-        self.replace_session(None);
+    fn video_started(&self, is_mine: &dyn Fn() -> bool) {
+        // (music raises the number before it's put in here)
+        let previous = { self.state().current.take_if(|_| is_mine()) };
+        if let Some(previous) = previous {
+            previous.session.flush();
+            previous.session.stop();
+        }
     }
 }
 

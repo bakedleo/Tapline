@@ -23,7 +23,12 @@ pub struct Windows {
 
 fn log_to(reporter: &Reporter, kind: &'static str) -> Log {
     let reporter = reporter.clone();
-    Arc::new(move |text: String| reporter.say(format!("{kind}: {text}")))
+    Arc::new(move |text: String| {
+        // (what they say at the end)
+        let is_end = text.starts_with("video: ") || text.starts_with("picture: ");
+        let text = format!("{kind}: {text}");
+        if is_end { reporter.tell(text) } else { reporter.say(text) }
+    })
 }
 
 struct Parts(Arc<Stream>);
@@ -104,7 +109,7 @@ impl Windows {
         test_server: Option<String>,
     ) -> std::io::Result<Self> {
         let fetcher = Arc::new(Fetcher::new(test_server)?);
-        let stage = Stage::new(title.into(), desk, Arc::new(move |text| log.line("window", &text)))?;
+        let stage = Stage::new(title.into(), desk, Arc::new(move |text| log.line(log::Level::Info, "window", &text)))?;
         Ok(Self { stage, fetcher })
     }
 
@@ -132,6 +137,11 @@ impl Windows {
     /// The window, once there is one.
     pub fn window(&self) -> Option<Remote> {
         self.stage.window()
+    }
+
+    /// For another thread: see [`Stage::failure`].
+    pub fn failure(&self) -> impl Fn() -> bool + Send + use<> {
+        self.stage.failure()
     }
 
     /// The same for another thread.

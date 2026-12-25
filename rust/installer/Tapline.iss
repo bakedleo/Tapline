@@ -63,7 +63,7 @@ RestartIfNeededByRun=no
 SetupLogging=yes
 
 [Tasks]
-Name: "obsplugin"; Description: "OBS Studio plugin: adds the Tapline AirPlay source (also if OBS is installed later)"; Check: OffersPlugin
+Name: "obsplugin"; Description: "OBS Studio plugin: adds the sources Tapline AirPlay and Tapline Video (also if OBS is installed later)"; Check: OffersPlugin
 Name: "signin"; Description: "Show Tapline in the notification area after signing in"
 
 [Dirs]
@@ -289,8 +289,7 @@ begin
   if Code <> 0 then
     SuppressibleMsgBox('The Tapline service can''t be set up (sc.exe says ' + IntToStr(Code) + '). ' +
       'Restart Windows and run this again.', mbError, MB_OK, IDOK);
-  RunTool('sc.exe', 'description ' + Service + ' "Receives AirPlay 1 and 2 audio, plays it on this PC and feeds ' +
-    'the Tapline AirPlay source in OBS Studio."');
+  RunTool('sc.exe', 'description ' + Service + ' "Receives music, screens and videos by AirPlay for this PC and for OBS Studio."');
   RunTool('sc.exe', 'failure ' + Service + ' reset= 86400 actions= restart/5000/restart/5000/restart/5000');
   { the signed-in users may start and stop the service (RP and WP for IU, the rest is Windows' default) }
   RunTool('sc.exe', 'sdset ' + Service + ' D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)' +
@@ -310,7 +309,7 @@ begin
 #endif
   RunTool('netsh.exe', 'advfirewall firewall delete rule name="' + Rule + '"');
   RunTool('netsh.exe', 'advfirewall firewall add rule name="' + Rule + '" dir=in action=allow profile=private ' +
-    'program=' + Quoted(Path) + ' description="AirPlay (RAOP/AirPlay 2 RTSP, audio, timing, PTP) and mDNS for Tapline."');
+    'program=' + Quoted(Path) + ' description="AirPlay (RAOP/AirPlay 2 RTSP, audio, video, timing, PTP) and mDNS for Tapline."');
   RunTool('sc.exe', 'start ' + Service);
 end;
 

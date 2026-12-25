@@ -123,10 +123,11 @@ pub fn describe_url(url: &str) -> String {
     };
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     let last = parts.last().map_or(String::new(), |last| {
-        let is_open = last.len() <= 24 && !is_id(last);
+        // (any other name may tell what it is)
+        let is_open = ["master.m3u8", "index.m3u8", "playlist.m3u8", "mediadata.m3u8"].contains(last);
         let ending = last.rsplit_once('.').map_or("", |(_, ending)| ending);
         match ending {
-            _ if is_open => printable(last, 24),
+            _ if is_open => (*last).into(),
             "m3u8" | "mp4" | "m4s" | "ts" | "mpd" | "mov" => format!("(…).{ending}"),
             _ => "(…)".into(),
         }
@@ -368,9 +369,9 @@ mod tests {
             describe_url(
                 "https://rr3---sn-x.googlevideo.com/ip/1.2.3.4/id/abcdef123456789/file/seg.ts?sig=SECRET"
             ),
-            "https://(…).googlevideo.com/(5 parts)/seg.ts (and a query)"
+            "https://(…).googlevideo.com/(5 parts)/(…).ts (and a query)"
         );
-        assert_eq!(describe_url("http://me:pw@10.0.0.7:7001/a?b"), "http://(address)/a (and a query)");
+        assert_eq!(describe_url("http://me:pw@10.0.0.7:7001/a?b"), "http://(address)/(…) (and a query)");
         assert_eq!(describe_url("no"), "(not a URL)");
     }
 

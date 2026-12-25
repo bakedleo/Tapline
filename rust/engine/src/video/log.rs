@@ -1,12 +1,13 @@
 //! The log of what senders do with screens and videos: one line for each thing that happened, for people. What it is given has to
 //! be free of names, ids and keys already, see [`super::describe`].
 
+use log::Level;
 use std::io::Write;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-/// Gets who and what.
-pub type Writer = Box<dyn Fn(&str, &str) + Send + Sync>;
+/// Gets how much it matters, who and what.
+pub type Writer = Box<dyn Fn(Level, &str, &str) + Send + Sync>;
 
 /// A sender which goes wild doesn't fill the disk.
 const MAX_SIZE: usize = 20 * 1024 * 1024;
@@ -20,7 +21,7 @@ struct State {
 enum Place {
     /// a file of its own, with the time since the start
     File(Instant, Mutex<State>),
-    /// to somebody who does something with who and what
+    /// to somebody who does something with it
     Other(Writer),
 }
 
@@ -37,12 +38,12 @@ impl TestLog {
 
     /// Into the log of the program.
     pub fn with_others() -> Arc<Self> {
-        Self::to(Box::new(|who, text| {
-            if text.contains("PROBLEM") { log::warn!("{who}: {text}") } else { log::info!("{who}: {text}") }
-        }))
+        Self::to(Box::new(|level, who, text| log::log!(level, "{who}: {text}")))
     }
 
-    pub fn line(&self, who: &str, text: &str) {
+    /// `level`: a problem is a warning anyway.
+    pub fn line(&self, level: Level, who: &str, text: &str) {
+        let level = if text.contains("PROBLEM") { Level::Warn } else { level };
         let mut text: String =
             text.chars().take(MAX_LINE + 1).map(|c| if c.is_control() { ' ' } else { c }).collect();
         if text.chars().count() > MAX_LINE {
@@ -51,7 +52,7 @@ impl TestLog {
         }
         let (start, state) = match &self.0 {
             Place::File(start, state) => (start, state),
-            Place::Other(other) => return other(who, &text),
+            Place::Other(other) => return other(level, who, &text),
         };
         let time = start.elapsed().as_secs_f64();
         let line = format!("{time:9.3}  {who:<20}  {text}\r\n");
@@ -80,8 +81,14 @@ impl Reporter {
         Self { log, who: format!("{receiver} #{connection}") }
     }
 
+    /// A detail, for somebody who looks for a fault: only in the log if it's to have everything.
     pub fn say(&self, text: impl AsRef<str>) {
-        self.log.line(&self.who, text.as_ref());
+        self.log.line(Level::Debug, &self.who, text.as_ref());
+    }
+
+    /// What everybody's log has: a few lines for each screen or video.
+    pub fn tell(&self, text: impl AsRef<str>) {
+        self.log.line(Level::Info, &self.who, text.as_ref());
     }
 }
 
