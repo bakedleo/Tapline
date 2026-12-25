@@ -387,7 +387,8 @@ class Events {
     }
 
     async next() {
-        const tries = 100 + 20 * (Number(option("--watch", 0)) + Number(option("--pause", 0)));
+        const patience = has("--until-ended") ? Number(option("--seconds", 0)) : 0;
+        const tries = 100 + 20 * (patience + Number(option("--watch", 0)) + Number(option("--pause", 0)));
         for (let i = 0; i < tries && !this.commands.length; i++) await sleep(50);
         check(this.commands.length, "the receiver sent nothing on the event channel");
         return this.commands.shift();
