@@ -35,7 +35,7 @@ pub const MAX_BUFFERED_BYTES: usize = 3 * AUDIO_BUFFER_SIZE;
 pub const MAX_QUEUED_FRAMES: usize = 32768;
 const MAX_HISTORY_FRAMES: usize = 1024;
 /// A new anchor which moves the playback by less than this is a refinement (no restart).
-const ANCHOR_TOLERANCE_NS: i64 = 20_000_000;
+pub(crate) const ANCHOR_TOLERANCE_NS: i64 = 20_000_000;
 /// Realtime sync packets: the anchor is shifted by this many frames (found by shairport-sync).
 pub const REALTIME_LATENCY_FUDGE: u32 = 11025;
 /// The playback waits at most this long for the clock of its anchor.

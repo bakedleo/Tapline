@@ -18,6 +18,10 @@ A new one ends the one before: sound by the session of the receiver, pictures by
 **Screen.** The time of the pictures and of the sound is the phone's (NTP, `video/ntp.rs`). A picture is shown at
 once. The sound is played as early as the output allows, but not before the picture: about a tenth of a second
 after it on the usual shared output.
+Every second the phone tells which sample is due when. A signal that is off by more than 10 ms isn't followed until
+the third that agrees with it: following is a gap in the sound (`Schedule` in `video/sound.rs`). The log says why the
+sound began again: the first five times, then once in ten minutes. `tools/sender.mjs` can send wrong signals:
+`--wrong-time`, `--time-jump`, `--late-time`.
 
 **Videos of apps.** The phone has the playlists, the parts are in the internet. The player of Windows never
 gets an address of either: `video/hls.rs` reads the playlists, keeps H.264 and AAC, and writes new ones with

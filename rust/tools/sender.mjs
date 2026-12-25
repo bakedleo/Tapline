@@ -18,6 +18,8 @@
 // `--shapes`: instead of that the pictures of a phone which plays an upright video, each for some seconds: see SHAPES.
 // `--told`: the headers say where in the picture the video is.
 // `--flash`: with `--stream`, the picture is white while there is a tone (the first tenth of each second).
+// `--wrong-time MS`: every 10th signal for the time of the sound is off by this much; `--time-jump MS`: all of
+// them after half of the time; `--late-time MS`: they are stamped as if on time, but sent up to this much later.
 // `--broken`: every 10th frame is damaged. `--burst`: all frames of a second at once.
 // `--old-screen`: the same as to an old Apple TV: the old pairing, NTP, AES. (The receiver can't be checked
 // for the FairPlay key: that takes an Apple device. So it doesn't decrypt this one.)
@@ -899,18 +901,25 @@ async function sendSound({ dataPort, controlPort }, key, isOver) {
     const start = randomBytes(4).readUInt32BE();
     const begin = soundBegin = performance.now();
     if (has("--flash")) console.log(`  the first tone is due at ${Number(process.hrtime.bigint() / 1000n) / 1000 + 7497 / 44.1} ms`);
+    // which sample is due now: the sender is 7497 ahead. (On a busy PC "now" may be later than planned.)
+    const sendTime = (count) => {
+        const isWrong = count % 10 === 9;
+        const isAfterJump = performance.now() - begin > SECONDS * 500;
+        const error = (isWrong ? option("--wrong-time", 0) : 0) - -(isAfterJump ? option("--time-jump", 0) : 0)
+            - -(Math.random() * option("--late-time", 0));
+        const time = phoneTime(true) + BigInt(Math.round(error * 2 ** 32 / 1000));
+        const ahead = (start + Math.round(((performance.now() - begin) * RATE) / 1000)) >>> 0;
+        const sync = Buffer.alloc(20);
+        sync.set([0x90, 0xd4, 0, 4]);
+        sync.writeUInt32BE((ahead - 7497) >>> 0, 4);
+        sync.writeBigUInt64BE(time, 8);
+        sync.writeUInt32BE(ahead, 16);
+        socket.send(sync, controlPort, HOST);
+    };
     let n = 0;
     for (; !isOver(); n++) {
         const timestamp = (start + n * 1024) >>> 0;
-        if (n % 43 === 0) {
-            // the sample which is due now: the sender is 7497 ahead
-            const sync = Buffer.alloc(20);
-            sync.set([0x90, 0xd4, 0, 4]);
-            sync.writeUInt32BE((timestamp - 7497) >>> 0, 4);
-            sync.writeBigUInt64BE(phoneTime(true), 8);
-            sync.writeUInt32BE(timestamp, 16);
-            socket.send(sync, controlPort, HOST);
-        }
+        if (n % 43 === 0) sendTime(n / 43);
         const header = Buffer.from([0x80, 0x60, (n >> 8) & 255, n & 255, 0, 0, 0, 0, 1, 2, 3, 4]);
         header.writeUInt32BE(timestamp, 4);
         const nonce = counterNonce(n);

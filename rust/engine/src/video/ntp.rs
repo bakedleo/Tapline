@@ -78,6 +78,22 @@ impl SenderTime {
     }
 }
 
+#[cfg(test)]
+impl SenderTime {
+    /// The clock of a sender with the time of this PC.
+    pub fn of_this_pc() -> Self {
+        let time = Self::default();
+        time.add(Reply { delay: 1, ahead: 0 });
+        time
+    }
+
+    /// What such a sender calls this local time.
+    pub fn name_of(local_ns: i64) -> u64 {
+        let distance = i128::from(local_ns - local_time_ns()) << 32;
+        now().wrapping_add((distance / i128::from(NS_PER_SECOND)) as u64)
+    }
+}
+
 fn request(time: u64) -> [u8; MESSAGE_LEN] {
     let mut message = [0; MESSAGE_LEN];
     message[..4].copy_from_slice(&[0x80, 0xD2, 0, 7]);
