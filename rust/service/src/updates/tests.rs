@@ -96,6 +96,10 @@ impl Bench {
 #[test]
 fn versions() {
     assert!(is_newer("0.1.10", "0.1.9") && is_newer("0.2", "0.1.27") && !is_newer("0.2.0", "0.2"));
+    // a version to try out gets the final one, and is no update itself
+    let beta = "0.4.0-beta.1";
+    assert!(is_newer("0.4.0", beta) && is_newer("0.4.1", beta) && !is_newer("0.3.1", beta));
+    assert!(!is_newer(beta, "0.3.1") && !is_newer("0.4.0-beta.2", beta) && !is_newer(beta, beta));
     for bad in ["", "1.x", "1..2", "+1.2", "1.2.3.4.5", r"1.2\..", "-1"] {
         assert_eq!(parse_version(bad), None, "{bad}");
     }
@@ -206,4 +210,30 @@ fn a_failed_version_waits_for_a_day() {
     assert!(!has_failed_lately(&failed, "0.2.0", DAY_ONE + DAY));
     assert!(!has_failed_lately(&Value::Null, "0.2.0", DAY_ONE));
     assert!(!has_failed_lately(&json!({ "ok": true, "time": DAY_ONE }), "0.2.0", DAY_ONE));
+}
+
+/// A version to try out, as it's published: marked as a prerelease, without the signature for updates.
+fn trial_release(version: &str) -> Value {
+    let mut release = release(version);
+    release["assets"].as_array_mut().unwrap().truncate(1);
+    release
+}
+
+/// "prerelease" is the channel of every copy, so that mark alone doesn't hold a version back.
+#[test]
+fn nobody_gets_a_version_to_try_out() {
+    let pick = |list: &Value, current| pick_release(list, current, "", true).map(|release| release.version);
+    let list = json!([trial_release("0.4.0-beta.1"), release("0.3.1"), release("0.3.0")]);
+    assert_eq!(pick(&list, "0.3.1"), None);
+    assert_eq!(pick(&list, "0.3.0").as_deref(), Some("0.3.1"));
+    // each of the two reasons is enough
+    assert_eq!(pick(&json!([release("0.4.0-beta.1"), release("0.3.1")]), "0.3.1"), None);
+    assert_eq!(pick(&json!([trial_release("0.4.0"), release("0.3.1")]), "0.3.1"), None);
+    // it doesn't hide the final version
+    let list = json!([release("0.4.0"), trial_release("0.4.0-beta.1"), release("0.3.1")]);
+    for current in ["0.3.1", "0.4.0-beta.1"] {
+        assert_eq!(pick(&list, current).as_deref(), Some("0.4.0"));
+    }
+    let list = json!([trial_release("0.4.0-beta.2"), trial_release("0.4.0-beta.1"), release("0.3.1")]);
+    assert_eq!(pick(&list, "0.4.0-beta.1"), None);
 }

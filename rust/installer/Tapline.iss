@@ -36,12 +36,14 @@ AppPublisher=Zehner Software
 AppPublisherURL=https://git.szehner.com/claude/tapline
 AppSupportURL=https://git.szehner.com/claude/tapline
 AppUpdatesURL=https://git.szehner.com/claude/tapline/releases
-VersionInfoVersion={#AppVer}
+; (without "-beta.1")
+#define Dash Pos("-", AppVer)
+VersionInfoVersion={#Dash ? Copy(AppVer, 1, Dash - 1) : AppVer}
 VersionInfoCompany=Zehner Software
 VersionInfoDescription={#Product} Setup
 VersionInfoCopyright=Zehner Software, GPL-3.0
 VersionInfoProductName={#Product}
-VersionInfoProductVersion={#AppVer}
+VersionInfoProductVersion={#Dash ? Copy(AppVer, 1, Dash - 1) : AppVer}
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 OutputDir={#OutDir}
@@ -81,7 +83,7 @@ Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: s
 
 #ifndef Trial
 [Run]
-Filename: "{app}\Tapline.exe"; Description: "Open Tapline"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Tapline.exe"; Description: "Open Tapline"; Flags: nowait postinstall skipifsilent; Check: IsWorking
 #endif
 
 [Code]
@@ -90,6 +92,8 @@ const
   Updater = 'TaplineUpdate';
   Rule = 'Tapline AirPlay Receiver';
   FailedInstall = 1603;
+  { the exit code if the new version was installed, but doesn't work; the updater then puts the old one back }
+  NotWorking = 20;
   RestartNeeded = 3010;
 
 function MsiEnumRelatedProducts(UpgradeCode: String; Reserved, Index: Cardinal; Product: String): Cardinal;
@@ -247,8 +251,86 @@ begin
   Result := not LeavesOutPlugin;
 end;
 
+{ Why a program of this version doesn't run on this PC, or nothing. An antivirus program may block it, also a moment
+  after its start, or it needs something that this Windows doesn't have. }
+function WhyNotRunning(Name, Path: String): String;
+var
+  Code: Integer;
+begin
+  Result := '';
+  if not Exec(Path, '--check', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    Result := Name + ' can''t be started: ' + SysErrorMessage(Code)
+  else if Code <> 0 then
+    Result := Format('%s doesn''t run (%.8x)', [Name, Code])
+  else
+  begin
+    Sleep(3000);
+    if not FileExists(Path) then
+      Result := Name + ' was removed at once';
+  end;
+  if Result <> '' then
+    Log(Result);
+end;
+
+function WhyNoneRuns(Folder: String): String;
+begin
+  Result := WhyNotRunning('Tapline.exe', Folder + '\Tapline.exe');
+  if Result = '' then
+    Result := WhyNotRunning('TaplineService.exe', Folder + '\TaplineService.exe');
+end;
+
+{ Tries the programs before anything is changed: the version that is installed keeps running if they don't work. }
+function WhyNotHere: String;
+begin
+  try
+    ExtractTemporaryFile('Tapline.exe');
+    ExtractTemporaryFile('TaplineService.exe');
+    Result := WhyNoneRuns(ExpandConstant('{tmp}'));
+  except
+    Result := GetExceptionMessage;
+    Log(Result);
+  end;
+  if Result <> '' then
+    Result := 'Tapline {#AppVer} doesn''t work on this PC, so nothing was changed.' + #13#10 + #13#10 + Result + #13#10 + #13#10 +
+      'If an antivirus program has blocked it, you find that in its history (Windows Security: ' +
+      'Protection history).';
+end;
+
+var
+  Problem: String;
+
+function IsWorking: Boolean;
+begin
+  Result := Problem = '';
+end;
+
+function GetCustomSetupExitCode: Integer;
+begin
+  Result := 0;
+  if not IsWorking then
+    Result := NotWorking;
+end;
+
+{ The same with the installed programs. }
+procedure CheckInstalled;
+begin
+  Problem := WhyNoneRuns(ExpandConstant('{app}'));
+  if IsWorking then
+    Exit;
+  { the updater puts the version from before back if there is no app }
+  if WizardSilent then
+    DeleteFile(ExpandConstant('{app}\Tapline.exe'))
+  else
+    MsgBox('Tapline {#AppVer} is installed, but it doesn''t work on this PC.' + #13#10 + #13#10 + Problem + #13#10 + #13#10 +
+      'If an antivirus program has blocked it, you find that in its history (Windows Security: Protection history). ' +
+      'You can run the installer of the version from before: your settings stay.', mbError, MB_OK);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  Result := WhyNotHere;
+  if Result <> '' then
+    Exit;
   StopPrograms;
   MovePluginAside(PluginDir(''));
   MovePluginAside(PluginDir('') + '\bin\64bit');
@@ -325,6 +407,7 @@ begin
     DelTree(PluginDir(''), True, True, True);
   if not WizardIsTaskSelected('signin') then
     RegDeleteValue(HKA, 'Software\Microsoft\Windows\CurrentVersion\Run', '{#Product}');
+  CheckInstalled;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
