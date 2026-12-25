@@ -25,7 +25,8 @@
 //   With `--queue` it's really played, as YouTube's are: the playlists on the phone, the parts from a small server
 //   here (`--serve`: its port), so the receiver needs it as its last argument:
 //   TaplineService --video-test FOLDER SECONDS http://127.0.0.1:5099
-//   (`--location URL`: another one, from the internet; `--watch SECONDS` and `--pause SECONDS`: longer)
+//   (`--insert-first`: a change of the quality in the other order; `--location URL`: another one, from the
+//   internet; `--watch SECONDS` and `--pause SECONDS`: longer)
 //   With `--screen` its sound (frames.aac) goes with the picture; without it that is silence.
 
 import {
@@ -1124,6 +1125,7 @@ async function playStream({ command, heard, seconds, time }) {
     };
     await insert("0F1E2D3C-AAAA-BBBB-CCCC-001122334457", 5);
     await state("playing");
+    await sleep(200);
     const first = await position();
     check(first.length > 50 && first.at >= 4 && first.at < 9, "the wrong place");
     await sleep(1000 * Number(option("--watch", 3)));
@@ -1142,6 +1144,30 @@ async function playStream({ command, heard, seconds, time }) {
     await state("playing");
     await sleep(2000);
     check((await position()).at > 41, "it doesn't go on after the jump");
+    // another quality: the phone takes the video away and gives it again, all at once. Told that it's over, it
+    // hangs up (seen with iOS 27.4 and YouTube)
+    const [old, next] = ["57", "59"].map((end) => ({ uuid: `0F1E2D3C-AAAA-BBBB-CCCC-0011223344${end}` }));
+    const place = (await position()).at;
+    states.length = 0;
+    const item = {
+        ...next, mediaType: "streaming", clientProcName: "YouTube", "Start-Position": time(place),
+        "Content-Location": option("--location", "mlhls://localhost/master.m3u8"),
+    };
+    const jump = { item: next, SeekID: 0, snapBehavior: 5, time: time(place), minSnapTime: time(place), maxSnapTime: time(place) };
+    const steps = [
+        { type: "removePlayQueueItem", item: old },
+        { type: "setRate", rate: 1.0 },
+        { type: "insertPlayQueueItem", item, metadata: { title: "x" } },
+        { type: "seek", kind: "request", messageID: ++number, ...jump },
+    ];
+    const isStopped = () => states.includes("playbackState/stopped");
+    if (has("--insert-first")) steps.unshift(steps.splice(2, 1)[0]);
+    await Promise.all(steps.map((step) => command(step)));
+    await until(() => isStopped() || (states.includes("playbackState/playing") && states.includes("seek/response")), "the video in another quality");
+    check(!isStopped(), "the receiver says that it's over, in the middle of a change: the phone hangs up");
+    const again = await position();
+    check(Math.abs(again.at - place) < 2 && again.state === "playing", "another place after the change");
+    states.length = 0;
     // another video
     await command({ type: "stop" });
     await state("stopped");

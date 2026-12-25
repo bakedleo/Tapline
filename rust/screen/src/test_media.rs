@@ -6,7 +6,14 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows_core::Result;
 
-pub const FPS: u32 = 25;
+pub const FPS: u32 = match option_env!("TEST_FPS") {
+    Some(text) => match text.as_bytes() {
+        b"30" => 30,
+        b"60" => 60,
+        _ => panic!("TEST_FPS: 30 or 60"),
+    },
+    None => 25,
+};
 pub const SOUND_RATE: u32 = 44100;
 pub const AAC_FRAME: usize = 1024;
 /// Length of the flash in pictures, and of the tone.

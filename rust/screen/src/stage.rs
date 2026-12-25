@@ -232,9 +232,9 @@ impl DerefMut for Taken {
 impl Drop for Taken {
     fn drop(&mut self) {
         if let Some(mut tools) = self.tools.take() {
-            // (the next one has it at once: it stays where it is, without this picture)
-            tools.renderer.forget();
+            // (if somebody else wants it, it stays where it is, with this picture until there is another one)
             if self.turn.is_mine() {
+                tools.renderer.forget();
                 tools.window.hide();
             }
             let mut state = self.turn.shared.lock();

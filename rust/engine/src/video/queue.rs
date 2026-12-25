@@ -20,6 +20,7 @@ use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// The controlType of the stream for videos (2 is for remote control messages).
@@ -39,6 +40,11 @@ const MAX_PLAYLISTS: u32 = 2;
 const MAX_QUESTIONS: usize = 8;
 /// So long a player waits for a playlist.
 const PLAYLIST_TIME: Duration = Duration::from_secs(20);
+/// So long after the current item was taken away the sender may give another one, before we say that it's over.
+/// For another quality YouTube takes the video away and gives it again; told "stopped", iOS hangs up.
+const GAP: f64 = 2.;
+/// Players which are ending at the same time. More: the queue waits for the first.
+const MAX_CLOSING: usize = 4;
 /// Not those of the requests on a reverse connection.
 const FIRST_REQUEST: u32 = 101;
 /// Each kind of message is written out so many times.
@@ -183,8 +189,15 @@ enum State {
     Idle,
     Loading,
     Ready,
+    /// the item was taken away, and there may be another one at once: until this time
+    Between(Deadline),
     Stopped,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Deadline(f64);
+
+impl Eq for Deadline {}
 
 /// The queue without its connection: messages go in, answers and news come out.
 pub struct Queue {
@@ -202,6 +215,8 @@ pub struct Queue {
     is_old: bool,
     /// a real one plays, else the clock pretends
     has_player: bool,
+    /// a player was opened and not closed
+    is_open: bool,
     is_waiting: bool,
     /// the languages the phone wants
     languages: Arc<Mutex<Vec<String>>>,
@@ -221,6 +236,7 @@ impl Default for Queue {
             last_request: FIRST_REQUEST - 1,
             is_old: false,
             has_player: false,
+            is_open: false,
             is_waiting: false,
             languages: Arc::default(),
             out: Vec::new(),
@@ -297,7 +313,7 @@ impl Queue {
 
     fn state_name(&self) -> &'static str {
         match self.state {
-            State::Loading => "loading",
+            State::Loading | State::Between(_) => "loading",
             State::Ready if self.is_waiting => "loading",
             State::Ready if self.clock.rate() > 0. => "playing",
             State::Ready => "paused",
@@ -316,9 +332,7 @@ impl Queue {
         self.questions.clear();
         self.clock = PretendClock::default();
         let Some(item) = self.items.front() else {
-            self.close();
-            self.state = State::Stopped;
-            return self.tell("playbackState", "stopped", []);
+            return self.stopped();
         };
         let (uuid, location, start) = (item.uuid.clone(), item.location.clone(), item.start);
         self.clock.seek(start, now);
@@ -331,6 +345,7 @@ impl Queue {
         );
         self.tell("playbackState", "loading", [("item", uuid)]);
         if self.has_player && !location.is_empty() {
+            self.is_open = true;
             self.out.push(Output::Open(location, Start { position: start, rate: self.rate, volume: 1. }));
         } else if location.is_empty() || !is_on_phone(&location) {
             self.ready(now);
@@ -341,9 +356,67 @@ impl Queue {
     }
 
     fn close(&mut self) {
-        if self.has_player {
+        if std::mem::take(&mut self.is_open) {
             self.out.push(Output::Close);
         }
+    }
+
+    fn stopped(&mut self) {
+        self.close();
+        self.state = State::Stopped;
+        self.tell("playbackState", "stopped", []);
+    }
+
+    /// Nothing is left in the queue. The last picture stays for the moment, without sound.
+    fn wait_for_another(&mut self, now: f64) {
+        self.state = State::Between(Deadline(now + GAP));
+        self.questions.clear();
+        self.is_waiting = false;
+        self.clock.set_rate(0., now);
+        if self.is_open {
+            self.out.push(Output::Rate(0.));
+        }
+    }
+
+    fn remove(&mut self, uuid: &str, now: f64) {
+        // (only the first one: the next may have the same)
+        let place = self.items.iter().position(|item| item.uuid == uuid);
+        if let Some(place) = place {
+            self.items.remove(place);
+        }
+        self.tell("notification", "itemRemoved", [("item", uuid_of(uuid))]);
+        if place != Some(0) {
+            return;
+        }
+        let is_over = !matches!(self.state, State::Loading | State::Ready);
+        if self.items.is_empty() && !is_over {
+            self.wait_for_another(now);
+        } else {
+            self.load("ReasonItemRemoved", now);
+        }
+    }
+
+    fn seek(&mut self, message: &Plist, now: f64) {
+        let uuid = message.get("item").get("uuid").as_str();
+        let wanted = ["time", "position"].iter().find_map(|key| seconds(message.get(key)));
+        let Some(position) = wanted.filter(|_| !self.items.is_empty()) else { return };
+        if !uuid.is_empty() && uuid != self.uuid() {
+            return self.say("VIDEO QUEUE: a jump in another item than the current one: left out".into());
+        }
+        // (while it's loading it begins there: neither the player nor we have said anything else yet)
+        if let Some(item) = self.items.front_mut() {
+            item.start = position;
+        }
+        if self.is_open {
+            self.out.push(Output::Seek(position));
+            // (from the end it goes back into the video)
+            if self.state == State::Stopped {
+                self.state = State::Ready;
+            }
+        }
+        self.clock.seek(position, now);
+        let more = [("position", time(position)), ("item", uuid_of(&self.uuid()))];
+        self.tell("notification", "timeJumped", more);
     }
 
     /// The player needs a playlist of the phone. The answer comes as [`Output::Give`] with this number.
@@ -371,6 +444,8 @@ impl Queue {
         let uuid = uuid_of(&self.uuid());
         match status.phase {
             Phase::Opening => {}
+            // (it has begun, but there isn't enough yet)
+            Phase::Ready if self.state == State::Loading && status.is_waiting => {}
             Phase::Ready if self.state == State::Loading => {
                 self.say("VIDEO QUEUE: the video plays".into());
                 self.state = State::Ready;
@@ -398,16 +473,11 @@ impl Queue {
 
     /// The playback is over, whoever wanted that.
     pub fn end(&mut self, now: f64) {
-        let was_playing = matches!(self.state, State::Loading | State::Ready);
         self.items.clear();
         self.questions.clear();
-        self.state = State::Stopped;
         self.is_waiting = false;
         self.clock.set_rate(0., now);
-        if was_playing {
-            self.close();
-        }
-        self.tell("playbackState", "stopped", []);
+        self.stopped();
     }
 
     fn at_end(&mut self, now: f64) {
@@ -453,6 +523,9 @@ impl Queue {
 
     /// Called often: what is due by the time.
     pub fn tick(&mut self, now: f64) {
+        if matches!(self.state, State::Between(Deadline(end)) if now >= end) {
+            self.stopped();
+        }
         let item = self.uuid();
         let mut unanswered = Vec::new();
         for question in self.questions.iter_mut().filter(|question| now >= question.next) {
@@ -590,19 +663,14 @@ impl Queue {
             "removePlayQueueItem" => {
                 let uuid = message.get("item").get("uuid").as_str();
                 let uuid = if uuid.is_empty() { message.get("uuid").as_str() } else { uuid };
-                let is_current = !self.items.is_empty() && self.uuid() == uuid;
-                self.items.retain(|item| item.uuid != uuid);
-                self.tell("notification", "itemRemoved", [("item", uuid_of(uuid))]);
-                if is_current {
-                    self.load("ReasonItemRemoved", now);
-                }
+                self.remove(uuid, now);
             }
             "setRate" => {
                 self.rate = message.get("rate").as_real().or(message.get("value").as_real()).unwrap_or(1.);
                 if !self.rate.is_finite() {
                     self.rate = 0.;
                 }
-                if self.has_player && self.state != State::Stopped {
+                if self.is_open && matches!(self.state, State::Loading | State::Ready) {
                     self.out.push(Output::Rate(self.rate.clamp(0., 4.)));
                 }
                 if self.state == State::Ready {
@@ -610,22 +678,7 @@ impl Queue {
                     self.tell_state(now);
                 }
             }
-            "seek" => {
-                let wanted = ["time", "position"].iter().find_map(|key| seconds(message.get(key)));
-                if let Some(position) = wanted {
-                    if self.has_player {
-                        self.out.push(Output::Seek(position));
-                        // (from the end it goes back into the video)
-                        if self.state == State::Stopped && !self.items.is_empty() {
-                            self.state = State::Ready;
-                        }
-                    }
-                    self.clock.seek(position, now);
-                    let item = uuid_of(&self.uuid());
-                    let more = [("position", time(position)), ("item", item)];
-                    self.tell("notification", "timeJumped", more);
-                }
-            }
+            "seek" => self.seek(message, now),
             "stop" => self.end(now),
             "setProperty" => {
                 for value in [message.get("value"), message.get("params"), message.get("selectedMediaArray")]
@@ -731,6 +784,8 @@ struct Worker {
     playing: Option<Playing>,
     inputs: SyncSender<Input>,
     player: Option<Box<dyn VideoPlayer>>,
+    /// the players from before, on their way out
+    closing: Vec<JoinHandle<()>>,
     turn: u64,
     volume: f64,
     /// who waits for a playlist
@@ -739,9 +794,23 @@ struct Worker {
 }
 
 impl Worker {
+    /// Ends the player, without waiting for it: the sender waits for answers.
+    fn close(&mut self) {
+        let Some(player) = self.player.take() else { return };
+        // (its sound ends at once)
+        player.set_rate(0.);
+        self.closing.retain(|thread| !thread.is_finished());
+        if self.closing.len() >= MAX_CLOSING {
+            let _ = self.closing.remove(0).join();
+        }
+        // (without a thread it goes here, with the closure)
+        let thread = std::thread::Builder::new().name("video end".into()).spawn(move || drop(player));
+        self.closing.extend(thread);
+    }
+
     fn open(&mut self, location: String, start: Start) {
-        // (the one before ends first: there is one window)
-        self.player = None;
+        // (the window goes from the one before to the new one, see the stage: only one has it)
+        self.close();
         let Some(playing) = &self.playing else { return };
         self.turn = playing.turn.fetch_add(1, AcqRel) + 1;
         (playing.take_over)();
@@ -780,7 +849,8 @@ impl Worker {
         // (the sender may open the event channel after the first command)
         for _ in 0..50 {
             if self.stop.load(Acquire) {
-                break;
+                let text = "the sender has ended the stream for videos";
+                return Err(io::Error::new(io::ErrorKind::ConnectionAborted, text));
             }
             if let Some(channel) = current(&self.channel) {
                 return channel.send(path, stream, content_type, body);
@@ -798,7 +868,7 @@ impl Worker {
         match output {
             Output::Log(text) => self.reporter.say(text),
             Output::Open(location, start) => self.open(location, start),
-            Output::Close => self.player = None,
+            Output::Close => self.close(),
             Output::Rate(rate) => {
                 if let Some(player) = &self.player {
                     player.set_rate(rate);
@@ -853,6 +923,12 @@ impl Worker {
         }
     }
 
+    fn put_all_out(&mut self) {
+        for output in self.queue.take_output() {
+            self.put_out(output);
+        }
+    }
+
     fn run(mut self, inputs: &std::sync::mpsc::Receiver<Input>) {
         let start = Instant::now();
         let now = || start.elapsed().as_secs_f64();
@@ -873,14 +949,17 @@ impl Worker {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
+            // (first a new player, if there is one: else the old one would speak for the new item)
+            self.put_all_out();
             self.watch(now());
             self.queue.tick(now());
-            for output in self.queue.take_output() {
-                self.put_out(output);
-            }
+            self.put_all_out();
         }
         self.askers.clear();
-        self.player = None;
+        self.close();
+        for thread in self.closing.drain(..) {
+            let _ = thread.join();
+        }
         self.reporter.say(format!(
             "video queue: over. The sender said: {}. We told: {}",
             self.received.summary(),
@@ -916,6 +995,7 @@ impl VideoQueue {
             playing,
             inputs: inputs.clone(),
             player: None,
+            closing: Vec::new(),
             turn: 0,
             volume: 0.,
             askers: Vec::new(),
@@ -1104,6 +1184,119 @@ mod tests {
         assert_eq!(names(&mut queue), ["error ", "playbackState stopped", "close"]);
     }
 
+    fn uuid_item(uuid: &str, start: f64) -> Plist {
+        let mut message = insert(MASTER);
+        let mut item = message.get("item").clone();
+        item.set("uuid", uuid);
+        item.set("Start-Position", time(start));
+        message.set("item", item);
+        message
+    }
+
+    fn about(kind: &str, uuid: &str) -> Plist {
+        Plist::dict([("type", kind.into()), ("item", uuid_of(uuid))])
+    }
+
+    fn jump(uuid: &str, to: f64) -> Plist {
+        let mut message = about("seek", uuid);
+        message.set("kind", "request");
+        message.set("messageID", 26);
+        message.set("time", time(to));
+        message
+    }
+
+    const READY: Status =
+        Status { phase: Phase::Ready, position: 30., duration: Some(100.), is_waiting: false };
+
+    /// One that plays the item "A".
+    fn playing() -> Queue {
+        let mut queue = Queue { has_player: true, ..Queue::default() };
+        queue.message(&uuid_item("A", 0.), 0.);
+        queue.player(&READY, 1.);
+        names(&mut queue);
+        queue
+    }
+
+    /// What YouTube does for another quality.
+    #[test]
+    fn another_quality() {
+        let mut queue = playing();
+        queue.message(&about("removePlayQueueItem", "A"), 2.);
+        assert_eq!(names(&mut queue), ["notification itemRemoved", "rate 0"]);
+        assert_eq!(queue.info(2.).get("playbackState").as_str(), "loading");
+        // the old player says something, and time goes by
+        queue.player(&READY, 2.1);
+        queue.tick(2. + GAP - 0.1);
+        queue.message(&Plist::dict([("type", "setRate".into()), ("rate", 1.0.into())]), 3.);
+        assert!(names(&mut queue).is_empty());
+        queue.message(&uuid_item("B", 30.), 3.);
+        let open = format!("open {MASTER} at 30");
+        assert_eq!(names(&mut queue), ["notification currentItemChanged", "playbackState loading", &*open]);
+        // while it's loading
+        queue.message(&jump("B", 31.), 3.);
+        assert_eq!(names(&mut queue), ["seek 31", "notification timeJumped", "seek response"]);
+        assert_eq!(queue.clock.position(3.), 31.);
+        // one for the old item: only answered
+        queue.message(&jump("A", 5.), 3.);
+        assert_eq!(names(&mut queue), ["seek response"]);
+        assert_eq!(queue.clock.position(3.), 31.);
+        queue.player(&Status { is_waiting: true, ..READY }, 3.5);
+        assert!(names(&mut queue).is_empty());
+        queue.player(&READY, 4.);
+        assert_eq!(names(&mut queue).iter().filter(|name| name.starts_with("playback")).count(), 1);
+        queue.tick(20.);
+        assert_eq!(queue.state_name(), "playing");
+    }
+
+    #[test]
+    fn another_quality_the_other_way_round() {
+        let mut queue = playing();
+        queue.message(&uuid_item("B", 30.), 2.);
+        // (one that isn't the current one yet)
+        queue.message(&jump("B", 31.), 2.);
+        assert_eq!(names(&mut queue), ["seek response"]);
+        queue.message(&about("removePlayQueueItem", "A"), 2.);
+        let told = names(&mut queue);
+        assert_eq!(told[0], "notification itemRemoved");
+        assert_eq!(*told.last().unwrap(), format!("open {MASTER} at 30"));
+        assert!(!told.contains(&"playbackState stopped".into()));
+
+        // one that isn't the current one, and one nobody knows
+        let mut queue = playing();
+        queue.message(&uuid_item("B", 30.), 2.);
+        for uuid in ["B", "C"] {
+            queue.message(&about("removePlayQueueItem", uuid), 2.);
+            assert_eq!(names(&mut queue), ["notification itemRemoved"]);
+        }
+        assert_eq!((queue.items.len(), queue.state_name()), (1, "playing"));
+        // the same item again
+        queue.message(&uuid_item("A", 30.), 2.);
+        queue.message(&about("removePlayQueueItem", "A"), 2.);
+        assert_eq!(names(&mut queue).last().unwrap(), &format!("open {MASTER} at 30"));
+    }
+
+    #[test]
+    fn nothing_comes_after_the_item() {
+        let mut queue = playing();
+        queue.message(&about("removePlayQueueItem", "A"), 2.);
+        names(&mut queue);
+        queue.message(&jump("A", 5.), 2.);
+        assert_eq!(names(&mut queue), ["seek response"]);
+        queue.tick(2. + GAP);
+        assert_eq!(names(&mut queue), ["close", "playbackState stopped"]);
+        // "stop" doesn't wait, and what has ended is over at once
+        let mut queue = playing();
+        queue.message(&about("removePlayQueueItem", "A"), 2.);
+        names(&mut queue);
+        queue.message(&Plist::dict([("type", "stop".into())]), 2.);
+        assert_eq!(names(&mut queue), ["close", "playbackState stopped"]);
+        let mut queue = playing();
+        queue.player(&Status { phase: Phase::Ended, ..READY }, 2.);
+        names(&mut queue);
+        queue.message(&about("removePlayQueueItem", "A"), 2.);
+        assert_eq!(names(&mut queue), ["notification itemRemoved", "close", "playbackState stopped"]);
+    }
+
     #[test]
     fn asks_in_every_way() {
         let mut queue = Queue::default();
@@ -1162,7 +1355,8 @@ mod tests {
             playlist(101, "#EXTM3U\n#EXTINF:1e308,\nmlhls://a/b\n"),
             Plist::dict([("type", "setRate".into()), ("rate", f64::NAN.into())]),
             Plist::dict([("type", "seek".into()), ("kind", "request".into()), ("time", time(1e6))]),
-            Plist::dict([("type", "removePlayQueueItem".into()), ("item", uuid_of("ITEM"))]),
+            about("removePlayQueueItem", "ITEM"),
+            jump("ITEM", 3.),
             Plist::dict([("type", "playbackInfo".into()), ("kind", "request".into())]),
             Plist::dict([("type", "stop".into())]),
         ];

@@ -4,7 +4,7 @@
 
 use crate::stage::{Stage, Taken, Turn};
 use crate::{Libraries, Log};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -88,6 +88,8 @@ struct Control {
     changed: Condvar,
     status: Mutex<Status>,
     has_frame: AtomicBool,
+    /// how many the player had
+    pictures: AtomicU32,
     has_ended: AtomicBool,
     failure: Mutex<Option<String>>,
 }
@@ -135,6 +137,7 @@ impl Player {
                 size: (0, 0),
             }),
             has_frame: AtomicBool::new(false),
+            pictures: AtomicU32::new(0),
             has_ended: AtomicBool::new(false),
             failure: Mutex::default(),
         });
@@ -147,7 +150,8 @@ impl Player {
                 source.end();
                 let mut status = lock(&control.status);
                 status.is_waiting = false;
-                if let Err(e) = result {
+                let is_wanted = !lock(&control.wishes).is_over;
+                if let Err(e) = result.or_else(|e| if is_wanted { Err(e) } else { Ok(()) }) {
                     let text = lock(&control.failure).take().unwrap_or_else(|| e.to_string());
                     log(format!("PROBLEM: the video can't be played: {text}"));
                     status.phase = Phase::Failed(text);
@@ -304,6 +308,7 @@ fn open(control: &Arc<Control>, source: &Arc<dyn Source>) -> Result<Running> {
         let control = Arc::downgrade(control);
         move |_, _| {
             if let Some(control) = control.upgrade() {
+                control.pictures.fetch_add(1, Relaxed);
                 control.has_frame.store(true, Release);
                 control.changed.notify_all();
             }
@@ -377,6 +382,8 @@ fn play(control: &Arc<Control>, source: &Arc<dyn Source>, turn: Turn, log: &Log)
     let (mut frames, mut copies, mut longest_copy) = (0u32, Duration::ZERO, Duration::ZERO);
     let mut next_status = Instant::now();
     let mut waited = 0;
+    // seconds of the video that were played, and where it was last
+    let (mut played, mut last) = (0., None);
     let mut was_waiting = false;
     let end = loop {
         let seek = {
@@ -478,6 +485,10 @@ fn play(control: &Arc<Control>, source: &Arc<dyn Source>, turn: Turn, log: &Log)
         let ahead = lock(&control.wishes).seek;
         let position = session.Position()?.duration as f64 / TICKS;
         source.at(ahead.unwrap_or(position));
+        if picture.is_some() {
+            let step = position - last.replace(position).unwrap_or(position);
+            played += if (0. ..2.).contains(&step) { step } else { 0. };
+        }
         let mut status = lock(&control.status);
         status.position = ahead.unwrap_or(position);
         status.duration = Some(duration).filter(|duration| *duration > 0. && !is_live);
@@ -493,7 +504,9 @@ fn play(control: &Arc<Control>, source: &Arc<dyn Source>, turn: Turn, log: &Log)
     };
     let mean = copies.as_secs_f64() * 1000. / f64::from(frames.max(1));
     log(format!(
-        "video: {end}. {frames} pictures shown, {mean:.1} ms each on average, {} ms at most; it had to wait for more {waited} times",
+        "video: {end}. {played:.1} seconds of it were played: {} pictures came ({:.1} per second), {frames} shown, {mean:.1} ms each on average, {} ms at most; it had to wait for more {waited} times",
+        control.pictures.load(Relaxed),
+        f64::from(control.pictures.load(Relaxed)) / f64::max(played, 0.1),
         longest_copy.as_millis()
     ));
     lock(&control.status).phase = Phase::Closed;

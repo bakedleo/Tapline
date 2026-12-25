@@ -328,7 +328,9 @@ impl Master {
             .variants
             .iter()
             .map(|variant| {
-                variant.size.map_or("no size".into(), |(width, height)| format!("{width}x{height}"))
+                let size =
+                    variant.size.map_or("no size".into(), |(width, height)| format!("{width}x{height}"));
+                size + &variant.frame_rate.map_or(String::new(), |rate| format!(" at {rate:.0}"))
             })
             .collect();
         let left_out: Vec<String> = self.left_out.iter().map(|(kind, n)| format!("{n} x {kind}")).collect();
