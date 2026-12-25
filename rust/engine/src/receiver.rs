@@ -27,7 +27,10 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
-const PORTS: std::ops::RangeInclusive<u16> = 5000..=6000;
+/// A build with another name (see `edition.rs` of tapline-ipc) has others: a simulated sender of a test mustn't
+/// reach the Tapline that is installed on the same PC, nor the other way round.
+const PORTS: std::ops::RangeInclusive<u16> =
+    if option_env!("TAPLINE_TEST_PRODUCT").is_some() { 17000..=17100 } else { 5000..=6000 };
 const MAX_CONNECTIONS: usize = 16;
 const MAX_CONNECTIONS_PER_ADDRESS: usize = 6;
 /// An app with a video has several at the same time.
