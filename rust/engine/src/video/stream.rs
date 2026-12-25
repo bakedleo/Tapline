@@ -86,6 +86,8 @@ struct Lists {
     known: Vec<Option<Arc<Media>>>,
     /// for the log: what was written about each already
     told: Vec<bool>,
+    /// the first one with sound only; 0: the sound is in all of them
+    first_sound: usize,
 }
 
 /// Where the playback is.
@@ -166,6 +168,7 @@ impl Stream {
                     if languages.is_empty() { "" } else { ", in the language the phone wants" }
                 ));
                 lists.addresses = master.addresses();
+                lists.first_sound = master.first_sound();
                 lists.known = vec![None; lists.addresses.len()];
                 lists.told = vec![false; lists.addresses.len()];
                 Ok((format!("{BASE}main.m3u8"), master.text().into_bytes()))
@@ -282,6 +285,14 @@ impl Stream {
                 }
             })
             .ok()
+    }
+
+    /// The number of the playlist of this part, if the sound that is heard is in it.
+    pub fn sound_list(&self, address: &str) -> Option<usize> {
+        match hls::wanted(address)? {
+            Wanted::Segment(playlist, _) if playlist >= lock(&self.lists).first_sound => Some(playlist),
+            _ => None,
+        }
     }
 
     pub fn end(&self) {

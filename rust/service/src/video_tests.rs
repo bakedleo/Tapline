@@ -21,7 +21,10 @@ struct Setting {
     _server: RpcServer,
     app: Option<RpcClient>,
     starts: Receiver<String>,
+    heard: Heard,
 }
+
+type Heard = Arc<Mutex<Vec<Option<(Vec<f32>, u32)>>>>;
 
 impl Setting {
     fn new(name: &str) -> Self {
@@ -34,12 +37,17 @@ impl Setting {
             assert_eq!((method, &params["process"]), ("video.start", &json!(std::process::id())));
             let _ = sender.send(params["pipe"].as_str().unwrap().to_owned());
         });
+        let heard = Heard::default();
         let host = ReceiverVideo {
             program: program.clone(),
             receiver: "abc".into(),
             device: Box::new(|| "speakers".into()),
+            copy: Arc::new({
+                let heard = heard.clone();
+                move |sound| lock(&heard).push(sound.map(|(samples, rate, _)| (samples.to_vec(), rate)))
+            }),
         };
-        Self { program, host, _server: server, app: Some(app.unwrap()), starts }
+        Self { program, host, _server: server, app: Some(app.unwrap()), starts, heard }
     }
 
     fn register(&self) {
@@ -241,4 +249,28 @@ fn the_sound_of_a_screen() {
     until("the silence", || info.gain.get() == 0.);
     drop((screen, player));
     assert_eq!(info.gain.get(), 1.);
+}
+
+#[test]
+fn the_sound_of_a_video() {
+    let setting = Setting::new("sound-copy");
+    setting.register();
+    let player = setting.open("mlhls://localhost/a").unwrap();
+    let mut program = setting.program();
+    let Some(ToVideo::Open { id, .. }) = program.hear() else { panic!() };
+    let say = |id, due| program.say(&FromVideo::Sound { id, due, rate: 44100, samples: vec![0.5; 4] });
+    let now = local_time_ns();
+    say(id, now + 50_000_000);
+    // somebody else's, and one from another time
+    say(id + 1, now);
+    say(id, now - 60_000_000_000);
+    program.say(&FromVideo::Flush { id });
+    until("sound", || lock(&setting.heard).len() >= 2);
+    assert_eq!(*lock(&setting.heard), [Some((vec![0.5; 4], 44100)), None]);
+    // at the end nothing is left
+    drop(player);
+    assert_eq!(lock(&setting.heard).len(), 3);
+    say(id, now);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(lock(&setting.heard).len(), 3);
 }

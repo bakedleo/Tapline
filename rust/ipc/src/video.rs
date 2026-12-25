@@ -6,7 +6,7 @@
 //! A message: the length of the rest (4 bytes), its kind (1 byte), its fields. Numbers have the lowest byte first.
 
 /// Both sides are of the same version, except for a moment during an update: then there is no video.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 pub const MAX_PLAYLIST: usize = 4 * 1024 * 1024;
@@ -18,6 +18,8 @@ const MAX_LANGUAGE: usize = 35;
 const MAX_DEVICE: usize = 400;
 /// In bytes: 60 letters of any kind.
 pub const MAX_NAME: usize = 240;
+/// Numbers of a piece of sound, for two channels.
+pub const MAX_SOUND: usize = 8192;
 /// So much the other fields of a message take at most.
 const FIELDS: usize = 64;
 /// kind and length
@@ -139,6 +141,18 @@ pub enum FromVideo {
         id: u32,
         gain: f64,
     },
+    /// The sound of a video for OBS: the player plays the video by itself, this is a copy. `due`: when the
+    /// first sample is heard, on the clock of the PC in nanoseconds; two channels, from -4 to 4.
+    Sound {
+        id: u32,
+        due: i64,
+        rate: u32,
+        samples: Vec<f32>,
+    },
+    /// What isn't due yet isn't heard any more.
+    Flush {
+        id: u32,
+    },
 }
 
 pub trait Message: Sized {
@@ -242,6 +256,8 @@ impl<'a> Reader<'a> {
 }
 
 const MAX_RATE: f64 = 16.;
+/// Of sound, per second.
+const RATES: std::ops::RangeInclusive<u32> = 7000..=192_000;
 
 impl Message for ToVideo {
     fn limit(kind: u8) -> Option<usize> {
@@ -324,9 +340,10 @@ impl Message for ToVideo {
 impl Message for FromVideo {
     fn limit(kind: u8) -> Option<usize> {
         let data = match kind {
-            1 | 2 | 4 | 6 => 0,
+            1 | 2 | 4 | 6 | 8 => 0,
             3 => MAX_ADDRESS,
             5 => MAX_LINE,
+            7 => 4 * MAX_SOUND,
             _ => return None,
         };
         Some(FIELDS + data)
@@ -355,6 +372,12 @@ impl Message for FromVideo {
                 out.kind(5).data(&text.as_bytes()[..end.unwrap_or(0)])
             }
             Self::Gain { id, gain } => out.kind(6).u32(*id).f64(*gain),
+            Self::Sound { id, due, rate, samples } => {
+                let samples = &samples[..samples.len().min(MAX_SOUND)];
+                let data: Vec<u8> = samples.iter().flat_map(|value| value.to_le_bytes()).collect();
+                out.kind(7).u32(*id).i64(*due).u32(*rate).data(&data)
+            }
+            Self::Flush { id } => out.kind(8).u32(*id),
         };
     }
 
@@ -382,6 +405,18 @@ impl Message for FromVideo {
             4 => Self::Gone { id: fields.u32()? },
             5 => Self::Log { text: fields.text(MAX_LINE)? },
             6 => Self::Gain { id: fields.u32()?, gain: fields.number(1.)? },
+            7 => {
+                let (id, due, rate) = (fields.u32()?, fields.i64()?, fields.u32()?);
+                let (values, rest) = fields.data(4 * MAX_SOUND)?.as_chunks();
+                let samples: Vec<f32> = values.iter().map(|value| f32::from_le_bytes(*value)).collect();
+                // (what isn't a number is out of every range)
+                let is_fine = samples.iter().all(|value| (-4. ..=4.).contains(value));
+                if !is_fine || !rest.is_empty() || values.len() % 2 != 0 || !RATES.contains(&rate) {
+                    return Err(Broken);
+                }
+                Self::Sound { id, due, rate, samples }
+            }
+            8 => Self::Flush { id: fields.u32()? },
             _ => return Err(Broken),
         })
     }
@@ -481,6 +516,8 @@ mod tests {
             FromVideo::Gone { id: 3 },
             FromVideo::Log { text: "a line".into() },
             FromVideo::Gain { id: 3, gain: 0.5 },
+            FromVideo::Sound { id: 3, due: -7, rate: 44100, samples: vec![0.5, -1.] },
+            FromVideo::Flush { id: 3 },
         ]
     }
 
@@ -518,7 +555,7 @@ mod tests {
         for (length, kind) in [(u32::MAX, 3), (100, 5), (0, 1), (10, 0), (10, 10), (MAX_FRAME as u32, 2)] {
             assert_eq!(first::<ToVideo>(&head(length, kind)), Err(Broken), "{length} {kind}");
         }
-        for (length, kind) in [(MAX_FRAME as u32, 5), (10_000, 3), (0, 1), (10, 7), (100, 6)] {
+        for (length, kind) in [(MAX_FRAME as u32, 5), (10_000, 3), (0, 1), (40_000, 7), (100, 6), (10, 9)] {
             assert_eq!(first::<FromVideo>(&head(length, kind)), Err(Broken), "{length} {kind}");
         }
         // numbers which aren't any, or too large
@@ -534,6 +571,15 @@ mod tests {
         }
         for gain in [f64::NAN, -0.1, 1.1] {
             assert_eq!(first::<FromVideo>(&FromVideo::Gain { id: 1, gain }.to_bytes()), Err(Broken));
+        }
+        let sound = |rate, samples| FromVideo::Sound { id: 1, due: 0, rate, samples }.to_bytes();
+        for bytes in [
+            sound(0, vec![0.; 2]),
+            sound(48000, vec![0.; 3]),
+            sound(48000, vec![f32::NAN, 0.]),
+            sound(48000, vec![0., 5.]),
+        ] {
+            assert_eq!(first::<FromVideo>(&bytes), Err(Broken));
         }
         let long = ToVideo::Screen { id: 1, name: "x".repeat(MAX_NAME + 1) };
         assert_eq!(first::<ToVideo>(&long.to_bytes()), Err(Broken));

@@ -7,6 +7,7 @@ use tapline_engine::video::log::{Reporter, TestLog};
 use tapline_engine::video::screen::{ScreenHost, ScreenInfo, ScreenSink};
 use tapline_engine::video::stream::{self, Stream, Video, VideoHost, VideoPlayer};
 use tapline_screen::player::{self, Player, Source};
+use tapline_screen::sound::Sink;
 use tapline_screen::stage::Stage;
 use tapline_screen::window::Desk;
 use tapline_screen::{Log, Screen};
@@ -34,6 +35,10 @@ impl Source for Parts {
 
     fn get(&self, address: &str) -> Option<Vec<u8>> {
         self.0.get(address)
+    }
+
+    fn sound_list(&self, address: &str) -> Option<usize> {
+        self.0.sound_list(address)
     }
 
     fn at(&self, seconds: f64) {
@@ -98,11 +103,12 @@ impl Windows {
         video: Video,
         start: stream::Start,
         device: String,
+        sink: Option<Sink>,
     ) -> Option<Played> {
         let name = or(&video.name, "Video");
         let stream = Stream::new(video, self.fetcher.clone(), reporter.clone());
-        let start =
-            player::Start { position: start.position, rate: start.rate, volume: start.volume, name, device };
+        let stream::Start { position, rate, volume } = start;
+        let start = player::Start { position, rate, volume, name, device, sink };
         Player::open(&self.stage, Arc::new(Parts(stream)), &start, log_to(reporter, "VIDEO"))
             .inspect_err(|e| reporter.say(format!("PROBLEM: no thread for the video: {e}")))
             .ok()
@@ -119,7 +125,7 @@ impl Windows {
 
 impl VideoHost for Windows {
     fn open(&self, reporter: &Reporter, video: Video, start: stream::Start) -> Option<Box<dyn VideoPlayer>> {
-        Some(Box::new(self.play(reporter, video, start, String::new())?))
+        Some(Box::new(self.play(reporter, video, start, String::new(), None)?))
     }
 }
 

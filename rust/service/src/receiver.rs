@@ -320,6 +320,19 @@ impl Live {
     }
 }
 
+impl Live {
+    fn take_pcm(&self, samples: &[f32], sample_rate: u32, due_ns: i64) {
+        self.feed.set_sender_volume(self.volume.load(Relaxed));
+        self.feed.process(samples, sample_rate, 2, due_ns);
+        let peak = samples.iter().fold(0f32, |peak, sample| peak.max(sample.abs()));
+        // the meter shows what the speakers play
+        self.speaker_peak.add(peak * self.speaker_gain());
+        if peak > 0. {
+            self.last_audio_ns.store(local_time_ns(), Relaxed);
+        }
+    }
+}
+
 impl AudioHost for Live {
     fn speaker_gain(&self) -> f32 {
         let speakers = lock(&self.speakers);
@@ -333,14 +346,8 @@ impl AudioHost for Live {
     }
 
     fn on_pcm(&self, samples: &[f32], sample_rate: u32, due_ns: i64) {
-        self.feed.set_sender_volume(self.volume.load(Relaxed));
-        self.feed.process(samples, sample_rate, 2, due_ns);
-        let peak = samples.iter().fold(0f32, |peak, sample| peak.max(sample.abs()));
-        // the meter shows what the speakers play
-        self.speaker_peak.add(peak * self.speaker_gain());
-        if peak > 0. {
-            self.last_audio_ns.store(local_time_ns(), Relaxed);
-        }
+        self.feed.set_timed(false);
+        self.take_pcm(samples, sample_rate, due_ns);
     }
 
     fn on_flush(&self) {
@@ -491,6 +498,7 @@ impl Receiver {
             has_video: AtomicBool::new(has_video),
         };
         let speakers = live.speakers.clone();
+        let live = Arc::new(live);
         let video = ReceiverVideo {
             program,
             receiver: id.clone(),
@@ -498,12 +506,23 @@ impl Receiver {
                 "default" => String::new(),
                 device => device.into(),
             }),
+            copy: Arc::new({
+                let live = Arc::downgrade(&live);
+                move |sound| match (live.upgrade(), sound) {
+                    (Some(live), Some((samples, rate, due_ns))) => {
+                        live.feed.set_timed(true);
+                        live.take_pcm(samples, rate, due_ns);
+                    }
+                    (Some(live), None) => live.feed.flush(),
+                    _ => {}
+                }
+            }),
         };
         Ok(Self {
             id,
             video: Arc::new(video),
             entry: Mutex::new(entry),
-            live: Arc::new(live),
+            live,
             running: Mutex::default(),
             restart: AtomicBool::new(true),
             seeking: Mutex::default(),

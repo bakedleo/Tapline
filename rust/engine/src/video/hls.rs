@@ -280,6 +280,11 @@ impl Master {
         self.variants.iter().map(|variant| variant.url.clone()).chain(sounds).collect()
     }
 
+    /// The number of the first playlist with sound only; 0: there is none, the sound is with the pictures.
+    pub fn first_sound(&self) -> usize {
+        if self.renditions.iter().any(|rendition| rendition.url.is_some()) { self.variants.len() } else { 0 }
+    }
+
     /// For the player: "p0", "p1" and so on are the media playlists.
     pub fn text(&self) -> String {
         let mut out = String::from("#EXTM3U\n#EXT-X-VERSION:4\n");

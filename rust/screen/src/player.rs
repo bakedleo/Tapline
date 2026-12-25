@@ -2,6 +2,7 @@
 //! a [`Source`], never from the network, and draws into the window of the [`Stage`]. The sound goes to the
 //! device it is told, or to the default one.
 
+use crate::sound::{Clock, Copy, Sink};
 use crate::stage::{Stage, Taken, Turn};
 use crate::{Libraries, Log};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::*};
@@ -44,6 +45,11 @@ pub trait Source: Send + Sync {
 
     /// What is at an address of the playlists. It may take its time; None: there is nothing.
     fn get(&self, address: &str) -> Option<Vec<u8>>;
+
+    /// The number of the playlist this part belongs to, if the sound that is heard is in it.
+    fn sound_list(&self, _address: &str) -> Option<usize> {
+        None
+    }
 
     /// The playback is there, in seconds: often while it goes on, and at once after a jump.
     fn at(&self, _seconds: f64) {}
@@ -121,6 +127,8 @@ pub struct Start {
     pub name: String,
     /// The id of the output, as the Core Audio functions have it. Empty: the default one.
     pub device: String,
+    /// gets the sound, too, without the volume
+    pub sink: Option<Sink>,
 }
 
 impl Player {
@@ -150,8 +158,10 @@ impl Player {
         let turn = stage.ask(&start.name);
         let thread = std::thread::Builder::new().name("video player".into()).spawn({
             let (control, source, device) = (control.clone(), source.clone(), start.device.clone());
+            let sink = start.sink.clone();
             move || {
-                let result = play(&control, &source, &device, turn, &log);
+                let sound = sink.and_then(|sink| Copy::new(sink, log.clone()).ok()).map(Arc::new);
+                let result = play(&control, &source, &device, sound, turn, &log);
                 source.end();
                 let mut status = lock(&control.status);
                 status.is_waiting = false;
@@ -224,6 +234,7 @@ fn failed(text: impl Into<String>) -> Error {
 #[implement(IHttpFilter, IClosable)]
 struct Answers {
     source: Arc<dyn Source>,
+    sound: Option<Arc<Copy>>,
     requests: Arc<AtomicUsize>,
 }
 
@@ -255,12 +266,16 @@ fn content_type(data: &[u8]) -> &'static str {
 
 fn respond(
     source: &Arc<dyn Source>,
+    sound: Option<&Copy>,
     request: &HttpRequestMessage,
     is_possible: bool,
 ) -> Result<HttpResponseMessage> {
     let address = request.RequestUri()?.AbsoluteUri()?.to_string_lossy();
     let data = if is_possible { source.get(&address) } else { None };
     let Some(data) = data else { return HttpResponseMessage::Create(HttpStatusCode::NotFound) };
+    if let Some((sound, list)) = sound.zip(source.sound_list(&address)) {
+        sound.part(list, &data);
+    }
     let content = HttpBufferContent::CreateFromBuffer(&buffer(&data)?)?;
     let kind = content_type(&data);
     content.Headers()?.TryAppendWithoutValidation(&HSTRING::from("Content-Type"), &HSTRING::from(kind))?;
@@ -276,12 +291,12 @@ impl IHttpFilter_Impl for Answers_Impl {
         request: Ref<HttpRequestMessage>,
     ) -> Result<IAsyncOperationWithProgress<HttpResponseMessage, HttpProgress>> {
         let request = request.ok()?.clone();
-        let source = self.source.clone();
+        let (source, sound) = (self.source.clone(), self.sound.clone());
         let is_possible = self.requests.fetch_add(1, AcqRel) < MAX_REQUESTS;
         let counted = Request(self.requests.clone());
         Ok(IAsyncOperationWithProgress::spawn(move || {
             let _counted = counted;
-            respond(&source, &request, is_possible)
+            respond(&source, sound.as_deref(), &request, is_possible)
         }))
     }
 }
@@ -292,13 +307,19 @@ fn output(device: &str) -> Result<DeviceInformation> {
     DeviceInformation::CreateFromIdAsync(&HSTRING::from(id))?.join()
 }
 
-fn open(control: &Arc<Control>, source: &Arc<dyn Source>, device: &str, log: &Log) -> Result<Running> {
+fn open(
+    control: &Arc<Control>,
+    source: &Arc<dyn Source>,
+    device: &str,
+    sound: Option<Arc<Copy>>,
+    log: &Log,
+) -> Result<Running> {
     let (address, text) = source.first().map_err(failed)?;
     let stream = InMemoryRandomAccessStream::new()?;
     stream.WriteAsync(&buffer(&text)?)?.join()?;
     stream.Seek(0)?;
     let kind = HSTRING::from(PLAYLIST_TYPE);
-    let answers: IHttpFilter = Answers { source: source.clone(), requests: Arc::default() }.into();
+    let answers: IHttpFilter = Answers { source: source.clone(), sound, requests: Arc::default() }.into();
     let client = HttpClient::Create(&answers)?;
     let input = stream.GetInputStreamAt(0)?;
     let uri = Uri::CreateUri(&HSTRING::from(address))?;
@@ -387,11 +408,26 @@ fn canvas(stage: &mut Taken, size: (u32, u32)) -> Result<Picture> {
     Ok(Picture { size, surface: surface.cast()? })
 }
 
-fn play(control: &Arc<Control>, source: &Arc<dyn Source>, device: &str, turn: Turn, log: &Log) -> Result<()> {
+/// How much later the times in the stream are than those of the player, in microseconds.
+fn distance(media: &AdaptiveMediaSource) -> Option<i64> {
+    let times = media.GetCorrelatedTimes().ok()?;
+    let position = times.Position().ok()?.Value().ok()?.duration;
+    let time = times.PresentationTimeStamp().ok()?.Value().ok()?.duration;
+    Some((time - position) / 10)
+}
+
+fn play(
+    control: &Arc<Control>,
+    source: &Arc<dyn Source>,
+    device: &str,
+    sound: Option<Arc<Copy>>,
+    turn: Turn,
+    log: &Log,
+) -> Result<()> {
     let _libraries = Libraries::start()?;
     let begin = Instant::now();
     let mut stage = turn.take()?;
-    let running = open(control, source, device, log)?;
+    let running = open(control, source, device, sound.clone(), log)?;
     let (player, media) = (&running.0, &running.1);
     let session = player.PlaybackSession()?;
     let (mut rate, mut volume) = (0., -1.);
@@ -402,6 +438,7 @@ fn play(control: &Arc<Control>, source: &Arc<dyn Source>, device: &str, turn: Tu
     // seconds of the video that were played, and where it was last
     let (mut played, mut last) = (0., None);
     let mut was_waiting = false;
+    let mut to_stream = None;
     let end = loop {
         let seek = {
             let wishes = lock(&control.wishes);
@@ -484,10 +521,19 @@ fn play(control: &Arc<Control>, source: &Arc<dyn Source>, device: &str, turn: Tu
         } else if stage.window.take_dirty() {
             stage.draw()?;
         }
+        if let Some(sound) = &sound {
+            // (often: it's the clock for somebody else)
+            let is_playing = rate > 0. && session.PlaybackState()? == MediaPlaybackState::Playing;
+            let time = session.Position()?.duration / 10;
+            let at = Instant::now();
+            let clock = to_stream.filter(|_| is_playing).map(|more| Clock { time: time + more, at, rate });
+            sound.set_clock(clock);
+        }
         if Instant::now() < next_status && !control.has_ended.load(Acquire) {
             continue;
         }
         next_status = Instant::now() + STATUS_INTERVAL;
+        to_stream = distance(media).or(to_stream);
         let state = session.PlaybackState()?;
         let is_ready = picture.is_some() || state == MediaPlaybackState::Playing;
         if !is_ready && begin.elapsed() > OPEN_TIME {

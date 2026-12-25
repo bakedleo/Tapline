@@ -9,9 +9,11 @@ pub mod decoder;
 mod menu;
 pub mod monitors;
 pub mod overlay;
+pub mod parts;
 pub mod place;
 pub mod player;
 pub mod render;
+pub mod sound;
 pub mod stage;
 #[cfg(any(test, feature = "test-media"))]
 pub mod test_media;

@@ -37,6 +37,8 @@ const MAX_APPS: usize = 32;
 /// So many ends by a fault in this time: something is broken, and the next ones have to wait.
 const MAX_FAULTS: usize = 4;
 const FAULT_TIME: Duration = Duration::from_secs(60);
+/// Between now and the time of a piece of sound.
+const MAX_DISTANCE: Duration = Duration::from_secs(1);
 /// Lines of the program for the log, per minute.
 const MAX_LINES: u32 = 300;
 
@@ -51,9 +53,13 @@ pub enum Shows {
     Video,
 }
 
+/// The copy of the sound of a video, for OBS: samples of two channels, their rate and when the first one is due.
+/// None: what isn't due yet isn't heard any more.
+pub type SoundCopy = Arc<dyn Fn(Option<(&[f32], u32, i64)>) + Send + Sync>;
+
 enum Content {
     Screen(Arc<Gain>),
-    Video(Video),
+    Video(Video, SoundCopy),
 }
 
 /// A screen or a playback in the program.
@@ -68,6 +74,8 @@ struct Part {
     video: Option<Video>,
     /// for the sound of a screen, which is played here
     gain: Option<Arc<Gain>>,
+    /// for that of a video, which is played there
+    copy: Option<SoundCopy>,
     /// about playlists, which wait for the phone
     questions: AtomicUsize,
 }
@@ -221,6 +229,19 @@ impl Link {
                     gain_of.set(gain as f32);
                 }
             }
+            FromVideo::Sound { id, due, rate, samples } => {
+                let copy = part(id).filter(|part| !part.is_over.load(Acquire));
+                // (another time than about now: nothing to line up with a picture)
+                let is_near = local_time_ns().abs_diff(due) < MAX_DISTANCE.as_nanos() as u64;
+                if let Some(copy) = copy.and_then(|part| part.copy.clone()).filter(|_| is_near) {
+                    copy(Some((&samples, rate, due)));
+                }
+            }
+            FromVideo::Flush { id } => {
+                if let Some(copy) = part(id).and_then(|part| part.copy.clone()) {
+                    copy(None);
+                }
+            }
             FromVideo::Log { text } => {
                 if lines.0.elapsed() > Duration::from_secs(60) {
                     *lines = (Instant::now(), 0);
@@ -266,9 +287,9 @@ impl Link {
     }
 
     fn add(self: &Arc<Self>, receiver: &str, position: f64, content: Content) -> Entry {
-        let (shows, video, gain) = match content {
-            Content::Screen(gain) => (Shows::Screen, None, Some(gain)),
-            Content::Video(video) => (Shows::Video, Some(video), None),
+        let (shows, video, gain, copy) = match content {
+            Content::Screen(gain) => (Shows::Screen, None, Some(gain), None),
+            Content::Video(video, copy) => (Shows::Video, Some(video), None, Some(copy)),
         };
         let id = self.last_id.fetch_add(1, Relaxed) + 1;
         let phase = stream::Phase::Opening;
@@ -280,6 +301,7 @@ impl Link {
             is_over: AtomicBool::new(false),
             video,
             gain,
+            copy,
             questions: AtomicUsize::new(0),
         });
         lock(&self.parts).insert(id, part.clone());
@@ -305,6 +327,9 @@ impl Drop for Entry {
         self.part.is_over.store(true, Release);
         if let Some(gain) = &self.part.gain {
             gain.set(1.);
+        }
+        if let Some(copy) = &self.part.copy {
+            copy(None);
         }
         self.link.send(&ToVideo::Close { id: self.id });
         lock(&self.link.parts).remove(&self.id);
@@ -506,6 +531,7 @@ pub struct ReceiverVideo {
     pub receiver: String,
     /// The output for the sound of videos; empty: the default one of Windows.
     pub device: Box<dyn Fn() -> String + Send + Sync>,
+    pub copy: SoundCopy,
 }
 
 impl ScreenHost for ReceiverVideo {
@@ -534,7 +560,7 @@ impl VideoHost for ReceiverVideo {
         let link = self.program.link()?;
         let (location, name) = (video.location.clone(), video.name.clone());
         let position = number(start.position, MAX_TIME);
-        let entry = link.add(&self.receiver, position, Content::Video(video));
+        let entry = link.add(&self.receiver, position, Content::Video(video, self.copy.clone()));
         entry.link.send(&ToVideo::Open {
             id: entry.id,
             location,

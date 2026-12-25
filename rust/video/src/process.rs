@@ -14,6 +14,7 @@ use tapline_engine::video::screen::ScreenSink;
 use tapline_engine::video::stream::{self, Asker, Languages, Start, Video, VideoPlayer};
 use tapline_ipc::pipe::Pipe;
 use tapline_ipc::video::{Broken, FromVideo, Message, Messages, PROTOCOL, Phase, ToVideo};
+use tapline_screen::sound::{Sink, Sound};
 use tapline_screen::window::Desk;
 
 const CONNECT_TIME: Duration = Duration::from_secs(5);
@@ -62,6 +63,21 @@ fn asker(id: u32, questions: Questions, out: SyncSender<FromVideo>) -> Asker {
         }
         lock(&questions).remove(&question);
         data
+    })
+}
+
+/// A copy of the sound for OBS.
+fn sink(id: u32, out: SyncSender<FromVideo>) -> Sink {
+    Arc::new(move |sound| {
+        let _ = out.try_send(match sound {
+            Sound::Samples { due, rate, samples } => {
+                let now = Instant::now();
+                let (ahead, late) = (due.saturating_duration_since(now), now.saturating_duration_since(due));
+                let due = local_time_ns() + ahead.as_nanos() as i64 - late.as_nanos() as i64;
+                FromVideo::Sound { id, due, rate, samples: samples.to_vec() }
+            }
+            Sound::Flush => FromVideo::Flush { id },
+        });
     })
 }
 
@@ -127,7 +143,8 @@ impl Program {
                 let ask = asker(id, questions.clone(), self.out.clone());
                 let video = Video { name, location, languages: languages.clone(), ask };
                 let start = Start { position, rate, volume };
-                let player = self.windows.play(&self.reporter(id), video, start, device);
+                let sink = sink(id, self.out.clone());
+                let player = self.windows.play(&self.reporter(id), video, start, device, Some(sink));
                 self.add(id, player.map(|player| Part::Video { player, languages, questions }))?;
             }
             ToVideo::Rate { id, rate } => self.with_player(id, |player| player.set_rate(rate)),

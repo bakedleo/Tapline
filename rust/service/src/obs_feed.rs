@@ -1,7 +1,7 @@
 //! The audio of a receiver on its way to OBS: gain, mute, limiter.
 
 use crate::shared_memory::{AudioRing, FLAG_FEED_ENABLED, FLAG_LOW_LATENCY};
-use std::sync::atomic::{AtomicI64, AtomicU32, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering::*};
 use std::sync::{Arc, Mutex, PoisonError};
 use tapline_engine::clock::local_time_ns;
 
@@ -66,6 +66,8 @@ pub struct ObsFeed {
     state: Mutex<State>,
     sender_volume: AtomicI64,
     peak: PeakMeter,
+    /// "at once" isn't possible: what comes has to fit to a picture
+    is_timed: AtomicBool,
 }
 
 impl ObsFeed {
@@ -76,6 +78,7 @@ impl ObsFeed {
             state: Mutex::new(state),
             sender_volume: AtomicI64::new(0),
             peak: Default::default(),
+            is_timed: AtomicBool::new(false),
         };
         this.set_options(options);
         this
@@ -83,8 +86,16 @@ impl ObsFeed {
 
     pub fn set_options(&self, options: FeedOptions) {
         self.ring.set_flag(FLAG_FEED_ENABLED, options.enabled && !options.paused);
-        self.ring.set_flag(FLAG_LOW_LATENCY, options.low_latency);
+        self.ring.set_flag(FLAG_LOW_LATENCY, options.low_latency && !self.is_timed.load(Relaxed));
         self.state.lock().unwrap_or_else(PoisonError::into_inner).options = options;
+    }
+
+    /// The sound of a video comes before it's due, and is part of a picture: "low latency" isn't for it.
+    pub fn set_timed(&self, is_timed: bool) {
+        if self.is_timed.swap(is_timed, Relaxed) != is_timed {
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            self.ring.set_flag(FLAG_LOW_LATENCY, state.options.low_latency && !is_timed);
+        }
     }
 
     pub fn set_sender_volume(&self, milli_db: i64) {
@@ -121,7 +132,8 @@ impl ObsFeed {
             peak = peak.max(frame_peak);
         }
         self.peak.add(peak);
-        let due_ns = if options.low_latency { local_time_ns() } else { due_ns };
+        let is_timed = self.is_timed.load(Relaxed);
+        let due_ns = if options.low_latency && !is_timed { local_time_ns() } else { due_ns };
         self.ring.write(scratch, sample_rate, channels, due_ns, peak == 0.);
     }
 
@@ -198,6 +210,18 @@ mod tests {
         assert_eq!(flags(&ring) & FLAG_FEED_ENABLED, 0);
         feed.play_chime();
         assert_eq!(written(&ring), before + 75);
+    }
+
+    #[test]
+    fn low_latency_isnt_for_videos() {
+        let (ring, feed) = feed("feedtest3", FeedOptions { low_latency: true, ..Default::default() });
+        assert_ne!(flags(&ring) & FLAG_LOW_LATENCY, 0);
+        feed.set_timed(true);
+        assert_eq!(flags(&ring) & FLAG_LOW_LATENCY, 0);
+        feed.set_options(FeedOptions { low_latency: true, ..Default::default() });
+        assert_eq!(flags(&ring) & FLAG_LOW_LATENCY, 0);
+        feed.set_timed(false);
+        assert_ne!(flags(&ring) & FLAG_LOW_LATENCY, 0);
     }
 
     #[test]
