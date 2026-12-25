@@ -12,6 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetCapture, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::BOOL;
 
@@ -212,6 +213,24 @@ impl Stacked {
         self.hold.press(at);
     }
 
+    /// A press counts only while the window has the mouse: a menu, another window or a locked screen may have
+    /// taken it without a word. True if a press has ended that way.
+    pub fn check_press(&self, window: HWND) -> bool {
+        // SAFETY: a call without requirements
+        let has_mouse = unsafe { GetCapture() } == window;
+        !has_mouse && self.hold.end_press()
+    }
+
+    /// The same now and then ([`STACK_TIMER`]): the button may be up again, too. (Not with each message: its own
+    /// message for that may be on the way.)
+    pub fn check_button(&self, window: HWND) -> bool {
+        // (the left one is the right one for some people)
+        // SAFETY: calls without requirements
+        let is_down =
+            [VK_LBUTTON, VK_RBUTTON].iter().any(|key| unsafe { GetAsyncKeyState(key.0.into()) } < 0);
+        self.check_press(window) || (!is_down && self.hold.end_press())
+    }
+
     /// Windows begins to move it, or to change its size. `target`: the stack for it now, if it has one.
     pub fn grasp(&self, window: HWND, target: Option<Stack>, slot_size: Option<(i32, i32)>) {
         self.stop_slide();
@@ -310,6 +329,21 @@ mod tests {
         assert_eq!(stacked.drop_at(NOBODY, taken, &moved(-20)), Some((380, 168)));
         assert!(!stacked.is_out() && stacked.order.get().is_some());
         assert!(stacked.let_go().is_none());
+    }
+
+    #[test]
+    fn a_press_without_the_mouse_is_none() {
+        // (a window that never had it)
+        let window = HWND(std::ptr::without_provenance_mut(0x10));
+        let stacked = Stacked::default();
+        assert!(!stacked.check_press(window) && !stacked.check_button(window));
+        stacked.press(Some((1, 1)));
+        assert!(stacked.check_press(window) && !stacked.hold.is_held());
+        stacked.press(None);
+        assert!(stacked.check_button(window) && !stacked.hold.is_held());
+        // but Windows has the mouse during a drag
+        stacked.grasp(window, None, None);
+        assert!(!stacked.check_press(window) && !stacked.check_button(window) && stacked.hold.is_dragged());
     }
 
     #[test]

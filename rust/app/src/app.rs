@@ -1425,6 +1425,10 @@ impl App {
             self.settings.borrow().is_on("miniPlayerOnTop") && !desktop::is_full_screen_app_in_front();
         let level = if on_top { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal };
         self.mini.window().with_winit_window(|window| window.set_window_level(level));
+        // (what is set while the window is made gets lost, and winit doesn't notice)
+        if let Some(hwnd) = desktop::handle(self.mini.window()) {
+            desktop::set_on_top(hwnd, on_top);
+        }
     }
 
     fn place_mini(&self, settings: &AppSettings) {

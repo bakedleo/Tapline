@@ -179,6 +179,19 @@ pub fn never_activate(hwnd: HWND) {
     }
 }
 
+/// Does nothing if it is so already.
+pub fn set_on_top(hwnd: HWND, on_top: bool) {
+    // SAFETY: the window is ours.
+    unsafe {
+        let is_on_top = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+        if is_on_top != on_top {
+            let level = if on_top { HWND_TOPMOST } else { HWND_NOTOPMOST };
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            let _ = SetWindowPos(hwnd, Some(level), 0, 0, 0, 0, flags);
+        }
+    }
+}
+
 pub fn bring_to_front(hwnd: HWND) {
     // SAFETY: the window is ours.
     let _ = unsafe { SetForegroundWindow(hwnd) };

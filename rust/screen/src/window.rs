@@ -927,6 +927,9 @@ impl Inner {
         let place = (l.0 as i16 as i32, (l.0 >> 16) as i16 as i32);
         match message {
             _ if message == changed_message() && message != 0 => {
+                if self.stacked.check_press(window) {
+                    self.settle(window);
+                }
                 self.stack_changed(window);
                 DONE
             }
@@ -1050,6 +1053,9 @@ impl Inner {
                 DONE
             }
             WM_TIMER if w.0 == STACK_TIMER => {
+                if self.stacked.check_button(window) {
+                    self.settle(window);
+                }
                 self.stack_changed(window);
                 DONE
             }

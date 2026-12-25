@@ -16,13 +16,15 @@ use tapline_screen::stacked::{
     SLIDE_TIMER, STACK_INTERVAL, STACK_TIMER, Stacked, dpi_of, is_visible, rect_of,
 };
 use windows::Win32::Foundation::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_LBUTTON};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// In units of 1/96 inch, as in player.slint: while there is no window yet.
 const SIZE: (i32, i32) = (380, 150);
 const SUBCLASS: usize = 2;
+/// Starts when the window loses the mouse. Slint gives it away and then sends the message that begins a drag;
+/// timers come only after all messages, so if nobody drags the window by then, the press is over.
+const PRESS_TIMER: usize = 0x5441_0003;
 
 /// What the app is told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,12 +54,6 @@ fn corner_of(look: &Look) -> Corner {
 fn scaled((width, height): (i32, i32), from: i32, to: i32) -> (i32, i32) {
     let scale = |side: i32| (f64::from(side) * f64::from(to) / f64::from(from.max(1))).round() as i32;
     (scale(width).max(1), scale(height).max(1))
-}
-
-/// (The buttons as Windows has told them so far, not as they are now.)
-fn is_button_down() -> bool {
-    // SAFETY: a call without requirements
-    unsafe { GetKeyState(VK_LBUTTON.0.into()) < 0 }
 }
 
 impl Mini {
@@ -134,7 +130,7 @@ impl Mini {
         }
         let Some(window) = window else { return };
         self.stacked.hide(window);
-        for timer in [STACK_TIMER, SLIDE_TIMER] {
+        for timer in [STACK_TIMER, SLIDE_TIMER, PRESS_TIMER] {
             // SAFETY: a call about our own window
             let _ = unsafe { KillTimer(Some(window), timer) };
         }
@@ -200,10 +196,6 @@ impl Mini {
         if self.stacked.hold.is_dragged() {
             return self.stacked.set_target(self.target(window).0);
         }
-        // (a button that went up without a word to this window)
-        if !is_button_down() {
-            self.stacked.hold.end_press();
-        }
         self.place(window);
     }
 
@@ -260,7 +252,15 @@ impl Mini {
     fn before(&self, window: HWND, message: u32, w: WPARAM, l: LPARAM) -> bool {
         match message {
             _ if message == changed_message() && message != 0 => self.stack_changed(window),
-            WM_TIMER if w.0 == STACK_TIMER => self.stack_changed(window),
+            WM_TIMER if w.0 == STACK_TIMER => {
+                self.stacked.check_button(window);
+                self.stack_changed(window);
+            }
+            WM_TIMER if w.0 == PRESS_TIMER => {
+                // SAFETY: a call about our own window
+                let _ = unsafe { KillTimer(Some(window), PRESS_TIMER) };
+                self.end_press(window);
+            }
             WM_TIMER if w.0 == SLIDE_TIMER => self.stacked.slide(window),
             // (Slint knows what moves the window, and what is a button)
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
@@ -291,8 +291,10 @@ impl Mini {
     fn after(&self, window: HWND, message: u32, w: WPARAM) {
         match message {
             WM_LBUTTONUP => self.end_press(window),
-            // (with the button still down it's Slint, which asks Windows to move the window)
-            WM_CAPTURECHANGED if !is_button_down() => self.end_press(window),
+            WM_CAPTURECHANGED if self.stacked.hold.is_held() => {
+                // SAFETY: a call about our own window
+                unsafe { SetTimer(Some(window), PRESS_TIMER, 10, None) };
+            }
             // Windows has moved it, or didn't begin at all
             WM_NCLBUTTONDOWN if self.stacked.hold.let_go() => self.place(window),
             WM_EXITSIZEMOVE => self.released(window),

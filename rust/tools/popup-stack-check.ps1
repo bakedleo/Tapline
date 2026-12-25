@@ -84,6 +84,12 @@ public static class T {
   [DllImport("user32")] static extern bool GetGUIThreadInfo(uint t, ref GTI i);
   // whether Windows moves the window now, or changes its size
   public static bool Dragging(long h) { int p; var i = new GTI { cb = Marshal.SizeOf(typeof(GTI)) }; return GetGUIThreadInfo(GetWindowThreadProcessId((IntPtr)h, out p), ref i) && (i.flags & 2) != 0; }
+  [DllImport("user32")] static extern void keybd_event(byte vk, byte scan, uint f, IntPtr e);
+  public static void Type(byte vk) { keybd_event(vk, 0, 1, IntPtr.Zero); keybd_event(vk, 0, 3, IntPtr.Zero); }
+  [DllImport("user32")] static extern IntPtr GetWindowLongPtr(IntPtr h, int i);
+  public static bool OnTop(long h) { return ((long)GetWindowLongPtr((IntPtr)h, -20) & 8) != 0; }
+  [DllImport("user32")] static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int ht, uint f);
+  public static void Resize(long h, int w, int ht) { SetWindowPos((IntPtr)h, IntPtr.Zero, 0, 0, w, ht, 0x16); }
   public static bool Over(long h, int x, int y) { return (long)GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2) == h; }
   public static string ClassAt(int x, int y) { var s = new StringBuilder(99); GetClassName(GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2), s, 99); return s.ToString(); }
   static IntPtr bar;
@@ -98,7 +104,7 @@ public static class T {
 '@
 [void][T]::SetThreadDpiAwarenessContext([IntPtr]-4)
 
-$script:results = @(); $script:ours = $null; $script:peerp = $null; $script:fails = @(); $script:h = 0; $script:app = $null; $script:data = $null
+$script:results = @(); $script:ours = $null; $script:peerp = $null; $script:fails = @(); $script:h = 0; $script:player = $null; $script:data = $null
 function Start-Program([string]$exe) {
     $i = [Diagnostics.ProcessStartInfo]::new($exe); $i.UseShellExecute = $false; $i.RedirectStandardInput = $true; $i.RedirectStandardOutput = $true
     $i.CreateNoWindow = $true
@@ -108,13 +114,13 @@ function Start-Ours { $script:ours = Start-Program $Exe; $script:h = [long]$scri
 function Start-Peer { $script:peerp = Start-Program $Peer; Start-Sleep -Milliseconds 400 }
 function Start-Both { Start-Ours; Start-Peer }
 function Stop-Both {
-    foreach ($p in $script:ours, $script:peerp, $script:app) { if ($p -and -not $p.HasExited) { $p.Kill(); [void]$p.WaitForExit(5000) } }
-    $script:ours = $null; $script:peerp = $null; $script:app = $null
+    foreach ($p in $script:ours, $script:peerp, $script:player) { if ($p -and -not $p.HasExited) { $p.Kill(); [void]$p.WaitForExit(5000) } }
+    $script:ours = $null; $script:peerp = $null; $script:player = $null
 }
 function Ask($p, [string]$c) { $p.StandardInput.WriteLine($c); $p.StandardInput.Flush(); $p.StandardOutput.ReadLine() }
 function Ours([string]$c) { [void](Ask $script:ours $c) }
 function Peer([string]$c) { Ask $script:peerp $c }
-function Pids { @($script:ours, $script:peerp, $script:app | Where-Object { $_ } | ForEach-Object Id) }
+function Pids { @($script:ours, $script:peerp, $script:player | Where-Object { $_ } | ForEach-Object Id) }
 function Win([long]$h) { [T]::All() | Where-Object H -eq $h }
 function Open-Peer([int]$w = 480, [int]$h = 270) { $a = (Peer "open $w $h") -split " "; [pscustomobject]@{ N = [int]$a[0]; H = [long]$a[1] } }
 function Wait-For([scriptblock]$b, [double]$s) { $t = [Diagnostics.Stopwatch]::StartNew(); do { $r = & $b; if ($r) { return $r }; Start-Sleep -Milliseconds 20 } while ($t.Elapsed.TotalSeconds -lt $s) }
@@ -276,6 +282,24 @@ Scenario "pressed in the middle of a slide" {
     }
     Expect ($caught -gt 0) "no press came during a slide"; "$caught of 6 during a slide"
 }
+Scenario "a press that ends without the button" {
+    Start-Both; Ours "corner 2"; [void](Peer "corner 2")
+    foreach ($how in "cancelled", "hidden", "Esc") {
+        $b = Open-Peer; Show 1920 1080 $how; [void](Settled "opened" 3 0 2); $w = Win $h
+        Press $h ($w.X + 300) ($w.Y + 150)
+        try {
+            [void](Peer "close $($b.N)"); Stays "pressed" 300 $w.Rect
+            switch ($how) {
+                # what menus, dialogs and a locked screen do to the window that has the mouse
+                "cancelled" { [void][T]::PostMessage([IntPtr]$h, 0x1F, 0, 0); [void](Settled "cancelled" 1 0 1) }
+                "hidden" { Ours "hide"; [void](Settled "hidden" 2 0 0); Show 1920 1080 $how; [void](Settled "there again" 3 0 1) }
+                default { Key 0x1B; Stays "Esc" 500 $w.Rect }
+            }
+        } finally { Release }
+        [void](Settled "let go" 3 0 1); $b = Open-Peer; [void](Settled "the stack goes on" 3 0 2)
+        Ours "hide"; [void](Peer "close $($b.N)"); [void](Settled "ended" 3 0 0)
+    }
+}
 Scenario "turned while it is dragged outside" {
     Start-Both; Show; [void](Settled "opened" 3 0 1); Drag $h 200 200 $null; [void](Settled "out" 3 0 0)
     Drag $h 260 240 {
@@ -414,19 +438,49 @@ function Start-App([hashtable]$values) {
         $values.miniPlayer = $true; $values | ConvertTo-Json | Set-Content (Settings-File)
     }
     $i = [Diagnostics.ProcessStartInfo]::new($App, "--tray"); $i.UseShellExecute = $false; $i.Environment["LOCALAPPDATA"] = $script:data
-    $script:app = [Diagnostics.Process]::Start($i)
-    $w = Wait-For { [T]::All() | Where-Object { $_.Pid -eq $script:app.Id -and $_.Title -eq "Tapline mini player" } } 15
+    $script:player = [Diagnostics.Process]::Start($i)
+    $w = Wait-For { [T]::All() | Where-Object { $_.Pid -eq $script:player.Id -and $_.Title -eq "Tapline mini player" } } 15
     if (-not $w) { throw "the mini player didn't come" }
     $script:h = [long]$w.H; Start-Sleep -Milliseconds 700
 }
-function Stop-App { $script:app.Kill(); [void]$script:app.WaitForExit(5000); $script:app = $null }
+function Stop-App { $script:player.Kill(); [void]$script:player.WaitForExit(5000); $script:player = $null }
 # by its title: only there it can be dragged
 function Drag-Mini([int]$x, [int]$y, [scriptblock]$held) {
     $w = Win $h; $cx = [int]($w.X + $w.W * 0.45); $cy = [int]($w.Y + $w.Ht * 0.25)
     Press $h $cx $cy; [void][T]::SetCursorPos($cx - 12, $cy); Start-Sleep -Milliseconds 100
     try { Glide ($x + $cx - $w.X) ($y + $cy - $w.Y); if ($held) { & $held } } finally { Release }
 }
+# opens its menu, and takes the entry that these keys lead to (0x28: down, 0x26: up)
+function Menu-Mini([byte[]]$keys) {
+    $w = Win $h; [void][T]::SetCursorPos([int]($w.X + $w.W * 0.45), [int]($w.Y + $w.Ht * 0.25)); Start-Sleep -Milliseconds 200
+    [T]::mouse_event(8, 0, 0, 0, 0); [T]::mouse_event(16, 0, 0, 0, 0)
+    if (-not (Wait-For { [T]::All() | Where-Object { $_.Cls -eq "#32768" -and $_.Pid -eq $script:player.Id } } 3)) { throw "no menu" }
+    Start-Sleep -Milliseconds 200; foreach ($k in $keys) { [T]::Type($k); Start-Sleep -Milliseconds 60 }; [T]::Type(0x0D); Start-Sleep -Milliseconds 400
+}
 if ($App) {
+    Scenario "mini player: its menu, another height, full screen, its end" {
+        Start-Peer; [void](Peer "corner 2"); $a = Open-Peer; Start-App @{ videoCorner = "top-right" }; $mini = $h; $b = Open-Peer
+        Start-Ours; Ours "corner 2"; Show; $video = $h; $script:h = $mini; [void](Settled "all four" 4 0 4)
+        # always on top off and on: the same place
+        $r = (Win $mini).Rect; Expect ([T]::OnTop($mini)) "it isn't on top"
+        Menu-Mini 0x28; [void](Settled "not on top" 3 0 4); Start-Sleep 1; Expect (-not [T]::OnTop($mini)) "it is still on top"
+        Menu-Mini 0x28; Start-Sleep 1; Expect ([T]::OnTop($mini) -and (Win $mini).Rect -eq $r) "not on top again, or at $((Win $mini).Rect), not $r"
+        # the line below it comes and goes: those after it make room
+        $w = Win $mini; [T]::Resize($mini, $w.W, $w.Ht + 18); [void](Settled "higher" 3 0 4)
+        $n = Win $mini; Expect ($n.Ht -eq $w.Ht + 18 -and ($n.Size -band [uint32]::MaxValue) -eq $n.Ht) "it is $($n.Ht) high, and says $($n.Size -band [uint32]::MaxValue)"
+        [T]::Resize($mini, $w.W, $w.Ht); [void](Settled "lower" 3 0 4); Expect ((Win $mini).Rect -eq $r) "not back"
+        # out, and "Back to stack": to its end
+        Drag-Mini 60 300 $null; [void](Settled "out" 3 0 3); Expect ((Win $mini).Ver -eq 0) "it is still in the stack"
+        Menu-Mini 0x28, 0x28; [void](Settled "Back to stack" 3 0 4); Order-Is "Back to stack" $a.H, $b.H, $video, $mini
+        Start-Sleep 1; Expect ((Saved).miniPlayerInStack -eq $true) "not saved that it's in"
+        # the video in full screen and back
+        $r = (Win $mini).Rect; $script:h = $video; Key 0x7A; [void](Wait-For { (Win $video).W -ge 1920 } 3); [void](Settled "full screen" 3 $video 4)
+        Expect ((Win $mini).Rect -eq $r) "it moved with the full screen"; Key 0x1B; [void](Settled "back from it" 3 0 4); $script:h = $mini
+        # hidden (the last entry), then ended by force
+        Menu-Mini 0x26; [void](Settled "hidden" 1.5 0 3); Expect ($null -eq (Win $mini)) "it is still there"; Start-Sleep -Milliseconds 600
+        Expect ((Saved).miniPlayer -eq $false) "not saved that it's hidden"; Stop-App
+        Start-App @{ videoCorner = "top-right" }; [void](Settled "a new one" 4 0 4); Stop-App; "gap closed $(Settled 'ended by force' 4 0 3) s after its end"
+    }
     Scenario "mini player: with the video and another app" {
         Start-App @{ videoCorner = "top-right" }; $mini = $h
         Start-Ours; Ours "corner 2"; Show; $video = $h; Start-Peer; [void](Peer "corner 2"); $b = Open-Peer
@@ -440,7 +494,7 @@ if ($App) {
         # there again after a new start
         Stop-App; Start-App; Expect ((Win $h).Rect -eq $w.Rect -and (Win $h).Ver -eq 0) "after a new start at $((Win $h).Rect), not $($w.Rect)"
         # in again, before the video
-        $v = Win $video; Drag-Mini ($v.X + $v.W - $w.W) ($v.Y - 20) { $script:o = [T]::All() | Where-Object { $_.Pid -eq $script:app.Id -and $_.Cls -eq "TaplineSlot" } }
+        $v = Win $video; Drag-Mini ($v.X + $v.W - $w.W) ($v.Y - 20) { $script:o = [T]::All() | Where-Object { $_.Pid -eq $script:player.Id -and $_.Cls -eq "TaplineSlot" } }
         Expect ($null -ne $o) "no outline"; [void](Settled "in again" 3 0 2); Order-Is "in again" $h, $video
         Start-Sleep 1; Expect ((Saved).miniPlayerInStack -eq $true) "not saved that it's in"
     }
@@ -454,6 +508,15 @@ if ($App) {
             # (behind the peer's again)
             $b = Open-Peer; $t = Win $h; Drag-Mini ($t.X) ((Win $b.H).Y + 200) $null; [void](Settled "again" 3 0 2); $w = Win $h
         }
+    }
+    Scenario "mini player: a press that ends without the button" {
+        Start-Peer; [void](Peer "corner 2"); $b = Open-Peer; Start-App @{ videoCorner = "top-right" }; [void](Settled "opened" 4 0 2); $w = Win $h
+        Press $h ([int]($w.X + $w.W * 0.45)) ([int]($w.Y + $w.Ht * 0.25))
+        try {
+            [void](Peer "close $($b.N)"); Stays "pressed" 300 $w.Rect
+            [void][T]::PostMessage([IntPtr]$h, 0x1F, 0, 0); [void](Settled "cancelled" 1 0 1)
+        } finally { Release }
+        $b = Open-Peer; [void](Settled "the stack goes on" 3 0 2)
     }
     Scenario "mini player: a place from before, the centre" {
         Start-App @{ miniPlayerX = 300; miniPlayerY = 400 }; $w = Win $h
