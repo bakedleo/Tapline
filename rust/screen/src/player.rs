@@ -113,6 +113,8 @@ struct Control {
     /// how many the player had
     pictures: AtomicU32,
     has_ended: AtomicBool,
+    /// somebody has closed the window
+    is_closed: AtomicBool,
     failure: Mutex<Option<String>>,
 }
 
@@ -171,6 +173,7 @@ impl Player {
             has_frame: AtomicBool::new(false),
             pictures: AtomicU32::new(0),
             has_ended: AtomicBool::new(false),
+            is_closed: AtomicBool::new(false),
             failure: Mutex::default(),
         });
         source.at(start.position);
@@ -220,6 +223,11 @@ impl Player {
     /// 0 to 1.
     pub fn set_volume(&self, volume: f64) {
         self.wish(|wishes| wishes.volume = volume);
+    }
+
+    /// Somebody at the PC has ended it; else something else is in the window.
+    pub fn is_closed(&self) -> bool {
+        self.control.is_closed.load(Acquire)
     }
 
     pub fn status(&self) -> Status {
@@ -524,6 +532,7 @@ fn play(
             break "something else is shown";
         }
         if stage.window.is_closed() {
+            control.is_closed.store(stage.window.is_ended(), Release);
             break "the window was closed";
         }
         if let Some(seconds) = seek {

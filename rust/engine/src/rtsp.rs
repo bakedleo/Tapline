@@ -4,7 +4,7 @@
 use crate::airplay2::secure_channel::SecureChannel;
 use socket2::{SockRef, TcpKeepalive};
 use std::io::{self, Read, Write};
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Acquire};
 use std::time::{Duration, Instant};
@@ -18,6 +18,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Without any data in the middle of a request the connection is given up after this time.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// (a shutdown of the socket doesn't wake up a thread which reads from it)
+/// For a sender to see that we have ended the connection.
+const FINISH_TIME: Duration = Duration::from_millis(500);
 const STOP_INTERVAL: Duration = Duration::from_millis(200);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -207,6 +209,20 @@ impl RtspStream {
         self.closing = Some(closing);
     }
 
+    /// The end from our side, so that the sender still gets the last answer. (With something unread left, Windows would
+    /// break the connection off.)
+    pub fn finish(mut self) {
+        if self.stream.shutdown(Shutdown::Write).is_err() {
+            return;
+        }
+        let end = Instant::now() + FINISH_TIME;
+        let mut data = [0; 8192];
+        while let Some(left) = end.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())
+            && self.stream.set_read_timeout(Some(left)).is_ok()
+            && matches!(self.stream.read(&mut data), Ok(1..))
+        {}
+    }
+
     /// Everything from now on is encrypted.
     pub fn encrypt(&mut self, channel: SecureChannel) {
         self.channel = Some(channel);
@@ -331,12 +347,33 @@ impl RtspStream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{Shutdown, TcpListener};
+    use std::net::TcpListener;
 
     fn pair() -> (TcpStream, RtspStream) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         (client, RtspStream::new(listener.accept().unwrap().0, Arc::default()).unwrap())
+    }
+
+    /// The last answer arrives, though the sender has said something more that nobody reads.
+    #[test]
+    fn finishes_in_order() {
+        let (mut client, mut server) = pair();
+        client.write_all(&[7; 5000]).unwrap();
+        server.write_response(&Response::default(), "RTSP/1.0").unwrap();
+        let start = Instant::now();
+        let end = std::thread::spawn(move || server.finish());
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("RTSP/1.0 200"), "{answer}");
+        drop(client);
+        end.join().unwrap();
+        assert!(start.elapsed() < FINISH_TIME);
+        // one that doesn't care isn't waited for
+        let (_client, server) = pair();
+        let start = Instant::now();
+        server.finish();
+        assert!(start.elapsed() < FINISH_TIME * 4);
     }
 
     fn read(request: &str) -> Result<Request, u16> {

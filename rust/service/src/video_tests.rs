@@ -73,6 +73,7 @@ impl Setting {
             languages,
             session: 1,
             ask: Box::new(ask),
+            ending: Arc::default(),
         };
         VideoHost::open(&self.host, &reporter(), video, Start { position: 3., rate: 1., volume: 0.5 })
     }
@@ -197,6 +198,44 @@ fn a_program_that_ends() {
     until("the window", || setting.program.shows("abc").is_none());
     drop(screen);
     assert_eq!(program.hear(), Some(ToVideo::Close { id: 1 }));
+}
+
+/// Only what somebody at the PC has ended ends the mirroring of the phone.
+#[test]
+fn who_ended_it() {
+    let setting = Setting::new("ended");
+    setting.register();
+    let open = |info: &ScreenInfo| ScreenHost::open(&setting.host, &reporter(), info).unwrap();
+    let closed = |id| {
+        let phase = Phase::Closed;
+        FromVideo::Status { id, phase, position: 0., duration: None, is_waiting: false }
+    };
+    let infos: [ScreenInfo; 5] = std::array::from_fn(|_| ScreenInfo::default());
+    let first = open(&infos[0]);
+    let program = setting.program();
+    // something else has the window now
+    program.say(&FromVideo::Gone { id: 1 });
+    until("the end", || setting.program.shows("abc").is_none());
+    drop(first);
+    let _second = open(&infos[1]);
+    program.say(&closed(2));
+    program.say(&FromVideo::Gone { id: 2 });
+    until("the window", || infos[1].ending.by() == Some(By::Window));
+    // it was closed, and later OBS, too
+    let _third = open(&infos[2]);
+    program.say(&FromVideo::Hidden { is_hidden: true });
+    program.say(&closed(3));
+    program.say(&FromVideo::Gone { id: 3 });
+    until("OBS", || infos[2].ending.by() == Some(By::Obs));
+    let _fourth = open(&infos[3]);
+    assert!(setting.program.act("abc", true) && !setting.program.act("abc", true));
+    assert_eq!(infos[3].ending.by(), Some(By::App));
+    // the program is gone
+    let mut fifth = open(&infos[4]);
+    drop(program);
+    until("the program", || setting.program.shows("abc").is_none());
+    assert!(!fifth.frame(vec![9], Instant::now(), None));
+    assert_eq!((infos[0].ending.by(), infos[4].ending.by()), (None, None));
 }
 
 #[test]

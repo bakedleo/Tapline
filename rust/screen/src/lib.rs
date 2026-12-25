@@ -77,6 +77,8 @@ struct Waiting {
     needs_key: bool,
     dropped: u64,
     is_over: bool,
+    /// somebody has closed the window
+    is_closed: bool,
 }
 
 impl Waiting {
@@ -181,6 +183,11 @@ impl Screen {
     /// It isn't shown any more: somebody has closed the window, or something else is in it.
     pub fn is_over(&self) -> bool {
         self.queue.lock().is_over
+    }
+
+    /// Somebody at the PC has ended it; else something else is in the window, or it can't be shown.
+    pub fn is_closed(&self) -> bool {
+        self.queue.lock().is_closed
     }
 
     /// What somebody at the window has made of the sound, 0 to 1. (It's played elsewhere.)
@@ -391,6 +398,7 @@ fn show(queue: &Queue, start: Instant, turn: Turn, log: &Log) -> Result<()> {
             break "something else is shown";
         }
         if stage.window.is_closed() {
+            queue.lock().is_closed = stage.window.is_ended();
             break "the window was closed";
         }
         queue.gain.store((stage.window.gain() * 1000.) as u32, Relaxed);

@@ -1350,6 +1350,11 @@ impl Window {
         self.shared.is_closed.store(true, Release);
     }
 
+    /// Somebody at the PC has had enough of it, or see [`Self::end`]; it isn't that the window has failed.
+    pub fn is_ended(&self) -> bool {
+        self.shared.is_closed.load(Acquire)
+    }
+
     pub fn is_closed(&self) -> bool {
         self.shared.is_closed.load(Acquire) || self.shared.is_gone.load(Acquire)
     }

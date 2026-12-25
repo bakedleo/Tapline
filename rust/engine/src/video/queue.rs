@@ -12,6 +12,7 @@ use super::app::{playlist_event, playlist_request_body};
 use super::describe::{
     describe, describe_playlist, describe_url, first_entry, name_for_people, playlist_seconds, safe_text,
 };
+use super::ending::Ending;
 use super::log::Reporter;
 use super::stream::{
     Asker, Phase, Played, Start, Status, Video, VideoHost, VideoPlayer, is_on_phone, new_session,
@@ -607,7 +608,9 @@ impl Queue {
         }
         self.questions.retain(|question| question.next < f64::INFINITY);
         for asker in unanswered {
-            self.out.push(Output::Told("the phone gave no playlist for its video, whichever way it was asked".into()));
+            self.out.push(Output::Told(
+                "the phone gave no playlist for its video, whichever way it was asked".into(),
+            ));
             match asker {
                 Some(asker) => self.out.push(Output::Give(asker, None)),
                 None => self.ready(now),
@@ -869,6 +872,8 @@ pub struct Playing {
     pub turn: Arc<AtomicU64>,
     /// Ends the music.
     pub take_over: Arc<dyn Fn(u64) + Send + Sync>,
+    /// that of the connection
+    pub ending: Arc<Ending>,
 }
 
 impl Playing {
@@ -936,7 +941,8 @@ impl Worker {
         self.volume = (playing.volume)();
         let (languages, ask) = (self.queue.languages.clone(), Playing::asker(self.inputs.clone()));
         let name = self.queue.items.front().map(|item| item.app.clone()).unwrap_or_default();
-        let video = Video { name, location, languages, session: self.session, ask };
+        let ending = playing.ending.clone();
+        let video = Video { name, location, languages, session: self.session, ask, ending };
         let start = Start { volume: self.volume, ..start };
         self.player = playing.host.open(&self.reporter, video, start);
         if self.player.is_none() {

@@ -657,11 +657,17 @@ impl Shared {
                 idle = self.timeouts.idle;
             }
         }
-        let _one_at_a_time = lock(&self.requests);
-        if let Some(airplay2) = &mut connection.airplay2 {
-            self.airplay2.connection_closed(airplay2);
+        {
+            let _one_at_a_time = lock(&self.requests);
+            if let Some(airplay2) = &mut connection.airplay2 {
+                self.airplay2.connection_closed(airplay2);
+            }
+            self.end_airplay1(&mut connection);
         }
-        self.end_airplay1(&mut connection);
+        // (the receiver is free already)
+        if connection.airplay2.is_some_and(|airplay2| airplay2.is_ended_here()) {
+            stream.finish();
+        }
     }
 
     fn accept(self: &Arc<Self>, stream: TcpStream, from: SocketAddr, id: u64) -> io::Result<()> {
@@ -773,7 +779,8 @@ impl Shared {
     /// that for another device and adds a "(1)".
     fn announce_service(&self, name: &str, port: u16, records: &TxtRecords) -> io::Result<Announcement> {
         const QUIET: Duration = Duration::from_secs(3);
-        const RETRIES: [Duration; 3] = [Duration::from_secs(5), Duration::from_secs(10), Duration::from_secs(20)];
+        const RETRIES: [Duration; 3] =
+            [Duration::from_secs(5), Duration::from_secs(10), Duration::from_secs(20)];
         if let Some(rest) = since_goodbye(name).and_then(|since| QUIET.checked_sub(since)) {
             self.sleep(rest);
         }

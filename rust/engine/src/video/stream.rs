@@ -2,6 +2,7 @@
 //! parts from the internet. Who plays it only knows our own addresses. Everything stays in memory.
 
 use super::describe::{describe_url, safe_text};
+use super::ending::Ending;
 use super::fetch::Fetcher;
 use super::hls::{self, BASE, MAX_PLAYLIST, Media, Part, Playlist, Size, Wanted};
 use super::log::Reporter;
@@ -46,6 +47,8 @@ pub struct Video {
     /// see [`new_session`]
     pub session: u32,
     pub ask: Asker,
+    /// that of its connection
+    pub ending: Arc<Ending>,
 }
 
 /// The number for something new. Another quality and the next video of the same app belong to the same session.
@@ -597,6 +600,7 @@ mod tests {
             languages: Arc::default(),
             session: 1,
             ask: Box::new(ask),
+            ending: Arc::default(),
         };
         Stream::new(video, fetcher, Reporter::new(log, "test", 1))
     }
@@ -728,6 +732,7 @@ mod tests {
             languages: Arc::default(),
             session: 1,
             ask: Box::new(ask),
+            ending: Arc::default(),
         };
         let fetcher = Arc::new(Fetcher::new(Some(place.clone())).unwrap());
         let stream = Stream::new(video, fetcher.clone(), Reporter::new(log, "test", 1));

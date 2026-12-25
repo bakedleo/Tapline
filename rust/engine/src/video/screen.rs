@@ -5,6 +5,7 @@
 //! internal/airplay/mirror.go and receiver_server.go, LGPL-3.0-or-later) and in UxPlay
 //! (https://github.com/FDH2/UxPlay, lib/raop_rtp_mirror.c and mirror_buffer.c, GPL-3.0).
 
+use super::ending::Ending;
 use super::log::Reporter;
 use super::ports::{TcpPort, read_exactly};
 use super::sound::Timeline;
@@ -48,6 +49,8 @@ pub struct ScreenInfo {
     /// for people, not for the log; empty: not known
     pub name: String,
     pub gain: Arc<Gain>,
+    /// for the case that somebody at the PC has had enough of it
+    pub ending: Arc<Ending>,
 }
 
 pub trait ScreenHost: Send + Sync {

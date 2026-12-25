@@ -139,7 +139,8 @@ pub enum FromVideo {
         question: u32,
         location: String,
     },
-    /// The screen isn't shown any more: the window was closed, or shows something else.
+    /// The screen isn't shown any more: the window was closed, or shows something else. For a screen as for a
+    /// video: if somebody at the PC has closed it, there is this one and a status with [`Phase::Closed`].
     Gone {
         id: u32,
     },

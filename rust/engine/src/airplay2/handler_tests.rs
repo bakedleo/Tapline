@@ -8,6 +8,7 @@ use crate::output::pipe::AudioPipe;
 use crate::receiver::Identity;
 use crate::rtsp::Headers;
 use crate::test_fuzz::{Fuzzer, fuzz, spare_ports};
+use crate::video::ending::By;
 use crate::video::log::tests::test_log;
 use crate::video::{PROFILES, VideoConfig, screen};
 use std::io::Write;
@@ -774,6 +775,146 @@ fn takes_a_video_queue_beside_music() {
     assert_eq!(send(&service, &mut connection, &end).0, 200);
     assert!(host.has_session() && connection.queue.is_none());
     service.connection_closed(&mut connection);
+}
+
+/// Shows nothing, but knows what it was given.
+#[derive(Default)]
+struct Shown(Mutex<Vec<Arc<Ending>>>);
+
+struct Nothing;
+
+impl screen::ScreenSink for Nothing {
+    fn format(&mut self, _: &[u8], _: [u32; 4]) {}
+    fn frame(&mut self, _: Vec<u8>, _: Instant, _: Option<i64>) -> bool {
+        true
+    }
+}
+
+impl screen::ScreenHost for Shown {
+    fn open(&self, _: &Reporter, info: &screen::ScreenInfo) -> Option<Box<dyn screen::ScreenSink>> {
+        lock(&self.0).push(info.ending.clone());
+        Some(Box::new(Nothing))
+    }
+}
+
+/// Somebody at the PC closes the window of a mirrored screen: the whole connection ends, and nothing else.
+#[test]
+fn a_mirrored_screen_is_ended_here() {
+    let (log, written) = test_log();
+    let shown = Arc::new(Shown::default());
+    let video = VideoConfig { screen: Some(shown.clone()), ..video_config(log) };
+    let (service, host) = service_of("", None, Some(video));
+    let first = |is_mirroring: bool| {
+        setup(&Plist::dict([
+            ("timingProtocol", "PTP".into()),
+            ("isScreenMirroringSession", is_mirroring.into()),
+        ]))
+    };
+    let of_kind = |kind: i64| {
+        let items = [("type", kind.into()), ("streamConnectionID", 5.into()), ("ct", 2.into())];
+        stream(
+            &[&items[..], &[("audioFormat", 0x40000.into()), ("sr", 44100.into()), ("spf", 352.into())]]
+                .concat(),
+        )
+    };
+    let is_closing = |connection: &Ap2Connection| connection.closing().load(Acquire);
+    // another device has the connection for its music
+    let mut other = service.connection(9);
+    pair(&service, &mut other, "3939").unwrap();
+    assert_eq!(send(&service, &mut other, &first(false)).0, 200);
+
+    // twice: the receiver is free again at once
+    for round in 0..2usize {
+        let mut connection = service.connection(1 + round as u64);
+        pair(&service, &mut connection, "3939").unwrap();
+        assert_eq!(send(&service, &mut connection, &first(true)).0, 200);
+        let (status, answer) = send(&service, &mut connection, &of_kind(110));
+        let port = answer.get("streams").as_array()[0].get("dataPort").as_int().unwrap() as u16;
+        assert_eq!((status, send(&service, &mut connection, &of_kind(96)).0), (200, 200));
+        assert!(host.has_session());
+        let _data = TcpStream::connect((LOCAL, port)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while lock(&shown.0).len() <= round {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!is_closing(&connection) && !connection.is_ended_here());
+        lock(&shown.0)[round].end_screen(By::Obs);
+        assert!(is_closing(&connection) && connection.is_ended_here() && !is_closing(&other));
+        // what the phone still asks for is answered, but it gets no new window
+        assert_eq!(send(&service, &mut connection, &request("POST", "/feedback", None)).0, 200);
+        assert_eq!(send(&service, &mut connection, &of_kind(110)).0, 503);
+        service.connection_closed(&mut connection);
+        assert!(!host.has_session());
+        assert!(service.player().is_none_or(|(owner, _)| owner != connection.id));
+    }
+    let text = written.text();
+    let line = "OBS doesn't take it any more. Closed: picture, sound, event channel, control connection";
+    assert_eq!((text.matches(line).count(), text.matches("and mirrors again").count()), (2, 1), "{text}");
+    service.connection_closed(&mut other);
+    assert_eq!(written.text().matches("MIRRORING: ended here").count(), 2);
+}
+
+struct NoVideo(Mutex<Vec<Arc<Ending>>>);
+
+impl crate::video::stream::VideoHost for NoVideo {
+    fn open(
+        &self,
+        _: &Reporter,
+        video: crate::video::stream::Video,
+        _: crate::video::stream::Start,
+    ) -> Option<Box<dyn crate::video::stream::VideoPlayer>> {
+        lock(&self.0).push(video.ending);
+        None
+    }
+}
+
+/// The same for a video of an app: only if it was begun out of mirroring.
+#[test]
+fn a_video_is_ended_here() {
+    for is_mirroring in [true, false] {
+        let (log, written) = test_log();
+        let player = Arc::new(NoVideo(Mutex::default()));
+        let video = VideoConfig { player: Some(player.clone()), ..video_config(log) };
+        let (service, _) = service_of("", None, Some(video));
+        let mut connection = service.connection(1);
+        pair(&service, &mut connection, "3939").unwrap();
+        let first = Plist::dict([
+            ("timingProtocol", "PTP".into()),
+            ("isScreenMirroringSession", is_mirroring.into()),
+        ]);
+        let (status, answer) = send(&service, &mut connection, &setup(&first));
+        assert_eq!(status, 200);
+        // (the phone answers what it's told)
+        let port = answer.get("eventPort").as_int().unwrap() as u16;
+        let mut events = TcpStream::connect((LOCAL, port)).unwrap();
+        let secret = connection.pairing.shared_secret().unwrap().to_vec();
+        std::thread::spawn(move || {
+            let mut cipher = SecureChannel::for_events(&secret, Side::Controller);
+            for _ in 0..2 {
+                answer_command(&mut events, &mut cipher, "RTSP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
+        let queue = [("type", 130.into()), ("controlType", 1.into())];
+        assert_eq!(send(&service, &mut connection, &stream(&queue)).0, 200);
+        let item = Plist::dict([
+            ("uuid", "ITEM".into()),
+            ("mediaType", "streaming".into()),
+            ("Content-Location", "https://a.example/x.m3u8".into()),
+        ]);
+        let insert = Plist::dict([("type", "insertPlayQueueItem".into()), ("item", item)]);
+        let body = Plist::dict([("params", Plist::dict([("data", insert.to_binary().into())]))]);
+        assert_eq!(send(&service, &mut connection, &request("POST", "/command", Some(&body))).0, 200);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while lock(&player.0).is_empty() {
+            assert!(Instant::now() < deadline, "{}", written.text());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        lock(&player.0)[0].end_video(By::Window);
+        assert_eq!(connection.closing().load(Acquire), is_mirroring);
+        service.connection_closed(&mut connection);
+        assert_eq!(written.text().contains("Closed: video of an app, event channel"), is_mirroring);
+    }
 }
 
 fn video_config(log: Arc<crate::video::log::TestLog>) -> VideoConfig {

@@ -18,6 +18,7 @@ use crate::receiver::ReceiverConfig;
 use crate::rtsp::{Request, Response};
 use crate::session::{AudioHost, AudioSession};
 use crate::video::describe::safe_text;
+use crate::video::ending::{Ending, Mirrors};
 use crate::video::log::Reporter;
 use crate::video::queue::{Playing, VIDEO_CONTROL, VideoQueue};
 use crate::video::session::{AUDIO_STREAM, Current, SCREEN_STREAM, ScreenSession, stream_kinds};
@@ -215,13 +216,18 @@ pub struct Ap2Connection {
     screen: Option<ScreenSession>,
     queue: Option<VideoQueue>,
     playing: Option<Playing>,
-    closing: Arc<AtomicBool>,
+    ending: Arc<Ending>,
 }
 
 impl Ap2Connection {
     /// Set when the connection should end.
     pub fn closing(&self) -> Arc<AtomicBool> {
-        self.closing.clone()
+        self.ending.closing()
+    }
+
+    /// Somebody at the PC has ended it.
+    pub fn is_ended_here(&self) -> bool {
+        self.ending.by().is_some()
     }
 
     /// Once, after the pairing: everything after the current response is encrypted.
@@ -264,6 +270,7 @@ pub struct Ap2Service {
     playing: Option<Playing>,
     /// who plays something: the screen of another sender ends
     current: Current,
+    mirrors: Arc<Mirrors>,
     control: Arc<Mutex<Control>>,
     active_sessions: AtomicI32,
     wrong_passwords: Mutex<Vec<(IpAddr, u32, Instant)>>,
@@ -343,10 +350,7 @@ fn is_video_control(stream: &Plist) -> bool {
 
 impl Ap2Service {
     pub fn new(config: Arc<ReceiverConfig>, host: Weak<dyn Ap2Host>, audio: Arc<dyn AudioHost>) -> Self {
-        let home = config
-            .home
-            .clone()
-            .map(|controllers| Arc::new(Home::new(controllers)));
+        let home = config.home.clone().map(|controllers| Arc::new(Home::new(controllers)));
         let playing = config.video.as_ref().and_then(|video| {
             let audio = audio.clone();
             let turn = Arc::<AtomicU64>::default();
@@ -362,6 +366,7 @@ impl Ap2Service {
                         }
                     })
                 },
+                ending: Arc::default(),
             })
         });
         // (a queue for videos is number 1)
@@ -369,6 +374,7 @@ impl Ap2Service {
         Self {
             playing,
             current: Current::default(),
+            mirrors: Arc::default(),
             home,
             config,
             host,
@@ -386,6 +392,7 @@ impl Ap2Service {
         // (a home knows the receiver by the id of /configure)
         let our_id = if self.home.is_some() { identity.pi.clone() } else { identity.device_id() };
         let password = &self.config.password;
+        let ending = Ending::new(self.mirrors.clone());
         Ap2Connection {
             id,
             pairing: Pairing::new(identity.signing_key(), our_id, password, self.home.clone()),
@@ -400,11 +407,11 @@ impl Ap2Service {
             controller: None,
             screen: self.config.video.as_ref().map(|video| {
                 let reporter = Reporter::new(video.log.clone(), &video.who, id);
-                ScreenSession::new(reporter, video.screen.clone(), self.current.clone())
+                ScreenSession::new(reporter, video.screen.clone(), self.current.clone(), ending.clone())
             }),
             queue: None,
-            playing: self.playing.clone(),
-            closing: Arc::default(),
+            playing: self.playing.clone().map(|playing| Playing { ending: ending.clone(), ..playing }),
+            ending,
         }
     }
 
@@ -739,12 +746,20 @@ impl Ap2Service {
     }
 
     pub fn connection_closed(&self, connection: &mut Ap2Connection) {
+        let mut parts = connection.screen.as_ref().map(ScreenSession::parts).unwrap_or_default();
+        parts.extend(connection.queue.as_ref().map(|_| "video of an app"));
+        parts.extend(connection.events.as_ref().map(|_| "event channel"));
+        parts.push("control connection");
         self.end_session(connection);
         self.release_control(connection.id);
         self.relay.end_stream(connection.id, None);
         connection.queue = None;
         connection.events = None;
-        connection.screen = None;
+        if let Some(screen) = connection.screen.take() {
+            let reporter = screen.reporter().clone();
+            drop(screen);
+            connection.ending.tell(&parts, &reporter);
+        }
     }
 
     /// Messages between the sender that plays and other devices that control it.
@@ -948,7 +963,7 @@ impl Ap2Service {
         // (one from before ends first)
         connection.events = None;
         let events = EventPort::open(client, secret, channel.clone(), Box::new(|_| {})).map_err(failed)?;
-        let controller = relay::Controller::new(channel, connection.closing.clone()).map_err(failed)?;
+        let controller = relay::Controller::new(channel, connection.ending.closing()).map_err(failed)?;
         set_plist(response, &Plist::dict([("eventPort", events.port().into())]));
         connection.events = Some(events);
         connection.controller = Some(controller);

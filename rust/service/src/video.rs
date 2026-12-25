@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tapline_engine::clock::local_time_ns;
+use tapline_engine::video::ending::{By, Ending};
 use tapline_engine::video::log::Reporter;
 use tapline_engine::video::screen::{Gain, ScreenHost, ScreenInfo, ScreenSink};
 use tapline_engine::video::stream::{self, Start, Video, VideoHost, VideoPlayer, is_on_phone, new_session};
@@ -79,8 +80,21 @@ struct Part {
     /// about playlists, which wait for the phone
     questions: AtomicUsize,
     played: Mutex<Vec<stream::Played>>,
+    /// It was closed, and isn't shown any more: with both of them somebody at the PC has ended it.
+    is_closed: AtomicBool,
+    is_gone: AtomicBool,
+    ending: Arc<Ending>,
     /// the app has said so: as if the window had been closed
     is_stopped: AtomicBool,
+}
+
+impl Part {
+    fn end(&self, by: By) {
+        match self.shows {
+            Shows::Screen => self.ending.end_screen(by),
+            Shows::Video => self.ending.end_video(by),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -216,6 +230,9 @@ impl Link {
                     };
                     let status = stream::Status { phase, position, duration, is_waiting };
                     *lock(&part.status) = (status, Instant::now());
+                    if phase == stream::Phase::Closed && !part.is_closed.swap(true, AcqRel) {
+                        self.look_at_end(&part);
+                    }
                 }
             }
             FromVideo::Want { id, question, location } => {
@@ -226,6 +243,9 @@ impl Link {
             FromVideo::Gone { id } => {
                 if let Some(part) = part(id) {
                     part.is_over.store(true, Release);
+                    if !part.is_gone.swap(true, AcqRel) {
+                        self.look_at_end(&part);
+                    }
                 }
             }
             FromVideo::Gain { id, gain } => {
@@ -296,6 +316,12 @@ impl Link {
         Ok(())
     }
 
+    fn look_at_end(&self, part: &Part) {
+        if part.is_closed.load(Acquire) && part.is_gone.load(Acquire) {
+            part.end(if self.is_hidden.load(Acquire) { By::Obs } else { By::Window });
+        }
+    }
+
     /// The program needs a playlist of the phone. The address goes to the phone, and nowhere else.
     fn ask(self: &Arc<Self>, id: u32, part: Arc<Part>, question: u32, location: String) -> io::Result<()> {
         if part.video.is_none() || !is_on_phone(&location) || location.chars().any(char::is_control) {
@@ -325,7 +351,7 @@ impl Link {
         Ok(())
     }
 
-    fn add(self: &Arc<Self>, receiver: &str, position: f64, content: Content) -> Entry {
+    fn add(self: &Arc<Self>, receiver: &str, position: f64, content: Content, ending: Arc<Ending>) -> Entry {
         let (shows, video, gain, copy) = match content {
             Content::Screen(gain) => (Shows::Screen, None, Some(gain), None),
             Content::Video(video, copy) => (Shows::Video, Some(video), None, Some(copy)),
@@ -344,6 +370,9 @@ impl Link {
             questions: AtomicUsize::new(0),
             played: Mutex::default(),
             is_stopped: AtomicBool::new(false),
+            is_closed: AtomicBool::new(false),
+            is_gone: AtomicBool::new(false),
+            ending,
         });
         lock(&self.parts).insert(id, part.clone());
         Entry { link: self.clone(), id, part, is_low_latency: false }
@@ -591,6 +620,7 @@ impl VideoProgram {
         for part in ours.iter().filter(|_| is_stop) {
             part.is_stopped.store(true, Release);
             part.is_over.store(true, Release);
+            part.end(By::App);
         }
         true
     }
@@ -632,7 +662,12 @@ impl ScreenHost for ReceiverVideo {
 
     fn open(&self, _: &Reporter, info: &ScreenInfo) -> Option<Box<dyn ScreenSink>> {
         info.gain.set(1.);
-        let mut entry = self.program.link()?.add(&self.receiver, 0., Content::Screen(info.gain.clone()));
+        let mut entry = self.program.link()?.add(
+            &self.receiver,
+            0.,
+            Content::Screen(info.gain.clone()),
+            info.ending.clone(),
+        );
         entry.is_low_latency = (self.is_low_latency)();
         let (receiver, name) = (self.receiver.clone(), info.name.clone());
         entry.link.send(&ToVideo::Screen { id: entry.id, session: new_session(), receiver, name });
@@ -649,7 +684,8 @@ impl VideoHost for ReceiverVideo {
         let link = self.program.link()?;
         let (location, name, session) = (video.location.clone(), video.name.clone(), video.session);
         let position = number(start.position, MAX_TIME);
-        let entry = link.add(&self.receiver, position, Content::Video(video, self.copy.clone()));
+        let ending = video.ending.clone();
+        let entry = link.add(&self.receiver, position, Content::Video(video, self.copy.clone()), ending);
         entry.link.send(&ToVideo::Open {
             id: entry.id,
             session,

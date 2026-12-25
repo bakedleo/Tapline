@@ -38,8 +38,18 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 type Questions = Arc<Mutex<HashMap<u32, SyncSender<Option<Vec<u8>>>>>>;
 
 enum Part {
-    Screen { shown: Shown, is_told: bool, gain: f64 },
-    Video { player: Played, languages: Languages, questions: Questions, told: Vec<stream::Played> },
+    Screen {
+        shown: Shown,
+        is_told: bool,
+        gain: f64,
+    },
+    Video {
+        player: Played,
+        languages: Languages,
+        questions: Questions,
+        told: Vec<stream::Played>,
+        is_told: bool,
+    },
 }
 
 type Parts = Arc<Mutex<HashMap<u32, Part>>>;
@@ -147,14 +157,27 @@ impl Program {
             ToVideo::Open { id, session, location, position, rate, volume, device, receiver, name } => {
                 let (languages, questions) = (Languages::default(), Questions::default());
                 let ask = asker(id, questions.clone(), self.out.clone());
-                let video = Video { name, location, languages: languages.clone(), session, ask };
+                let video = Video {
+                    name,
+                    location,
+                    languages: languages.clone(),
+                    session,
+                    ask,
+                    ending: Arc::default(),
+                };
                 let start = Start { position, rate, volume };
                 let sink = sink(id, self.out.clone());
                 let player =
                     self.windows.play(&self.reporter(id), video, start, device, receiver, Some(sink));
                 self.add(
                     id,
-                    player.map(|player| Part::Video { player, languages, questions, told: Vec::new() }),
+                    player.map(|player| Part::Video {
+                        player,
+                        languages,
+                        questions,
+                        told: Vec::new(),
+                        is_told: false,
+                    }),
                 )?;
             }
             ToVideo::Rate { id, rate } => self.with_player(id, |player| player.set_rate(rate)),
@@ -261,9 +284,22 @@ fn report(
         }
         for (id, part) in lock(parts).iter_mut() {
             let news = match part {
-                Part::Video { player, .. } => status_of(*id, &player.status()),
+                Part::Video { player, is_told, .. } => {
+                    let status = status_of(*id, &player.status());
+                    if player.is_closed() && !*is_told {
+                        // (both of them: somebody has closed it, see the messages)
+                        *is_told = out.try_send(FromVideo::Gone { id: *id }).is_ok();
+                    }
+                    status
+                }
                 Part::Screen { shown, is_told, .. } if shown.is_over() && !*is_told => {
                     *is_told = true;
+                    if shown.is_closed() {
+                        let phase = stream::Phase::Closed;
+                        let status =
+                            stream::Status { phase, position: 0., duration: None, is_waiting: false };
+                        let _ = out.try_send(status_of(*id, &status));
+                    }
                     FromVideo::Gone { id: *id }
                 }
                 Part::Screen { shown, gain, .. } if shown.gain() != *gain => {

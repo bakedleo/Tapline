@@ -4,6 +4,7 @@
 
 pub mod app;
 pub mod describe;
+pub mod ending;
 pub mod fairplay;
 pub mod fetch;
 pub mod hls;

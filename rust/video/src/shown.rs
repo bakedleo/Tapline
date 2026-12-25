@@ -65,6 +65,13 @@ impl Source for Parts {
 
 pub struct Played(Player, Arc<Stream>);
 
+impl Played {
+    /// Somebody at the PC has ended it.
+    pub fn is_closed(&self) -> bool {
+        self.0.is_closed()
+    }
+}
+
 impl VideoPlayer for Played {
     fn set_rate(&self, rate: f64) {
         self.0.set_rate(rate);
@@ -109,7 +116,11 @@ impl Windows {
         test_server: Option<String>,
     ) -> std::io::Result<Self> {
         let fetcher = Arc::new(Fetcher::new(test_server)?);
-        let stage = Stage::new(title.into(), desk, Arc::new(move |text| log.line(log::Level::Info, "window", &text)))?;
+        let stage = Stage::new(
+            title.into(),
+            desk,
+            Arc::new(move |text| log.line(log::Level::Info, "window", &text)),
+        )?;
         Ok(Self { stage, fetcher })
     }
 
@@ -181,6 +192,11 @@ impl Shown {
     /// What somebody at the window has made of the sound.
     pub fn gain(&self) -> f64 {
         self.0.gain()
+    }
+
+    /// Somebody at the PC has ended it.
+    pub fn is_closed(&self) -> bool {
+        self.0.is_closed()
     }
 
     /// The window was closed, or shows something else.

@@ -1,6 +1,7 @@
 //! The screen and its sound on one connection: the keys, the clock and the ports.
 
 use super::describe::name_for_people;
+use super::ending::Ending;
 use super::fairplay::{KEY_MESSAGE_LEN, unwrap_key};
 use super::log::Reporter;
 use super::ntp::NtpClient;
@@ -71,8 +72,8 @@ pub struct ScreenSession {
     /// that of the last picture, for the key of its sound
     screen_id: Option<u64>,
     streams: Vec<(i64, Ports)>,
-    /// the sender has said that it's about its screen
-    is_mirroring: bool,
+    /// It knows whether the sender has said that it's about its screen.
+    ending: Arc<Ending>,
     info: ScreenInfo,
     /// Whose screen or music is there: the last one's.
     current: Current,
@@ -88,7 +89,12 @@ fn failed(reporter: &Reporter, e: &io::Error) -> u16 {
 
 impl ScreenSession {
     /// `host`: shows the screen; None: it's only checked.
-    pub fn new(reporter: Reporter, host: Option<Arc<dyn ScreenHost>>, current: Current) -> Self {
+    pub fn new(
+        reporter: Reporter,
+        host: Option<Arc<dyn ScreenHost>>,
+        current: Current,
+        ending: Arc<Ending>,
+    ) -> Self {
         Self {
             reporter,
             host,
@@ -98,8 +104,8 @@ impl ScreenSession {
             timeline: Arc::default(),
             screen_id: None,
             streams: Vec::new(),
-            is_mirroring: false,
-            info: ScreenInfo::default(),
+            info: ScreenInfo { ending: ending.clone(), ..ScreenInfo::default() },
+            ending,
             current,
         }
     }
@@ -117,9 +123,10 @@ impl ScreenSession {
 
     /// The first SETUP. Gives the port of our side of the clock, 0 if there is none.
     pub fn begin(&mut self, setup: &Plist, client: IpAddr) -> u16 {
-        self.is_mirroring = setup.get("isScreenMirroringSession").as_bool() == Some(true);
+        let is_mirroring = setup.get("isScreenMirroringSession").as_bool() == Some(true);
+        self.ending.begin(client, is_mirroring, &self.reporter);
         self.info.name = name_for_people(setup.get("name").as_str());
-        if let Some(host) = self.host.as_ref().filter(|_| self.is_mirroring) {
+        if let Some(host) = self.host.as_ref().filter(|_| is_mirroring) {
             host.prepare();
         }
         if setup.has("ekey") {
@@ -156,7 +163,7 @@ impl ScreenSession {
 
     /// The screen is there, or announced: the sound is that of the screen, too.
     pub fn is_active(&self) -> bool {
-        self.is_mirroring || self.streams.iter().any(|(kind, _)| *kind == SCREEN_STREAM)
+        self.ending.is_mirroring() || self.streams.iter().any(|(kind, _)| *kind == SCREEN_STREAM)
     }
 
     fn add(&mut self, kind: i64, ports: Ports) {
@@ -172,6 +179,10 @@ impl ScreenSession {
         client: IpAddr,
         secret: Option<&[u8]>,
     ) -> Result<Plist, u16> {
+        // (the connection is about to end)
+        if self.ending.by().is_some() {
+            return Err(503);
+        }
         if self.host.as_ref().is_some_and(|host| !host.is_there()) {
             self.reporter.say("PROBLEM: the screen can't be shown: the Tapline app doesn't run");
             return Err(503);
@@ -274,6 +285,12 @@ impl ScreenSession {
         Ok((answer, session))
     }
 
+    /// What there is, for the log.
+    pub fn parts(&self) -> Vec<&'static str> {
+        let of = |kind, name| self.streams.iter().any(|(known, _)| *known == kind).then_some(name);
+        [of(SCREEN_STREAM, "picture"), of(AUDIO_STREAM, "sound")].into_iter().flatten().collect()
+    }
+
     /// Who plays the sound.
     pub fn sound(&self) -> Option<Arc<Ap2Session>> {
         self.streams.iter().find_map(|(_, ports)| match ports {
@@ -287,7 +304,7 @@ impl ScreenSession {
         if kinds.is_empty() {
             self.streams.clear();
             self.clock = None;
-            self.is_mirroring = false;
+            self.ending.mirroring_is_over();
             return false;
         }
         let is_ours = kinds.iter().all(|kind| self.streams.iter().any(|(known, _)| known == kind));
