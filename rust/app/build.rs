@@ -8,6 +8,9 @@ fn main() {
         .set("FileDescription", description)
         .set("ProductName", "Tapline")
         .set("CompanyName", "Zehner Software")
+        .set("LegalCopyright", "Zehner Software, GPL-3.0")
+        .set("InternalName", "Tapline")
+        .set("OriginalFilename", "Tapline.exe")
         // Windows Installer doesn't put an older file in the place of a newer one: with a version below
         // those of 0.1.x its installers can bring them back
         .set("FileVersion", "0.1.0.0")
