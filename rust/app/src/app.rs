@@ -4,6 +4,7 @@ use crate::app_settings::{AppSettings, format_color, parse_color};
 use crate::appearance::{Appearance, ICONS};
 use crate::client::{Client, Event};
 use crate::keys::{Key, Keys};
+use crate::mini::{Event as MiniEvent, Mini, begins_in_stack};
 use crate::now_playing::{
     MUTE, NowPlaying, format_db, format_time, level, limit_volume, percent, step_volume,
 };
@@ -54,6 +55,8 @@ struct App {
     main: ui::MainWindow,
     flyout: ui::Flyout,
     mini: ui::MiniPlayer,
+    /// where the mini player is
+    mini_place: Mini,
     popup: ui::SongPopup,
     tray: ui::Tray,
     keys: Option<Keys>,
@@ -165,6 +168,7 @@ impl App {
             main: ui::MainWindow::new()?,
             flyout: ui::Flyout::new()?,
             mini: ui::MiniPlayer::new()?,
+            mini_place: Mini::new(|event| with(|app| app.on_mini(event))),
             popup: ui::SongPopup::new()?,
             tray: ui::Tray::new()?,
             keys: Keys::new(|key| with(|app| app.on_key(key)))
@@ -895,6 +899,7 @@ impl App {
                 self.call(method, receiver, false, |_, _| {});
             }
             "quit" => {
+                self.mini_place.leave(desktop::handle(self.mini.window()));
                 self.settings.borrow_mut().save();
                 let _ = self.tray.hide();
                 let _ = slint::quit_event_loop();
@@ -1211,6 +1216,7 @@ impl App {
                 self.place_mini(&settings);
                 show(&self.mini);
             } else if !is_shown && is_visible(self.mini.window()) {
+                self.mini_place.leave(desktop::handle(self.mini.window()));
                 let _ = self.mini.hide();
             }
         }
@@ -1219,13 +1225,21 @@ impl App {
         self.keep_on_top();
         self.show_players();
         // the window exists only after a moment
-        Timer::single_shot(Duration::from_millis(50), || with(Self::show_look));
+        Timer::single_shot(Duration::from_millis(50), || {
+            with(|app| {
+                app.show_look();
+                app.join_stack();
+            });
+        });
     }
 
     fn show_look(&self) {
         let settings = self.settings.borrow();
         let (look, has_blur) = views::look(&settings, &self.main.global::<Theme>().get_colors());
-        if let Some(hwnd) = desktop::handle(self.mini.window()) {
+        let hwnd = desktop::handle(self.mini.window());
+        let home = video::look(&settings, desktop::is_dark());
+        self.mini_place.set_look(hwnd, home, settings.is_on("miniPlayerOnTop"));
+        if let Some(hwnd) = hwnd {
             desktop::set_dark(hwnd, look.dark);
             let (corners, opacity) = (settings.number("miniCorners"), settings.number("miniOpacity"));
             desktop::style_mini_player(hwnd, has_blur, corners, opacity);
@@ -1360,6 +1374,14 @@ impl App {
             return;
         }
         self.keep_on_top();
+        self.join_stack();
+        // (its place in the stack is nobody's choice)
+        if self.mini_place.is_out() {
+            self.save_place();
+        }
+    }
+
+    fn save_place(&self) {
         let at = self.mini.window().position();
         let mut settings = self.settings.borrow_mut();
         let has_place =
@@ -1369,6 +1391,30 @@ impl App {
             settings.set("miniPlayerY", at.y);
             drop(settings);
             self.save_soon();
+        }
+    }
+
+    /// The mini player is shown. (Not for the pictures: there it's beside the screen, and nothing ticks.)
+    fn join_stack(&'static self) {
+        if is_visible(self.mini.window())
+            && self.tick.running()
+            && let Some(hwnd) = desktop::handle(self.mini.window())
+        {
+            self.mini_place.join(hwnd);
+        }
+    }
+
+    fn on_mini(&'static self, event: MiniEvent) {
+        match event {
+            MiniEvent::Run(command) => self.run_player(command),
+            MiniEvent::Moved => {
+                let is_out = self.mini_place.is_out();
+                self.settings.borrow_mut().set("miniPlayerInStack", !is_out);
+                if is_out {
+                    self.save_place();
+                }
+                self.save_soon();
+            }
         }
     }
 
@@ -1382,13 +1428,18 @@ impl App {
     }
 
     fn place_mini(&self, settings: &AppSettings) {
-        let place = settings.position().filter(|(x, y)| desktop::screen_at(*x, *y).is_some());
-        // the first time (or its screen is gone): at the bottom right, above the tray
-        let (x, y) = place.unwrap_or_else(|| {
-            let screen = desktop::main_screen();
-            let px = |dip: f32| (dip * screen.scale) as i32;
-            (screen.right - px(396.0), screen.bottom - px(166.0))
-        });
+        // at the bottom right, above the tray: there it began before it had a stack
+        let screen = desktop::main_screen();
+        let px = |dip: f32| (dip * screen.scale) as i32;
+        let untouched = (screen.right - px(396.0), screen.bottom - px(166.0));
+        let place = settings.position();
+        let is_reachable = place.is_some_and(|(x, y)| desktop::screen_at(x, y).is_some());
+        let is_in = begins_in_stack(settings.is_mini_in_stack(), place, untouched, is_reachable);
+        self.mini_place.set_look(None, video::look(settings, desktop::is_dark()), true);
+        self.mini_place.set_out(!is_in);
+        let place =
+            if is_in { self.mini_place.first_place(desktop::handle(self.mini.window())) } else { place };
+        let (x, y) = place.unwrap_or(untouched);
         self.mini.window().set_position(PhysicalPosition::new(x, y));
     }
 

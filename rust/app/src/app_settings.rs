@@ -68,6 +68,11 @@ impl AppSettings {
         get("miniPlayerX").zip(get("miniPlayerY")).filter(|(x, _)| *x != i32::MIN)
     }
 
+    /// What somebody has decided about the mini player; none before that.
+    pub fn is_mini_in_stack(&self) -> Option<bool> {
+        self.values.get("miniPlayerInStack").and_then(Value::as_bool)
+    }
+
     /// True if it is another value.
     pub fn set(&mut self, key: &str, value: impl Into<Value>) -> bool {
         let value = value.into();

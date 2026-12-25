@@ -4,7 +4,9 @@
 #   pwsh tools/popup-stack-check.ps1 [-Only name]
 # It moves the mouse for the drags: leave the PC alone meanwhile. Much of it comes from Porchlight's
 # tools/popup-stack-check.ps1 (MIT License, Copyright (c) 2026 Porchlight contributors).
-param([string]$Only, [string]$Folder)
+# With -App (a test build of Tapline.exe, see docs/VIDEO.md) also its mini player; its settings are in a new
+# folder of their own meanwhile, and the build has to be one with TAPLINE_TEST_PRODUCT.
+param([string]$Only, [string]$Folder, [string]$App, [string]$Product = "TaplineVideoTest")
 $ErrorActionPreference = "Stop"
 if (-not $Folder) { $Folder = Join-Path (Resolve-Path (Join-Path $PSScriptRoot "..")) "target\debug\examples" }
 $Exe = Join-Path $Folder "stack-window.exe"
@@ -45,7 +47,7 @@ public static class T {
     EnumWindows((h, l) => { if (!IsWindowVisible(h)) return true;
       var w = new Win { H = (long)h, Ver = (ulong)(long)GetProp(h, "PopupStack.Version"), Order = (ulong)(long)GetProp(h, "PopupStack.Order"), Corner = (ulong)(long)GetProp(h, "PopupStack.Corner"), Mon = (ulong)(long)GetProp(h, "PopupStack.Monitor"), Size = (ulong)(long)GetProp(h, "PopupStack.Size") };
       GetWindowThreadProcessId(h, out w.Pid); var s = new StringBuilder(99); GetClassName(h, s, 99); w.Cls = s.ToString();
-      
+      s.Clear(); GetWindowText(h, s, 99); w.Title = s.ToString();
       RECT r; GetWindowRect(h, out r); w.X = r.L; w.Y = r.T; w.W = r.R - r.L; w.Ht = r.B - r.T; o.Add(w); return true; }, IntPtr.Zero);
     return o; }
   public static MI Mon(out int dpi) { var m = MonitorFromPoint(new POINT(), 1); var i = new MI { cb = 40 }; GetMonitorInfo(m, ref i); uint x, y; GetDpiForMonitor(m, 0, out x, out y); dpi = (int)x; return i; }
@@ -96,7 +98,7 @@ public static class T {
 '@
 [void][T]::SetThreadDpiAwarenessContext([IntPtr]-4)
 
-$script:results = @(); $script:ours = $null; $script:peerp = $null; $script:fails = @(); $script:h = 0
+$script:results = @(); $script:ours = $null; $script:peerp = $null; $script:fails = @(); $script:h = 0; $script:app = $null; $script:data = $null
 function Start-Program([string]$exe) {
     $i = [Diagnostics.ProcessStartInfo]::new($exe); $i.UseShellExecute = $false; $i.RedirectStandardInput = $true; $i.RedirectStandardOutput = $true
     $i.CreateNoWindow = $true
@@ -106,13 +108,13 @@ function Start-Ours { $script:ours = Start-Program $Exe; $script:h = [long]$scri
 function Start-Peer { $script:peerp = Start-Program $Peer; Start-Sleep -Milliseconds 400 }
 function Start-Both { Start-Ours; Start-Peer }
 function Stop-Both {
-    foreach ($p in $script:ours, $script:peerp) { if ($p -and -not $p.HasExited) { $p.Kill(); [void]$p.WaitForExit(5000) } }
-    $script:ours = $null; $script:peerp = $null
+    foreach ($p in $script:ours, $script:peerp, $script:app) { if ($p -and -not $p.HasExited) { $p.Kill(); [void]$p.WaitForExit(5000) } }
+    $script:ours = $null; $script:peerp = $null; $script:app = $null
 }
 function Ask($p, [string]$c) { $p.StandardInput.WriteLine($c); $p.StandardInput.Flush(); $p.StandardOutput.ReadLine() }
 function Ours([string]$c) { [void](Ask $script:ours $c) }
 function Peer([string]$c) { Ask $script:peerp $c }
-function Pids { @($script:ours, $script:peerp | Where-Object { $_ } | ForEach-Object Id) }
+function Pids { @($script:ours, $script:peerp, $script:app | Where-Object { $_ } | ForEach-Object Id) }
 function Win([long]$h) { [T]::All() | Where-Object H -eq $h }
 function Open-Peer([int]$w = 480, [int]$h = 270) { $a = (Peer "open $w $h") -split " "; [pscustomobject]@{ N = [int]$a[0]; H = [long]$a[1] } }
 function Wait-For([scriptblock]$b, [double]$s) { $t = [Diagnostics.Stopwatch]::StartNew(); do { $r = & $b; if ($r) { return $r }; Start-Sleep -Milliseconds 20 } while ($t.Elapsed.TotalSeconds -lt $s) }
@@ -400,6 +402,64 @@ Scenario "no endless messages" {
     Ours "hide"; [void](Settled "ended" 3 0 2); Start-Sleep 3; $f = Peer "stats"
     $n = [int]($f -split " ")[0] - [int]($e -split " ")[0]; Expect ($n -le 4) "$n messages for one end"
     "received, posted, moved: $e, steady for 10 s; one end brought $n"
+}
+# --- the mini player of the app ---
+function Settings-File { Join-Path $script:data "$Product\app.json" }
+function Saved { Get-Content (Settings-File) -Raw | ConvertFrom-Json }
+# $values: more settings; without them those of the last time
+function Start-App([hashtable]$values) {
+    if ($null -ne $values) {
+        $script:data = Join-Path ([IO.Path]::GetTempPath()) "tapline-stack-$PID-$([guid]::NewGuid().ToString('N').Substring(0, 6))"
+        [void](New-Item -ItemType Directory -Force (Split-Path (Settings-File)))
+        $values.miniPlayer = $true; $values | ConvertTo-Json | Set-Content (Settings-File)
+    }
+    $i = [Diagnostics.ProcessStartInfo]::new($App, "--tray"); $i.UseShellExecute = $false; $i.Environment["LOCALAPPDATA"] = $script:data
+    $script:app = [Diagnostics.Process]::Start($i)
+    $w = Wait-For { [T]::All() | Where-Object { $_.Pid -eq $script:app.Id -and $_.Title -eq "Tapline mini player" } } 15
+    if (-not $w) { throw "the mini player didn't come" }
+    $script:h = [long]$w.H; Start-Sleep -Milliseconds 700
+}
+function Stop-App { $script:app.Kill(); [void]$script:app.WaitForExit(5000); $script:app = $null }
+# by its title: only there it can be dragged
+function Drag-Mini([int]$x, [int]$y, [scriptblock]$held) {
+    $w = Win $h; $cx = [int]($w.X + $w.W * 0.45); $cy = [int]($w.Y + $w.Ht * 0.25)
+    Press $h $cx $cy; [void][T]::SetCursorPos($cx - 12, $cy); Start-Sleep -Milliseconds 100
+    try { Glide ($x + $cx - $w.X) ($y + $cy - $w.Y); if ($held) { & $held } } finally { Release }
+}
+if ($App) {
+    Scenario "mini player: with the video and another app" {
+        Start-App @{ videoCorner = "top-right" }; $mini = $h
+        Start-Ours; Ours "corner 2"; Show; $video = $h; Start-Peer; [void](Peer "corner 2"); $b = Open-Peer
+        [void](Settled "all three" 4 0 3); Order-Is "all three" $mini, $video, $b.H
+        Expect ((Win $mini).Ver -ne 0) "the mini player isn't in the stack"
+        # out, while the others change
+        $script:h = $mini
+        Drag-Mini 60 300 { $r = (Win $mini).Rect; [void](Peer "close $($b.N)"); Stays "held" 1500 $r }
+        [void](Settled "out" 3 0 1); $w = Win $mini; Expect ($w.Ver -eq 0) "it is still in the stack"
+        Start-Sleep 1; $s = Saved; Expect ($s.miniPlayerInStack -eq $false -and $s.miniPlayerX -eq $w.X -and $s.miniPlayerY -eq $w.Y) "saved: $s"
+        # there again after a new start
+        Stop-App; Start-App; Expect ((Win $h).Rect -eq $w.Rect -and (Win $h).Ver -eq 0) "after a new start at $((Win $h).Rect), not $($w.Rect)"
+        # in again, before the video
+        $v = Win $video; Drag-Mini ($v.X + $v.W - $w.W) ($v.Y - 20) { $script:o = [T]::All() | Where-Object { $_.Pid -eq $script:app.Id -and $_.Cls -eq "TaplineSlot" } }
+        Expect ($null -ne $o) "no outline"; [void](Settled "in again" 3 0 2); Order-Is "in again" $h, $video
+        Start-Sleep 1; Expect ((Saved).miniPlayerInStack -eq $true) "not saved that it's in"
+    }
+    Scenario "mini player: pressed while the stack changes" {
+        Start-Peer; [void](Peer "corner 2"); $b = Open-Peer; Start-App @{ videoCorner = "top-right" }; [void](Settled "opened" 4 0 2); $w = Win $h
+        # on its title, on its empty edge
+        foreach ($f in @(0.45, 0.25), @(0.45, 0.97)) {
+            Press $h ([int]($w.X + $w.W * $f[0])) ([int]($w.Y + $w.Ht * $f[1]))
+            try { [void](Peer "close $($b.N)"); Stays "pressed at $f" 2500 $w.Rect } finally { Release }
+            [void](Settled "let go" 3 0 1)
+            # (behind the peer's again)
+            $b = Open-Peer; $t = Win $h; Drag-Mini ($t.X) ((Win $b.H).Y + 200) $null; [void](Settled "again" 3 0 2); $w = Win $h
+        }
+    }
+    Scenario "mini player: a place from before, the centre" {
+        Start-App @{ miniPlayerX = 300; miniPlayerY = 400 }; $w = Win $h
+        Expect ($w.X -eq 300 -and $w.Y -eq 400 -and $w.Ver -eq 0) "it is at $($w.Rect)"; Stop-App
+        Start-App @{ videoCorner = "centre" }; [void](Settled "the centre" 3 0 1); Expect ((Win $h).Corner -eq 4) "in corner $((Win $h).Corner)"
+    }
 }
 [void][T]::SetCursorPos($at.X, $at.Y)
 $bad = @($script:results | Where-Object { -not $_.Ok }).Count

@@ -98,6 +98,13 @@ Dragged out, the window stays where it is dropped; near the stack an outline (`m
 in. In the centre, in full screen and with "OBS only" it takes no part in the layout. `tools/popup-stack-check.ps1` tries all that
 with a second program in the part of Porchlight.
 
+The mini player of the app stands in the same stack, on the screen and in the corner of the video window (at the bottom
+right if that is the centre). It is another process and another kind of window, but the same code: `stacked.rs` has what a
+window in a stack does, `hold.rs` whether somebody holds it (from the press on: then nothing else moves it), and `app/src/mini.rs`
+joins both to the window of Slint. Dragged out, it stays there also the next time (`miniPlayerInStack`, `miniPlayerX`, `miniPlayerY`
+in `app.json`), until somebody drops it in the stack or takes "Back to stack" in its menu (right mouse button). A place that an
+earlier version saved stays, unless it is the one where that version put it by itself.
+
 The thread of the window only says what the controls look like (`controls.rs`, a list of shapes). Whoever draws
 the picture draws them over it, with the same `Present`: the shapes become a texture only when they change
 (`overlay.rs`, Direct2D), and the renderer blends it. If the picture stands still, the drawing thread looks every 15 ms whether

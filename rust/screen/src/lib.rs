@@ -9,7 +9,7 @@ mod controls;
 pub mod decoder;
 pub mod hold;
 mod mark;
-mod menu;
+pub mod menu;
 pub mod monitors;
 pub mod overlay;
 pub mod parts;
@@ -18,7 +18,8 @@ pub mod player;
 pub mod render;
 pub mod share;
 pub mod sound;
-mod stack;
+pub mod stack;
+pub mod stacked;
 pub mod stage;
 #[cfg(any(test, feature = "test-media"))]
 pub mod test_media;

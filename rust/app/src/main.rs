@@ -17,6 +17,7 @@ mod app_settings;
 mod client;
 mod desktop;
 mod keys;
+mod mini;
 mod now_playing;
 mod obs;
 mod toast;

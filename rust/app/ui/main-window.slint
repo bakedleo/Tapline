@@ -610,7 +610,7 @@ component Player inherits Page {
             first: true;
             glyph: "\u{E8A7}";
             title: "Show mini player";
-            description: "Same toggle as the tray popup and Ctrl+Alt+M. It stays on screen until you turn it off";
+            description: "Same toggle as the tray popup and Ctrl+Alt+M. It stays on screen until you turn it off, in one stack with the video window and Porchlight's camera windows. Drag it out to keep it somewhere else";
             Toggle { label: "Show mini player"; checked: State.player.shown; toggled(on) => { Do.set-bool("app/miniPlayer", on); } }
         }
         Row {
@@ -793,7 +793,7 @@ component Video inherits Page {
         Row {
             glyph: "\u{E78B}";
             title: "Start in this corner";
-            description: "It stacks there with Porchlight's camera windows. If you drag it out, it stays there until it closes";
+            description: "It stacks there with the mini player and Porchlight's camera windows. If you drag it out, it stays there until it closes";
             Choice {
                 width: 260px;
                 label: "Start in this corner";

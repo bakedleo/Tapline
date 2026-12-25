@@ -1,5 +1,5 @@
 <!-- The same text as docs/popup-stack.md of Porchlight (f423bef), MIT License, Copyright (c) 2026 Porchlight contributors.
-     Both apps follow it: change it only in both. In Tapline: rust/screen/src/stack.rs and window.rs. -->
+     Both apps follow it: change it only in both. In Tapline: rust/screen/src/stack.rs and stacked.rs. -->
 
 # Shared popup stack, version 1
 

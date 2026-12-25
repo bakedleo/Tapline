@@ -130,6 +130,7 @@ impl App {
         place(self.mini.window(), 2000);
         place(self.popup.window(), 3000);
         self.tick.stop();
+        self.mini_place.leave(crate::desktop::handle(self.mini.window()));
         self.popup_shows_song.set(true);
         let shown = [self.main.show(), self.flyout.show(), self.mini.show(), self.popup.show()];
         if let Some(e) = shown.into_iter().find_map(Result::err) {
