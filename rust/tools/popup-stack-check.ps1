@@ -84,6 +84,10 @@ public static class T {
   [DllImport("user32")] static extern bool GetGUIThreadInfo(uint t, ref GTI i);
   // whether Windows moves the window now, or changes its size
   public static bool Dragging(long h) { int p; var i = new GTI { cb = Marshal.SizeOf(typeof(GTI)) }; return GetGUIThreadInfo(GetWindowThreadProcessId((IntPtr)h, out p), ref i) && (i.flags & 2) != 0; }
+  [DllImport("user32")] static extern IntPtr GetForegroundWindow();
+  public static int InFront() { int p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return p; }
+  // whether the window has the mouse: ours take it when a press arrives
+  public static bool HasMouse(long h) { int p; var i = new GTI { cb = Marshal.SizeOf(typeof(GTI)) }; return GetGUIThreadInfo(GetWindowThreadProcessId((IntPtr)h, out p), ref i) && (long)i.capture == h; }
   [DllImport("user32")] static extern void keybd_event(byte vk, byte scan, uint f, IntPtr e);
   public static void Type(byte vk) { keybd_event(vk, 0, 1, IntPtr.Zero); keybd_event(vk, 0, 3, IntPtr.Zero); }
   public static void AltTab() { keybd_event(0x12, 0, 0, IntPtr.Zero); keybd_event(9, 0, 0, IntPtr.Zero); keybd_event(9, 0, 2, IntPtr.Zero); keybd_event(0x12, 0, 2, IntPtr.Zero); }
@@ -147,7 +151,10 @@ function Press([long]$h, [int]$x, [int]$y) {
     [void][T]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 250
     # (a notification can lie over the bottom right corner for a while)
     if (-not (Wait-For { [T]::Over($h, $x, $y) } 20)) { throw "another window is at $x,${y}: $([T]::ClassAt($x, $y))" }
-    [T]::mouse_event(2, 0, 0, 0, 0); Start-Sleep -Milliseconds 80
+    [T]::mouse_event(2, 0, 0, 0, 0)
+    # (on a busy PC Windows hands it over up to seconds later: until then nobody holds the window)
+    if (-not (Wait-For { [T]::HasMouse($h) } 8)) { Release; throw "the press didn't arrive" }
+    Start-Sleep -Milliseconds 80
 }
 function Glide([int]$x, [int]$y) {
     $p = New-Object T+POINT; [void][T]::GetCursorPos([ref]$p)
@@ -208,7 +215,27 @@ function Scenario([string]$name, [scriptblock]$body) {
     $script:fails | ForEach-Object { Write-Host "        $_" }
 }
 
+# Windows lets no simulated click through while a program with administrator rights (the Task Manager, say) is in front.
+# So Alt+Tab, which one of the checks presses, may lead to nothing but one of two small windows of our own.
+$script:fronts = @()
+function Is-Blocked { $p = Get-Process -Id ([T]::InFront()) -ErrorAction SilentlyContinue; $p -and -not $p.Path }
+function Open-Fronts {
+    if (Is-Blocked) { Write-Host "BLOCKED: $((Get-Process -Id ([T]::InFront())).ProcessName) is in front, with administrator rights: click on another window first"; exit 99 }
+    foreach ($n in 1..2) {
+        $title = "Tapline check, window $n"
+        $script:fronts += Start-Process powershell.exe "-NoProfile -Command `"[void](New-Object -ComObject WScript.Shell).Popup('It closes by itself after the checks.', 0, '$title', 65536)`"" -WindowStyle Hidden -PassThru
+        $w = Wait-For { [T]::All() | Where-Object { $_.Title -eq $title } } 15; if (-not $w) { throw "no window $n" }
+        # (one lies over the other: the title of this one is free as long as it isn't behind)
+        if ([T]::InFront() -ne $w.Pid -and [T]::Over($w.H, $w.X + 60, $w.Y + 14)) {
+            [void][T]::SetCursorPos($w.X + 60, $w.Y + 14); [T]::mouse_event(2, 0, 0, 0, 0); [T]::mouse_event(4, 0, 0, 0, 0)
+        }
+        if (-not (Wait-For { [T]::InFront() -eq $w.Pid } 5)) { throw "window $n doesn't come to the front" }
+    }
+}
+function Close-Fronts { foreach ($p in $script:fronts) { if (-not $p.HasExited) { $p.Kill() } }; $script:fronts = @() }
+
 $at = New-Object T+POINT; [void][T]::GetCursorPos([ref]$at)
+try { Open-Fronts } catch { Close-Fronts; throw }
 
 Scenario "open and close" {
     Start-Both
@@ -549,6 +576,7 @@ if ($App) {
         Start-App @{ videoCorner = "centre" }; [void](Settled "the centre" 3 0 1); Expect ((Win $h).Corner -eq 4) "in corner $((Win $h).Corner)"
     }
 }
+Close-Fronts
 [void][T]::SetCursorPos($at.X, $at.Y)
 $bad = @($script:results | Where-Object { -not $_.Ok }).Count
 Write-Host "$($script:results.Count - $bad) of $($script:results.Count) passed"
