@@ -578,6 +578,15 @@ mod tests {
         keep_installers(&places, "rollback", &installer).unwrap();
         assert_eq!(version_in(&places.current()).unwrap(), "1.2.0");
         assert_eq!(version_in(&places.previous()), None);
+        // to a beta, to the next one, and back
+        install("1.2.0", "1.4.0-beta.1");
+        install("1.4.0-beta.1", "1.4.0-beta.2");
+        assert_eq!(version_in(&places.previous()).unwrap(), "1.4.0-beta.1");
+        assert!(prepare(&places, &key, "1.4.0-beta.2", "rollback", "1.4.0-beta.1").is_ok());
+        install("1.4.0-beta.2", "1.4.0");
+        make_release(&places.pending(), "1.4.0-beta.3");
+        let late = prepare(&places, &key, "1.4.0", "install", "1.4.0-beta.3");
+        assert!(late.unwrap_err().contains("not newer"));
     }
 
     #[test]

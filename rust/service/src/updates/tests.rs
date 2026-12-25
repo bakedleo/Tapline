@@ -29,6 +29,10 @@ fn release(version: &str) -> Value {
     })
 }
 
+fn wanted(prereleases: bool, betas: bool) -> Wanted {
+    Wanted { prereleases, betas }
+}
+
 /// A server with release 1.1.0, and Tapline 1.0.0.
 fn bench(name: &str) -> Bench {
     let folder = std::env::temp_dir().join(format!("tapline-updates-{name}-{}", std::process::id()));
@@ -96,11 +100,27 @@ impl Bench {
 #[test]
 fn versions() {
     assert!(is_newer("0.1.10", "0.1.9") && is_newer("0.2", "0.1.27") && !is_newer("0.2.0", "0.2"));
-    // a version to try out gets the final one, and is no update itself
-    let beta = "0.4.0-beta.1";
-    assert!(is_newer("0.4.0", beta) && is_newer("0.4.1", beta) && !is_newer("0.3.1", beta));
-    assert!(!is_newer(beta, "0.3.1") && !is_newer("0.4.0-beta.2", beta) && !is_newer(beta, beta));
-    for bad in ["", "1.x", "1..2", "+1.2", "1.2.3.4.5", r"1.2\..", "-1"] {
+    let order = ["0.3.1", "0.4.0-beta.1", "0.4.0-beta.2", "0.4.0-beta.10", "0.4.0", "0.4.1-beta.1", "0.4.1"];
+    for (i, version) in order.iter().enumerate() {
+        for (j, than) in order.iter().enumerate() {
+            assert_eq!(is_newer(version, than), i > j, "{version} {than}");
+        }
+        assert_eq!(is_beta(version), version.contains("beta"));
+    }
+    assert!(
+        is_newer("0.4.0", "0.4.0-test")
+            && !is_newer("0.3.1", "0.4.0-test")
+            && !is_newer("0.4.0-test", "0.3.1")
+    );
+    let bad =
+        ["", "1.x", "1..2", "+1.2", "1.2.3.4.5", r"1.2\..", "-1", "1.2-beta", "1.2-beta.", "1.2-beta.+1"];
+    for bad in bad.into_iter().chain([
+        "1.2-beta.1.2",
+        r"1.2-beta.1\..",
+        "1.2-beta.4294967295",
+        "1.2-rc.1",
+        "-beta.1",
+    ]) {
         assert_eq!(parse_version(bad), None, "{bad}");
     }
 }
@@ -114,12 +134,14 @@ fn picks_the_newest_signed_release() {
     let mut draft = release("1.4.0");
     draft["draft"] = true.into();
     let list = json!([release("1.1.0"), unsigned, release("1.2.0"), stable, draft, release("0.9.0"), 5, {}]);
-    let pick = |current, skip, all| pick_release(&list, current, skip, all).map(|release| release.version);
+    let pick = |current, skip, all| {
+        pick_release(&list, current, skip, wanted(all, false)).map(|release| release.version)
+    };
     assert_eq!(pick("1.0.0", "", true).as_deref(), Some("1.2.0"));
     assert_eq!(pick("1.0.0", "", false).as_deref(), Some("1.0.5"));
     assert_eq!(pick("1.0.0", "1.2.0", true), None);
     assert_eq!(pick("1.2.0", "", true), None);
-    assert_eq!(pick_release(&json!({ "message": "no" }), "1.0.0", "", true), None);
+    assert_eq!(pick_release(&json!({ "message": "no" }), "1.0.0", "", wanted(true, true)), None);
 }
 
 #[test]
@@ -212,28 +234,79 @@ fn a_failed_version_waits_for_a_day() {
     assert!(!has_failed_lately(&json!({ "ok": true, "time": DAY_ONE }), "0.2.0", DAY_ONE));
 }
 
-/// A version to try out, as it's published: marked as a prerelease, without the signature for updates.
-fn trial_release(version: &str) -> Value {
-    let mut release = release(version);
-    release["assets"].as_array_mut().unwrap().truncate(1);
-    release
+#[test]
+fn betas_are_for_those_who_want_them() {
+    let pick = |list: &Value, current, prereleases, betas| {
+        pick_release(list, current, "", wanted(prereleases, betas)).map(|release| release.version)
+    };
+    let list = json!([release("0.4.0-beta.10"), release("0.4.0-beta.9"), release("0.3.1"), release("0.3.0")]);
+    // (also with "stable" as the channel: who wants betas has said so)
+    for prereleases in [true, false] {
+        assert_eq!(pick(&list, "0.3.1", prereleases, true).as_deref(), Some("0.4.0-beta.10"));
+        assert_eq!(pick(&list, "0.4.0-beta.9", prereleases, true).as_deref(), Some("0.4.0-beta.10"));
+        assert_eq!(pick(&list, "0.4.0-beta.10", prereleases, true), None);
+        assert_eq!(pick(&list, "0.3.1", prereleases, false), None);
+        assert_eq!(pick(&list, "0.4.0-beta.9", prereleases, false), None);
+    }
+    assert_eq!(pick(&list, "0.3.0", true, false).as_deref(), Some("0.3.1"));
+
+    // the final version is for everybody, and newer than its betas
+    let mut last = release("0.4.0");
+    last["prerelease"] = false.into();
+    let list = json!([release("0.4.0-beta.10"), last, release("0.3.1")]);
+    for (prereleases, betas) in [(true, true), (true, false), (false, true), (false, false)] {
+        for current in ["0.3.1", "0.4.0-beta.9"] {
+            assert_eq!(pick(&list, current, prereleases, betas).as_deref(), Some("0.4.0"));
+        }
+    }
+
+    // without the files for updates nobody gets one, as with the first two
+    let mut bare = release("0.4.0-beta.2");
+    bare["assets"].as_array_mut().unwrap().truncate(1);
+    assert_eq!(pick(&json!([bare, release("0.3.1")]), "0.3.1", true, true), None);
 }
 
-/// "prerelease" is the channel of every copy, so that mark alone doesn't hold a version back.
 #[test]
-fn nobody_gets_a_version_to_try_out() {
-    let pick = |list: &Value, current| pick_release(list, current, "", true).map(|release| release.version);
-    let list = json!([trial_release("0.4.0-beta.1"), release("0.3.1"), release("0.3.0")]);
-    assert_eq!(pick(&list, "0.3.1"), None);
-    assert_eq!(pick(&list, "0.3.0").as_deref(), Some("0.3.1"));
-    // each of the two reasons is enough
-    assert_eq!(pick(&json!([release("0.4.0-beta.1"), release("0.3.1")]), "0.3.1"), None);
-    assert_eq!(pick(&json!([trial_release("0.4.0"), release("0.3.1")]), "0.3.1"), None);
-    // it doesn't hide the final version
-    let list = json!([release("0.4.0"), trial_release("0.4.0-beta.1"), release("0.3.1")]);
-    for current in ["0.3.1", "0.4.0-beta.1"] {
-        assert_eq!(pick(&list, current).as_deref(), Some("0.4.0"));
-    }
-    let list = json!([trial_release("0.4.0-beta.2"), trial_release("0.4.0-beta.1"), release("0.3.1")]);
-    assert_eq!(pick(&list, "0.4.0-beta.1"), None);
+fn nobody_has_betas_without_asking() {
+    assert_eq!(defaults()["betas"], false);
+    // settings saved by 0.3.1
+    let old = json!({ "check": "daily", "mode": "install", "channel": "prerelease" });
+    assert!(old["betas"] != true);
+}
+
+#[test]
+fn a_beta_goes_when_the_setting_does() {
+    let mut bench = bench("betas");
+    let server = bench.folder.join("server");
+    let key = make_release(&server, "1.2.0-beta.1");
+    let asked = bench.asked.clone();
+    let world = &mut Arc::get_mut(&mut bench.shared).unwrap().world;
+    world.key = key;
+    world.get = Box::new(move |url, sink| {
+        asked.lock().unwrap().push(url.into());
+        if url == RELEASES_API {
+            return sink.write_all(json!([release("1.2.0-beta.1")]).to_string().as_bytes());
+        }
+        sink.write_all(&std::fs::read(server.join(url.rsplit('/').next().unwrap()))?)
+    });
+    assert_eq!((bench.phase(), bench.requests()), (Phase::Idle, 1));
+
+    // switched on: it looks at once
+    bench.busy.store(true, Relaxed);
+    bench.settings.lock().unwrap()["betas"] = true.into();
+    assert_eq!((bench.phase(), bench.requests()), (Phase::Waiting, 5));
+    assert_eq!(bench.shared.status()["latest"], "1.2.0-beta.1");
+    // switched off again before it was installed
+    bench.settings.lock().unwrap()["betas"] = false.into();
+    bench.busy.store(false, Relaxed);
+    assert_eq!((bench.phase(), bench.requests()), (Phase::Idle, 6));
+    assert!(bench.request().is_null() && bench.shared.status()["latest"] == "");
+
+    // never by itself, also not for this
+    bench.settings.lock().unwrap()["check"] = "never".into();
+    bench.settings.lock().unwrap()["betas"] = true.into();
+    assert_eq!((bench.phase(), bench.requests()), (Phase::Idle, 6));
+    bench.shared.ask(|state| state.check_asked = true);
+    assert_eq!(bench.phase(), Phase::Installing);
+    assert_eq!(bench.request(), json!({ "action": "install", "version": "1.2.0-beta.1" }));
 }

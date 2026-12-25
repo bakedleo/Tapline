@@ -479,7 +479,9 @@ pub fn plugin_outcome(is_install: bool, result: Outcome, is_obs_running: bool) -
     };
     match (result, is_install) {
         (Outcome::Done, true) if is_obs_running => outcome("good", title, "Restart OBS to use Tapline."),
-        (Outcome::Done, true) => outcome("good", title, "Open OBS and add Sources → + → Tapline AirPlay or Tapline Video."),
+        (Outcome::Done, true) => {
+            outcome("good", title, "Open OBS and add Sources → + → Tapline AirPlay or Tapline Video.")
+        }
         (Outcome::Done, false) => outcome(
             "neutral",
             title,
@@ -578,7 +580,7 @@ pub fn updates(status: &Value, settings: &Value) -> ui::Updates {
         last_check: last_check.map_or("Never checked".into(), |time| format!("Last checked {time}").into()),
         check: choice("check"),
         mode: choice("mode"),
-        channel: choice("channel"),
+        betas: settings["betas"] == true,
         previous: previous.into(),
         can_go_back: !previous.is_empty() && state != "installing",
     }

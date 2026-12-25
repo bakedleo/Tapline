@@ -40,9 +40,13 @@ A release: `tools/package.sh OBS_PLUGIN_FOLDER updates`, then `tools/sign-releas
 Windows user, and refuses files that aren't signed as "Zehner Software"), then a release with the tag `v<version>` and the files in `target/release-<version>`:
 `Tapline-<version>-x64-setup.exe`, `Tapline-<version>-x64.msi`, `SHA256SUMS` and `SHA256SUMS.minisig`.
 
-A version to try out before that: its version in `Cargo.toml` ends with `-beta.1`, and the release has nothing but
-the Setup.exe, whose checksum is in the notes. No `SHA256SUMS`, no signature, no MSI: all installed copies follow
-the prereleases, and without those files none takes it. Only its copies count the final version as newer.
+From 0.4.0 on a release isn't marked as a prerelease on the page, else copies with the old channel "stable" don't get
+it.
+
+A beta before that: its version in `Cargo.toml` ends with `-beta.3`, and the release is marked as a prerelease. It is
+signed like a release, but **never has an MSI**: 0.1.x reads the number as 0.4.0.3 and would install it, whatever the
+settings. Copies with "Also offer beta versions" (`updates.betas`, off by default) get it as an update; the others,
+and 0.3.x and the first two betas, which don't know such numbers, leave it alone. Everybody gets the final version.
 
 The Setup.exe tries both programs before it changes anything, and again when they are installed. If an antivirus
 program blocks one of them, the version from before stays, or the updater puts it back.
