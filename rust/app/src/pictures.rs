@@ -87,7 +87,8 @@ impl App {
                 self.flyout.set_video("screen".into());
             }
             12 => {
-                // (here: the service may have told otherwise meanwhile)
+                // (here: the service may have told otherwise meanwhile, or none runs)
+                self.flyout.set_running(true);
                 self.flyout.set_video("screen".into());
                 self.flyout.set_video_hidden(true);
                 self.flyout.set_has_song(true);

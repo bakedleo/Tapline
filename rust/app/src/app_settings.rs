@@ -14,7 +14,11 @@ pub struct AppSettings {
 }
 
 fn read(file: &Path) -> Option<Map<String, Value>> {
-    match serde_json::from_slice(&fs::read(file).ok()?) {
+    parse(&fs::read(file).ok()?)
+}
+
+fn parse(data: &[u8]) -> Option<Map<String, Value>> {
+    match serde_json::from_slice(data) {
         Ok(Value::Object(values)) => Some(values),
         _ => None,
     }
@@ -24,6 +28,18 @@ impl AppSettings {
     /// Only to look at them.
     pub fn read(file: PathBuf) -> Self {
         Self { values: read(&file).unwrap_or_default(), file, is_saved: true }
+    }
+
+    /// None: the file is there, but can't be read now (somebody else has it open, say).
+    pub fn read_all(file: PathBuf) -> Option<Self> {
+        match fs::read(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => None,
+            data => Some(Self {
+                values: data.ok().and_then(|data| parse(&data)).unwrap_or_default(),
+                file,
+                is_saved: true,
+            }),
+        }
     }
 
     pub fn load(file: PathBuf) -> Self {

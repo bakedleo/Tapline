@@ -12,7 +12,7 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use tapline_ipc::edition::{IS_TEST, PRODUCT};
 use tapline_screen::monitors::{Monitor, find_chosen, monitors};
 use tapline_screen::overlay;
@@ -69,17 +69,37 @@ pub fn look(settings: &AppSettings, is_windows_dark: bool) -> Look {
     }
 }
 
+/// The last look, and the time of the file it's from.
+type Known = Option<((SystemTime, bool), Look)>;
+
 /// The settings as the file has them; the app changes it while a video is shown.
 fn current_look() -> Look {
-    static LAST: Mutex<Option<((SystemTime, bool), Look)>> = Mutex::new(None);
+    static LAST: Mutex<Known> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
-    let time = std::fs::metadata(settings_file()).and_then(|data| data.modified()).ok();
-    let is_dark = desktop::is_dark();
+    look_of(settings_file(), desktop::is_dark(), &mut last)
+}
+
+fn look_of(file: PathBuf, is_dark: bool, last: &mut Known) -> Look {
+    let time = std::fs::metadata(&file).and_then(|data| data.modified()).ok();
     match (&*last, time) {
         (Some((known, look)), Some(time)) if *known == (time, is_dark) => look.clone(),
         (Some((_, look)), None) => look.clone(),
         (_, time) => {
-            let look = look(&AppSettings::read(settings_file()), is_dark);
+            // A file that can't be read isn't one without settings: the window would show itself to somebody
+            // who wants none. Until it can be read, nothing is known by it.
+            let mut settings = AppSettings::read_all(file.clone());
+            for _ in 0..if last.is_some() { 0 } else { 10 } {
+                if settings.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+                settings = AppSettings::read_all(file.clone());
+            }
+            let Some(settings) = settings else {
+                let before = last.as_ref().map(|(_, look)| look.clone());
+                return before.unwrap_or_else(|| look(&AppSettings::read(file), is_dark));
+            };
+            let look = look(&settings, is_dark);
             *last = Some(((time.unwrap_or(SystemTime::UNIX_EPOCH), is_dark), look.clone()));
             look
         }
@@ -264,6 +284,32 @@ mod tests {
         assert_eq!((look(&settings, true).corner, look(&settings, true).size), (Corner::Centre, 1.));
         settings.set("videoCorner", 7);
         assert_eq!(look(&settings, true).corner, Corner::BottomRight);
+    }
+
+    #[test]
+    fn a_file_that_cant_be_read_changes_nothing() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = std::env::temp_dir().join(format!("tapline-look-{}.json", std::process::id()));
+        std::fs::write(&file, r#"{"videoObsOnly":true}"#).unwrap();
+        let mut last = None;
+        assert!(look_of(file.clone(), true, &mut last).is_hidden);
+
+        // somebody has it for themselves, and it's a newer one
+        let ours = std::fs::File::options().write(true).share_mode(0).open(&file).unwrap();
+        ours.set_modified(SystemTime::now() + Duration::from_secs(5)).unwrap();
+        assert!(look_of(file.clone(), true, &mut last).is_hidden);
+        // even at the start, if it isn't for long
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(ours);
+        });
+        assert!(look_of(file.clone(), true, &mut None).is_hidden);
+        release.join().unwrap();
+
+        std::fs::write(&file, r#"{"videoObsOnly":false}"#).unwrap();
+        assert!(!look_of(file.clone(), true, &mut last).is_hidden);
+        std::fs::remove_file(&file).unwrap();
+        assert!(!look_of(file, true, &mut None).is_hidden);
     }
 
     #[test]
