@@ -86,6 +86,7 @@ public static class T {
   public static bool Dragging(long h) { int p; var i = new GTI { cb = Marshal.SizeOf(typeof(GTI)) }; return GetGUIThreadInfo(GetWindowThreadProcessId((IntPtr)h, out p), ref i) && (i.flags & 2) != 0; }
   [DllImport("user32")] static extern void keybd_event(byte vk, byte scan, uint f, IntPtr e);
   public static void Type(byte vk) { keybd_event(vk, 0, 1, IntPtr.Zero); keybd_event(vk, 0, 3, IntPtr.Zero); }
+  public static void AltTab() { keybd_event(0x12, 0, 0, IntPtr.Zero); keybd_event(9, 0, 0, IntPtr.Zero); keybd_event(9, 0, 2, IntPtr.Zero); keybd_event(0x12, 0, 2, IntPtr.Zero); }
   [DllImport("user32")] static extern IntPtr GetWindowLongPtr(IntPtr h, int i);
   public static bool OnTop(long h) { return ((long)GetWindowLongPtr((IntPtr)h, -20) & 8) != 0; }
   [DllImport("user32")] static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int ht, uint f);
@@ -180,6 +181,23 @@ function Stays([string]$what, [int]$ms = 1000, [string]$from = (Win $h).Rect) {
     } while ($t.ElapsedMilliseconds -lt $ms)
 }
 function Outline { [T]::All() | Where-Object { $_.Pid -eq $script:ours.Id -and $_.Cls -eq "TaplineSlot" } }
+# With the button down on our window: a real dialog of another program, and Alt+Tab. Whether that takes the mouse away or
+# not, afterwards the window lies where it belongs, by itself, and goes on with the others.
+function Disturbed([string]$how, [int]$x, [int]$y) {
+    $b = Open-Peer; [void](Settled "opened" 4 0 2); $w = Win $h; $box = $null
+    Press $h ($w.X + $x) ($w.Y + $y)
+    try {
+        [void](Peer "close $($b.N)"); Stays "pressed" 300 $w.Rect
+        if ($how -eq "dialog") {
+            $box = Start-Process powershell.exe '-NoProfile -Command "[void](New-Object -ComObject WScript.Shell).Popup(''A test of the popup stack, it closes by itself.'', 3, ''Tapline check'', 4096)"' -WindowStyle Hidden -PassThru
+            if (-not (Wait-For { [T]::All() | Where-Object { $_.Title -eq "Tapline check" } } 10)) { throw "no dialog" }
+        } else { [T]::AltTab() }
+        Start-Sleep -Milliseconds 700; "${how}: $(if ((Win $h).Rect -eq $w.Rect) { 'held on' } else { 'let go at once' })"
+    } finally { Release }
+    [void](Settled "$how, let go" 3 0 1)
+    if ($box) { [void]$box.WaitForExit(8000) } else { [T]::AltTab() }
+    $b = Open-Peer; [void](Settled "$how, the stack goes on" 3 0 2); [void](Peer "close $($b.N)"); [void](Settled "$how, ended" 3 0 1)
+}
 function Scenario([string]$name, [scriptblock]$body) {
     if ($Only -and $name -notmatch $Only) { return }
     $script:fails = @(); $note = ""
@@ -299,6 +317,9 @@ Scenario "a press that ends without the button" {
         [void](Settled "let go" 3 0 1); $b = Open-Peer; [void](Settled "the stack goes on" 3 0 2)
         Ours "hide"; [void](Peer "close $($b.N)"); [void](Settled "ended" 3 0 0)
     }
+}
+Scenario "pressed, then a dialog and Alt+Tab" {
+    Start-Both; Ours "corner 2"; [void](Peer "corner 2"); Show; foreach ($how in "dialog", "Alt+Tab") { Disturbed $how 300 150 }
 }
 Scenario "turned while it is dragged outside" {
     Start-Both; Show; [void](Settled "opened" 3 0 1); Drag $h 200 200 $null; [void](Settled "out" 3 0 0)
@@ -517,6 +538,10 @@ if ($App) {
             [void][T]::PostMessage([IntPtr]$h, 0x1F, 0, 0); [void](Settled "cancelled" 1 0 1)
         } finally { Release }
         $b = Open-Peer; [void](Settled "the stack goes on" 3 0 2)
+    }
+    Scenario "mini player: pressed, then a dialog and Alt+Tab" {
+        Start-Peer; [void](Peer "corner 2"); Start-App @{ videoCorner = "top-right" }; $w = Win $h
+        foreach ($how in "dialog", "Alt+Tab") { Disturbed $how ([int]($w.W * 0.45)) ([int]($w.Ht * 0.25)) }
     }
     Scenario "mini player: a place from before, the centre" {
         Start-App @{ miniPlayerX = 300; miniPlayerY = 400 }; $w = Win $h
