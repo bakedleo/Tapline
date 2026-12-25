@@ -16,6 +16,8 @@ pub const MAX_LINE: usize = 2000;
 const MAX_LANGUAGES: usize = 8;
 const MAX_LANGUAGE: usize = 35;
 const MAX_DEVICE: usize = 400;
+/// The id of a receiver.
+const MAX_RECEIVER: usize = 64;
 /// In bytes: 60 letters of any kind.
 pub const MAX_NAME: usize = 240;
 /// Numbers of a piece of sound, for two channels.
@@ -48,9 +50,10 @@ impl From<Broken> for std::io::Error {
 /// What the service says. `id`: a stream or a playback, the service gives the numbers.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToVideo {
-    /// the screen of a phone begins; `name`: of the phone, for people, or empty
+    /// the screen of a phone begins; `receiver`: its id, for OBS; `name`: of the phone, for people, or empty
     Screen {
         id: u32,
+        receiver: String,
         name: String,
     },
     /// its parameter sets. `part`: left, top, width and height of the picture in it, as the sender says; or zeros
@@ -59,10 +62,11 @@ pub enum ToVideo {
         part: [u32; 4],
         data: Vec<u8>,
     },
-    /// `arrived`: the performance counter of the PC, in nanoseconds
+    /// `arrived`: the performance counter of the PC, in nanoseconds; `due`: when its sound is heard, or 0
     Frame {
         id: u32,
         arrived: i64,
+        due: i64,
         data: Vec<u8>,
     },
     /// a video of an app; `name`: of the app, for people, or empty
@@ -73,6 +77,7 @@ pub enum ToVideo {
         rate: f64,
         volume: f64,
         device: String,
+        receiver: String,
         name: String,
     },
     Rate {
@@ -263,11 +268,11 @@ const RATES: std::ops::RangeInclusive<u32> = 7000..=192_000;
 impl Message for ToVideo {
     fn limit(kind: u8) -> Option<usize> {
         let data = match kind {
-            1 => MAX_NAME,
+            1 => MAX_RECEIVER + MAX_NAME,
             5..=7 | 9 => 0,
             2 => MAX_FORMAT,
             3 => MAX_FRAME,
-            4 => MAX_ADDRESS + MAX_DEVICE + MAX_NAME,
+            4 => MAX_ADDRESS + MAX_DEVICE + MAX_RECEIVER + MAX_NAME,
             8 => MAX_PLAYLIST + MAX_LANGUAGES * (4 + MAX_LANGUAGE),
             _ => return None,
         };
@@ -276,12 +281,14 @@ impl Message for ToVideo {
 
     fn write(&self, out: &mut Writer) {
         match self {
-            Self::Screen { id, name } => out.kind(1).u32(*id).data(name.as_bytes()),
+            Self::Screen { id, receiver, name } => {
+                out.kind(1).u32(*id).data(receiver.as_bytes()).data(name.as_bytes())
+            }
             Self::Format { id, part, data } => {
                 part.iter().fold(out.kind(2).u32(*id), |out, side| out.u32(*side)).data(data)
             }
-            Self::Frame { id, arrived, data } => out.kind(3).u32(*id).i64(*arrived).data(data),
-            Self::Open { id, location, position, rate, volume, device, name } => out
+            Self::Frame { id, arrived, due, data } => out.kind(3).u32(*id).i64(*arrived).i64(*due).data(data),
+            Self::Open { id, location, position, rate, volume, device, receiver, name } => out
                 .kind(4)
                 .u32(*id)
                 .data(location.as_bytes())
@@ -289,6 +296,7 @@ impl Message for ToVideo {
                 .f64(*rate)
                 .f64(*volume)
                 .data(device.as_bytes())
+                .data(receiver.as_bytes())
                 .data(name.as_bytes()),
             Self::Rate { id, rate } => out.kind(5).u32(*id).f64(*rate),
             Self::Seek { id, position } => out.kind(6).u32(*id).f64(*position),
@@ -308,12 +316,17 @@ impl Message for ToVideo {
     fn read(kind: u8, fields: &mut Reader) -> Result<Self, Broken> {
         let id = fields.u32()?;
         Ok(match kind {
-            1 => Self::Screen { id, name: fields.text(MAX_NAME)? },
+            1 => Self::Screen { id, receiver: fields.text(MAX_RECEIVER)?, name: fields.text(MAX_NAME)? },
             2 => {
                 let part = [fields.u32()?, fields.u32()?, fields.u32()?, fields.u32()?];
                 Self::Format { id, part, data: fields.data(MAX_FORMAT)?.to_vec() }
             }
-            3 => Self::Frame { id, arrived: fields.i64()?, data: fields.data(MAX_FRAME)?.to_vec() },
+            3 => Self::Frame {
+                id,
+                arrived: fields.i64()?,
+                due: fields.i64()?,
+                data: fields.data(MAX_FRAME)?.to_vec(),
+            },
             4 => Self::Open {
                 id,
                 location: fields.text(MAX_ADDRESS)?,
@@ -321,6 +334,7 @@ impl Message for ToVideo {
                 rate: fields.number(MAX_RATE)?,
                 volume: fields.number(1.)?,
                 device: fields.text(MAX_DEVICE)?,
+                receiver: fields.text(MAX_RECEIVER)?,
                 name: fields.text(MAX_NAME)?,
             },
             5 => Self::Rate { id, rate: fields.number(MAX_RATE)? },
@@ -477,9 +491,9 @@ mod tests {
 
     fn to_video() -> Vec<ToVideo> {
         vec![
-            ToVideo::Screen { id: 1, name: "A phone".into() },
+            ToVideo::Screen { id: 1, receiver: "abc".into(), name: "A phone".into() },
             ToVideo::Format { id: 1, part: [656, 0, 608, 1080], data: vec![1, 2, 3] },
-            ToVideo::Frame { id: 1, arrived: -5, data: vec![7; 100_000] },
+            ToVideo::Frame { id: 1, arrived: -5, due: 7, data: vec![7; 100_000] },
             ToVideo::Open {
                 id: 2,
                 location: "mlhls://localhost/ü".into(),
@@ -587,7 +601,7 @@ mod tests {
         ] {
             assert_eq!(first::<FromVideo>(&bytes), Err(Broken));
         }
-        let long = ToVideo::Screen { id: 1, name: "x".repeat(MAX_NAME + 1) };
+        let long = ToVideo::Screen { id: 1, receiver: String::new(), name: "x".repeat(MAX_NAME + 1) };
         assert_eq!(first::<ToVideo>(&long.to_bytes()), Err(Broken));
         let long = FromVideo::Want { id: 1, question: 1, location: "x".repeat(MAX_ADDRESS + 1) };
         assert_eq!(first::<FromVideo>(&long.to_bytes()), Err(Broken));

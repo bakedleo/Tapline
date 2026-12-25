@@ -98,6 +98,10 @@ impl ObsFeed {
         }
     }
 
+    pub fn is_low_latency(&self) -> bool {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).options.low_latency
+    }
+
     pub fn set_sender_volume(&self, milli_db: i64) {
         self.sender_volume.store(milli_db, Relaxed);
     }

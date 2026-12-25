@@ -37,11 +37,14 @@ pub struct Timeline {
     pub time: Arc<SenderTime>,
     /// How long after the sender's time for them the pictures arrive, on average. `i64::MIN`: not known.
     picture_ns: AtomicI64,
+    /// How long after the sender's time for it the host has the sound (see `AudioHost::on_pcm`), which is
+    /// before it's heard: the output takes its time. `i64::MIN`: there is none.
+    sound_ns: AtomicI64,
 }
 
 impl Timeline {
     pub fn new(time: Arc<SenderTime>) -> Self {
-        Self { time, picture_ns: AtomicI64::new(i64::MIN) }
+        Self { time, picture_ns: AtomicI64::new(i64::MIN), sound_ns: AtomicI64::new(i64::MIN) }
     }
 
     /// `time`: that of the picture, in the header of its packet.
@@ -51,6 +54,12 @@ impl Timeline {
         let before = self.picture_ns.load(Relaxed);
         let now = if before == i64::MIN { late } else { before + (late - before) / 16 };
         self.picture_ns.store(now, Relaxed);
+    }
+
+    /// The time the host is told for the sound that belongs to a picture of this time.
+    pub fn due(&self, time: u64) -> Option<i64> {
+        let delay = Some(self.sound_ns.load(Relaxed)).filter(|ns| *ns != i64::MIN)?;
+        Some(self.time.to_local(time)?.saturating_add(delay))
     }
 
     pub fn picture_ns(&self) -> Option<i64> {
@@ -226,6 +235,10 @@ impl Feed {
             {
                 session.anchor_at(rtp, at.saturating_add(delay));
             }
+            let has_sync = self.timeline.time.is_known();
+            if let Some(delay) = self.delay.current.filter(|_| has_sync) {
+                self.timeline.sound_ns.store(delay - session.latency_ns(), Relaxed);
+            }
         }
         session.feed(packet);
     }
@@ -250,6 +263,7 @@ impl Feed {
 
 impl Drop for Feed {
     fn drop(&mut self) {
+        self.timeline.sound_ns.store(i64::MIN, Relaxed);
         self.reporter.say(format!("SOUND: the stream is over. In all: {}", self.text()));
     }
 }

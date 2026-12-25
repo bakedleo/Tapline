@@ -46,6 +46,7 @@ impl Setting {
                 let heard = heard.clone();
                 move |sound| lock(&heard).push(sound.map(|(samples, rate, _)| (samples.to_vec(), rate)))
             }),
+            is_low_latency: Box::new(|| false),
         };
         Self { program, host, _server: server, app: Some(app.unwrap()), starts, heard }
     }
@@ -122,6 +123,7 @@ fn plays_a_video() {
         rate: 1.,
         volume: 0.5,
         device: "speakers".into(),
+        receiver: "abc".into(),
         name: "An app".into(),
     };
     assert_eq!(program.hear(), Some(open));
@@ -167,19 +169,25 @@ fn a_program_that_ends() {
     let mut screen = ScreenHost::open(&setting.host, &reporter(), &phone()).unwrap();
     let mut program = setting.program();
     assert!(program.hear().is_some());
-    assert_eq!(program.hear(), Some(ToVideo::Screen { id: 2, name: "A phone".into() }));
+    assert_eq!(
+        program.hear(),
+        Some(ToVideo::Screen { id: 2, receiver: "abc".into(), name: "A phone".into() })
+    );
     screen.format(&[1, 2], [3; 4]);
-    assert!(screen.frame(vec![9; 200_000], Instant::now()));
+    assert!(screen.frame(vec![9; 200_000], Instant::now(), Some(77)));
     assert_eq!(program.hear(), Some(ToVideo::Format { id: 2, part: [3; 4], data: vec![1, 2] }));
-    let Some(ToVideo::Frame { id: 2, arrived, data }) = program.hear() else { panic!() };
+    let Some(ToVideo::Frame { id: 2, arrived, due: 77, data }) = program.hear() else { panic!() };
     assert!(data.len() == 200_000 && (0..1_000_000_000).contains(&(local_time_ns() - arrived)));
     drop(program);
     // the phone is told, and the next one gets a new program
     until("the end", || player.status().phase == Playing::Failed);
-    assert!(!screen.frame(vec![9], Instant::now()));
+    assert!(!screen.frame(vec![9], Instant::now(), None));
     let screen = ScreenHost::open(&setting.host, &reporter(), &phone()).unwrap();
     let mut program = setting.program();
-    assert_eq!(program.hear(), Some(ToVideo::Screen { id: 1, name: "A phone".into() }));
+    assert_eq!(
+        program.hear(),
+        Some(ToVideo::Screen { id: 1, receiver: "abc".into(), name: "A phone".into() })
+    );
     // the window is closed there
     program.say(&FromVideo::Gone { id: 1 });
     until("the window", || setting.program.shows("abc").is_none());

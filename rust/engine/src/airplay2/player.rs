@@ -174,7 +174,9 @@ impl Output {
 
     fn write(&mut self, shared: &Shared, pcm: &[f32]) {
         let now = local_time_ns();
-        shared.host.on_pcm(pcm, self.format.sample_rate, now + self.measure(now).pipe_ns);
+        let timing = self.measure(now);
+        shared.latency_ns.store(timing.latency_ns, Relaxed);
+        shared.host.on_pcm(pcm, self.format.sample_rate, now + timing.pipe_ns);
         self.bytes.clear();
         convert_to_output(pcm, &self.format, &mut self.bytes);
         self.written_frames += self.pipe.write(&self.bytes) as i64;

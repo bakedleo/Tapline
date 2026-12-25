@@ -4,6 +4,7 @@
 
 use crate::decoder::Decoder;
 use crate::render::{Renderer, create_device, device_name};
+use crate::share::{Share, now_ns};
 use crate::window::{Desk, Window};
 use crate::{Libraries, Log};
 use std::ops::{Deref, DerefMut};
@@ -26,6 +27,8 @@ pub struct Tools {
     pub renderer: Renderer,
     /// one that is fresh
     pub decoder: Option<Decoder>,
+    /// for OBS; None: it can't be made
+    share: Option<Share>,
 }
 
 // SAFETY: one thread has them at a time; the threads are in the same apartment of COM (the thread of the stage
@@ -38,7 +41,9 @@ impl Tools {
         let (device, has_video) = create_device()?;
         let window = Window::open(title.into(), desk)?;
         let renderer = Renderer::new(&device, window.handle())?;
-        let mut tools = Self { device, has_video, window, renderer, decoder: None };
+        let share = Share::new(&device);
+        let share = share.inspect_err(|e| log(format!("PROBLEM: no pictures for OBS: {e}"))).ok();
+        let mut tools = Self { device, has_video, window, renderer, decoder: None, share };
         tools.make_decoder(log);
         let place = if tools.decoder.as_ref().is_some_and(Decoder::is_on_card) {
             "the graphics card"
@@ -57,8 +62,26 @@ impl Tools {
     pub fn draw(&mut self) -> Result<()> {
         // (what changes from now on is for the next time)
         self.window.take_dirty();
+        if self.window.is_hidden() {
+            return Ok(());
+        }
         let overlay = self.window.overlay();
         self.renderer.draw(self.window.size(), overlay.as_ref())
+    }
+
+    /// The last picture for OBS, if a source there looks. `due`: when it's to be seen, on the clock of
+    /// [`now_ns`]. What goes wrong with it isn't the window's problem.
+    pub fn give(&mut self, due: i64) {
+        let Self { share: Some(share), renderer, .. } = self else { return };
+        let Some(size) = renderer.picture_size() else { return };
+        let _ = share.write(size, due, |target| renderer.draw_picture(target, size));
+    }
+
+    /// All the time while there is a picture.
+    pub fn look_after(&mut self) {
+        if self.share.as_mut().is_some_and(Share::poll) {
+            self.give(now_ns());
+        }
     }
 
     fn make_decoder(&mut self, log: &Log) {
@@ -129,9 +152,10 @@ impl Stage {
     }
 
     /// Asks for the window, for something with this name. [`Turn::take`] waits for it.
-    pub fn ask(&self, name: &str) -> Turn {
+    /// `receiver`: its id, for OBS.
+    pub fn ask(&self, name: &str, receiver: &str) -> Turn {
         let number = self.shared.turn.fetch_add(1, AcqRel) + 1;
-        Turn { shared: self.shared.clone(), number, name: name.into() }
+        Turn { shared: self.shared.clone(), number, name: name.into(), receiver: receiver.into() }
     }
 
     /// The window, once there is one.
@@ -187,6 +211,7 @@ pub struct Turn {
     shared: Arc<Shared>,
     number: u64,
     name: String,
+    receiver: String,
 }
 
 impl Turn {
@@ -202,8 +227,11 @@ impl Turn {
             if !self.is_mine() || state.is_over || state.has_failed || Instant::now() >= end {
                 return Err(Error::new(E_FAIL, "the window isn't free"));
             }
-            if let Some(tools) = state.tools.take() {
+            if let Some(mut tools) = state.tools.take() {
                 drop(state);
+                if let Some(share) = &mut tools.share {
+                    share.begin(&self.receiver);
+                }
                 tools.window.reopen(&self.name);
                 return Ok(Taken { tools: Some(tools), turn: self });
             }
@@ -245,6 +273,9 @@ impl Drop for Taken {
             if self.turn.is_mine() {
                 tools.renderer.forget();
                 tools.window.hide();
+                if let Some(share) = &mut tools.share {
+                    share.end();
+                }
             }
             let mut state = self.turn.shared.lock();
             if !state.is_over && !state.has_failed {

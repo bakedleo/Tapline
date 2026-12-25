@@ -69,7 +69,8 @@ pub trait ScreenSink: Send {
     fn format(&mut self, data: &[u8], part: [u32; 4]);
 
     /// A decrypted frame: units with their length in front. False: nobody looks at it any more, the stream can end.
-    fn frame(&mut self, data: Vec<u8>, arrived: Instant) -> bool;
+    /// `due`: the time the host is told for the sound that belongs to it; None: there is no sound.
+    fn frame(&mut self, data: Vec<u8>, arrived: Instant, due: Option<i64>) -> bool;
 }
 
 /// AES-128 in counter mode, one key stream over all packets.
@@ -363,11 +364,13 @@ impl Analyzer {
         };
         self.counts.decrypted += 1;
         self.counts.frames += u64::from(units.is_some());
-        if let Some(timeline) = &self.timeline {
-            timeline.picture_arrived(u64::from_le_bytes(std::array::from_fn(|i| header[8 + i])));
-        }
+        let time = u64::from_le_bytes(std::array::from_fn(|i| header[8 + i]));
+        let due = self.timeline.as_ref().and_then(|timeline| {
+            timeline.picture_arrived(time);
+            timeline.due(time)
+        });
         if let Some(sink) = self.sink.as_mut().filter(|_| units.is_some()) {
-            self.is_unwatched = !sink.frame(data, arrived);
+            self.is_unwatched = !sink.frame(data, arrived, due);
         }
         if !self.is_settled {
             self.is_settled = true;

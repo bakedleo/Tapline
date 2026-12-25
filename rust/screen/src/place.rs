@@ -33,6 +33,8 @@ pub struct Look {
     pub is_on_top: bool,
     /// it begins in full screen
     pub is_full: bool,
+    /// there is no window: the picture is for OBS only
+    pub is_hidden: bool,
     /// of the controls
     pub colors: Colors,
 }
@@ -45,6 +47,7 @@ impl Default for Look {
             size: 1. / 3.,
             is_on_top: true,
             is_full: false,
+            is_hidden: false,
             colors: Colors::default(),
         }
     }

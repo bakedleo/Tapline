@@ -144,7 +144,12 @@ void obs_property_int_set_suffix(obs_property_t *p, const char *suffix) { (void)
 void obs_property_set_modified_callback(obs_property_t *p, obs_property_modified_t modified) { (void)p; (void)modified; }
 void obs_property_set_visible(obs_property_t *p, bool visible) { (void)p; (void)visible; }
 
-/* ---- graphics: counts what a source draws */
+uint64_t obs_get_video_frame_time(void) { return os_gettime_ns(); }
+
+/* ---- graphics: counts what a source draws. There is no Direct3D behind it */
+int gs_get_device_type(void) { return GS_DEVICE_OPENGL; }
+void *gs_get_device_obj(void) { return NULL; }
+void *gs_texture_get_obj(gs_texture_t *tex) { (void)tex; return NULL; }
 void obs_enter_graphics(void) {}
 void obs_leave_graphics(void) {}
 gs_effect_t *obs_get_base_effect(enum obs_base_effect effect) { (void)effect; return &base_effect; }

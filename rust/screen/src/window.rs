@@ -88,6 +88,8 @@ struct Shared {
     is_moving: AtomicBool,
     /// it goes on with what was there a moment ago
     is_same: AtomicBool,
+    /// there should be no window, as the settings say
+    is_hidden: AtomicBool,
     is_muted: AtomicBool,
     /// the volume of the window alone, in percent
     level: AtomicU32,
@@ -361,8 +363,15 @@ impl Inner {
             return;
         }
         let look = self.desk.look();
-        let is_full = look.is_full;
+        let (is_full, is_hidden) = (look.is_full, look.is_hidden);
         self.look.replace(look);
+        self.shared.is_hidden.store(is_hidden, Release);
+        if is_hidden {
+            // SAFETY: a call about our own window. (The settings may change.)
+            unsafe { SetTimer(Some(window), LOOK_TIMER, LOOK_INTERVAL, None) };
+            return;
+        }
+        self.shared.is_dirty.store(true, Release);
         if !self.shared.is_same.load(Acquire) {
             // a new one, as if there had been none before
             self.forget(window);
@@ -429,6 +438,20 @@ impl Inner {
         let old = self.look.replace(new.clone());
         let is_place = (&old.monitor, old.corner, old.size) != (&new.monitor, new.corner, new.size);
         let is_level = old.is_on_top != new.is_on_top;
+        if old.is_hidden != new.is_hidden {
+            if new.is_hidden {
+                self.hide(window);
+                self.forget(window);
+                // (nobody could change it there)
+                self.shared.is_muted.store(false, Release);
+                self.shared.level.store(100, Release);
+            }
+            // (it does what the settings say, with what is shown now)
+            return self.picture_size(window, self.picture.get());
+        }
+        if new.is_hidden {
+            return;
+        }
         if is_level {
             self.is_pinned.set(None);
         }
@@ -987,6 +1010,11 @@ impl Window {
 
     pub fn set_picture_size(&self, (width, height): (u32, u32)) {
         self.post(PICTURE_SIZE, width as usize, height as isize);
+    }
+
+    /// Nobody sees what is drawn: the picture is for OBS only.
+    pub fn is_hidden(&self) -> bool {
+        self.shared.is_hidden.load(Acquire)
     }
 
     /// In pixels.

@@ -62,3 +62,7 @@ EXPORTS
     gs_matrix_pop
     gs_matrix_translate3f
     gs_matrix_scale3f
+    obs_get_video_frame_time
+    gs_get_device_type
+    gs_get_device_obj
+    gs_texture_get_obj

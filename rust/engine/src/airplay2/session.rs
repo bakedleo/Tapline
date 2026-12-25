@@ -197,6 +197,8 @@ pub(super) struct Shared {
     pub sync_error_ns: AtomicI64,
     /// how long before its time a frame has to be there
     pub lead_ns: AtomicI64,
+    /// so much earlier than at the speakers the host has the audio (see `on_pcm`)
+    pub latency_ns: AtomicI64,
     bitrate_kbps: AtomicU32,
 }
 
@@ -626,6 +628,7 @@ impl Shared {
             progress_frames: AtomicI64::new(0),
             sync_error_ns: AtomicI64::new(i64::MIN),
             lead_ns: AtomicI64::new(FIRST_LEAD_NS),
+            latency_ns: AtomicI64::new(0),
             bitrate_kbps: AtomicU32::new(0),
         }
     }
@@ -659,6 +662,11 @@ impl Ap2Session {
     /// So long before its time a frame has to be there, with the output as it is.
     pub(crate) fn lead_ns(&self) -> i64 {
         self.shared.lead_ns.load(Relaxed)
+    }
+
+    /// How long the output takes. The host is told the times without it.
+    pub(crate) fn latency_ns(&self) -> i64 {
+        self.shared.latency_ns.load(Relaxed)
     }
 
     fn start_player(&self, shared: Arc<Shared>) -> io::Result<()> {

@@ -14,7 +14,7 @@ add_custom_command(OUTPUT ${OBS_IMPORT_LIB}
 add_custom_target(obs_import_lib DEPENDS ${OBS_IMPORT_LIB})
 
 add_library(tapline-airplay MODULE src/plugin.c src/tapline-source.c src/tapline-common.c
-    src/tapline-overlay.cpp src/overlay-card.cpp src/tapline-airplay.rc)
+    src/tapline-overlay.cpp src/overlay-card.cpp src/tapline-video.cpp src/tapline-airplay.rc)
 add_dependencies(tapline-airplay obs_import_lib)
 set_target_properties(tapline-airplay PROPERTIES C_STANDARD 11 CXX_STANDARD 20 PREFIX "")
 target_include_directories(tapline-airplay PRIVATE
@@ -23,4 +23,4 @@ target_include_directories(tapline-airplay PRIVATE
     ${CMAKE_SOURCE_DIR}/shared/include)
 target_compile_definitions(tapline-airplay PRIVATE TAPLINE_PLUGIN_VERSION="${TAPLINE_VERSION}" _CRT_SECURE_NO_WARNINGS)
 target_compile_options(tapline-airplay PRIVATE /wd4201 /wd4244 /wd4267)
-target_link_libraries(tapline-airplay PRIVATE ${OBS_IMPORT_LIB} gdiplus shlwapi)
+target_link_libraries(tapline-airplay PRIVATE ${OBS_IMPORT_LIB} gdiplus shlwapi dxguid)

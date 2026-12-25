@@ -17,6 +17,7 @@
 // The picture is a real one: coloured bars and a white square which moves; it's turned after half of the time.
 // `--shapes`: instead of that the pictures of a phone which plays an upright video, each for some seconds: see SHAPES.
 // `--told`: the headers say where in the picture the video is.
+// `--flash`: with `--stream`, the picture is white while there is a tone (the first tenth of each second).
 // `--broken`: every 10th frame is damaged. `--burst`: all frames of a second at once.
 // `--old-screen`: the same as to an old Apple TV: the old pairing, NTP, AES. (The receiver can't be checked
 // for the FairPlay key: that takes an Apple device. So it doesn't decrypt this one.)
@@ -840,7 +841,7 @@ class Picture {
                 const isSquare = x + 16 > at && x < at + 64 && y >= height / 2 && y < height / 2 + 64;
                 const isIn = (area) => x >= area[0] * 16 && y >= area[1] * 16 && x < area[2] * 16 && y < area[3] * 16;
                 const isDark = this.areas && !this.areas.some(isIn);
-                const [light, blue, red] = isDark ? [17, 128, 128] : isSquare ? [235, 128, 128] : bars[Math.floor((x * 8) / width)];
+                const [light, blue, red] = isDark ? [17, 128, 128] : isSquare || this.isWhite ? [235, 128, 128] : bars[Math.floor((x * 8) / width)];
                 const block = Buffer.alloc(384, light);
                 block.fill(blue, 256, 320);
                 block.fill(red, 320);
@@ -877,6 +878,9 @@ async function clockPort() {
     return socket;
 }
 
+/** When the sound of a screen began. */
+let soundBegin;
+
 /** The sound of a screen as iOS 27 sends it: AAC, no key in the SETUP, every packet three times. */
 async function sendSound({ dataPort, controlPort }, key, isOver) {
     const socket = createSocket("udp4");
@@ -890,7 +894,8 @@ async function sendSound({ dataPort, controlPort }, key, isOver) {
     // (silence, in stereo)
     if (!frames.length) frames.push(Buffer.from([0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c]));
     const start = randomBytes(4).readUInt32BE();
-    const begin = performance.now();
+    const begin = soundBegin = performance.now();
+    if (has("--flash")) console.log(`  the first tone is due at ${Number(process.hrtime.bigint() / 1000n) / 1000 + 7497 / 44.1} ms`);
     let n = 0;
     for (; !isOver(); n++) {
         const timestamp = (start + n * 1024) >>> 0;
@@ -939,6 +944,9 @@ async function sendScreen(port, size, encrypt) {
         } else if (isNew) picture = n ? new Picture(640, 320) : new Picture(320, 640);
         if (isNew) send(screenHeader(picture.avcc.length, 1, 0, 0x16, part), picture.avcc);
         const isKey = isNew || n % 60 === 0;
+        // (the sound is sent 7497 samples ahead of its time)
+        const inSound = (performance.now() - soundBegin) / 1000 - 7497 / RATE;
+        picture.isWhite = has("--flash") && inSound > 0 && inSound % 1 < 0.1;
         const frame = picture.frame(isKey);
         if (has("--broken") && n % 10 === 9) randomBytes(3000).copy(frame, 5);
         const header = screenHeader(frame.length + size, 0, isKey ? 0x10 : 0, 0);

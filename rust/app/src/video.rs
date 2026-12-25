@@ -64,6 +64,7 @@ pub fn look(settings: &AppSettings, is_windows_dark: bool) -> Look {
         size: settings.number("videoSize").clamp(10., 100.) / 100.,
         is_on_top: settings.is_on("videoOnTop"),
         is_full: settings.is_on("videoFullScreen"),
+        is_hidden: settings.is_on("videoObsOnly"),
         colors: colors(settings, is_windows_dark),
     }
 }
@@ -239,6 +240,7 @@ pub fn view(settings: &AppSettings, screens: &Screens, service: &Value) -> ui::V
         size: (look.size * 100.) as f32,
         on_top: look.is_on_top,
         full_screen: look.is_full,
+        obs_only: look.is_hidden,
     }
 }
 

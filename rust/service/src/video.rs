@@ -305,7 +305,7 @@ impl Link {
             questions: AtomicUsize::new(0),
         });
         lock(&self.parts).insert(id, part.clone());
-        Entry { link: self.clone(), id, part }
+        Entry { link: self.clone(), id, part, is_low_latency: false }
     }
 }
 
@@ -314,6 +314,8 @@ struct Entry {
     link: Arc<Link>,
     id: u32,
     part: Arc<Part>,
+    /// the pictures for OBS don't wait for the sound
+    is_low_latency: bool,
 }
 
 impl Entry {
@@ -344,10 +346,11 @@ impl ScreenSink for Entry {
         }
     }
 
-    fn frame(&mut self, data: Vec<u8>, arrived: Instant) -> bool {
+    fn frame(&mut self, data: Vec<u8>, arrived: Instant, due: Option<i64>) -> bool {
         if data.len() <= MAX_FRAME && !self.is_over() {
             let arrived = local_time_ns() - arrived.elapsed().as_nanos() as i64;
-            self.link.send(&ToVideo::Frame { id: self.id, arrived, data });
+            let due = due.filter(|_| !self.is_low_latency).unwrap_or(0);
+            self.link.send(&ToVideo::Frame { id: self.id, arrived, due, data });
         }
         !self.is_over()
     }
@@ -532,6 +535,8 @@ pub struct ReceiverVideo {
     /// The output for the sound of videos; empty: the default one of Windows.
     pub device: Box<dyn Fn() -> String + Send + Sync>,
     pub copy: SoundCopy,
+    /// OBS has the sound of a screen without waiting for the speakers.
+    pub is_low_latency: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl ScreenHost for ReceiverVideo {
@@ -545,8 +550,10 @@ impl ScreenHost for ReceiverVideo {
 
     fn open(&self, _: &Reporter, info: &ScreenInfo) -> Option<Box<dyn ScreenSink>> {
         info.gain.set(1.);
-        let entry = self.program.link()?.add(&self.receiver, 0., Content::Screen(info.gain.clone()));
-        entry.link.send(&ToVideo::Screen { id: entry.id, name: info.name.clone() });
+        let mut entry = self.program.link()?.add(&self.receiver, 0., Content::Screen(info.gain.clone()));
+        entry.is_low_latency = (self.is_low_latency)();
+        let (receiver, name) = (self.receiver.clone(), info.name.clone());
+        entry.link.send(&ToVideo::Screen { id: entry.id, receiver, name });
         Some(Box::new(entry))
     }
 }
@@ -568,6 +575,7 @@ impl VideoHost for ReceiverVideo {
             rate: number(start.rate, 4.),
             volume: number(start.volume, 1.),
             device: (self.device)(),
+            receiver: self.receiver.clone(),
             name,
         });
         Some(Box::new(entry))

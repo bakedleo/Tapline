@@ -1,0 +1,172 @@
+// The source "Tapline Video" and the sound of the same receiver, in a fake OBS with real graphics:
+//   obs-live-video RECEIVER-ID SECONDS [memory] [PICTURE.bmp every second: a folder]
+// Tells what is seen, when it changes, and how far the white flashes of the test pictures are from their tones.
+extern "C" {
+#include <obs-module.h>
+}
+#include "../../../tests/obs-harness/fakeobs.h"
+#include "gfx.h"
+#include "live.h"
+#include <windows.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+extern "C" __declspec(dllimport) live_audio* live_audio();
+extern "C" __declspec(dllimport) uint64_t os_gettime_ns();
+
+static void save(const std::string& file, int w, int h, const uint32_t* dots, uint32_t pw, uint32_t ph, float x, float y, float scale)
+{
+    // (where nothing is: a grey scene)
+    std::vector<uint32_t> out(static_cast<size_t>(w) * h, 0xFF505860);
+    for (int row = 0; row < h && dots; ++row)
+        for (int column = 0; column < w; ++column) {
+            const float px = (column + .5f - x) / scale, py = (row + .5f - y) / scale;
+            if (px >= 0 && py >= 0 && px < pw && py < ph)
+                out[static_cast<size_t>(row) * w + column] = dots[static_cast<size_t>(py) * pw + static_cast<size_t>(px)];
+        }
+    BITMAPFILEHEADER head{ 0x4D42, static_cast<DWORD>(54 + out.size() * 4), 0, 0, 54 };
+    BITMAPINFOHEADER info{ 40, w, -h, 1, 32 };
+    if (FILE* f = std::fopen(file.c_str(), "wb")) {
+        std::fwrite(&head, sizeof(head), 1, f);
+        std::fwrite(&info, sizeof(info), 1, f);
+        std::fwrite(out.data(), 4, out.size(), f);
+        std::fclose(f);
+    }
+}
+
+int main(int argc, char** argv)
+{
+    if (argc < 3)
+        return 2;
+    const bool isMemory = argc > 3 && !std::strcmp(argv[3], "memory");
+    const std::string folder = argc > 4 ? argv[4] : "";
+    if (!gfx_start(!isMemory))
+        return 1;
+    ::timeBeginPeriod(1);
+    const HMODULE plugin = ::LoadLibraryW(L"tapline-airplay.dll");
+    const auto load = plugin ? reinterpret_cast<bool (*)()>(::GetProcAddress(plugin, "obs_module_load")) : nullptr;
+    if (!load || !load())
+        return 1;
+    const fake_state* fake = fake_obs_state();
+    const obs_source_info *sound = nullptr, *video = nullptr;
+    for (int i = 0; i < fake->sources; ++i) {
+        const auto* info = static_cast<const obs_source_info*>(fake->info[i]);
+        std::printf("source: %s (%s)\n", info->id, info->get_name(nullptr));
+        if (i == 0)
+            sound = info;
+        if (!std::strcmp(info->id, "tapline_airplay_video"))
+            video = info;
+    }
+    if (!video) {
+        std::puts("this plugin has no video");
+        return 1;
+    }
+    obs_data *soundSettings = fake_data_create(), *settings = fake_data_create();
+    sound->get_defaults(soundSettings);
+    fake_data_set_string(soundSettings, "receiver", argv[1]);
+    void* soundSource = sound->create(soundSettings, reinterpret_cast<obs_source_t*>(1));
+    video->get_defaults(settings);
+    if (std::strcmp(argv[1], "any"))
+        fake_data_set_string(settings, "receiver", argv[1]);
+    void* source = video->create(settings, reinterpret_cast<obs_source_t*>(2));
+    const int w = static_cast<int>(video->get_width(source)), h = static_cast<int>(video->get_height(source));
+
+    // 60 pictures per second, each with the time of its beginning, as OBS does it
+    const uint64_t begin = os_gettime_ns(), step = 1000000000ull / 60;
+    std::vector<uint64_t> flashes;
+    std::string last;
+    bool wasBright = false;
+    uint32_t check = 0;
+    long changed = 0, seen = 0;
+    uint64_t busy = 0, longest = 0;
+    const uint64_t count = std::strtoull(argv[2], nullptr, 10) * 60;
+    for (uint64_t n = 0; n < count; ++n) {
+        const uint64_t time = begin + n * step;
+        while (os_gettime_ns() < time)
+            ::Sleep(1);
+        gfx_frame(time);
+        const uint64_t before = os_gettime_ns();
+        video->video_tick(source, 1.f / 60);
+        const uint64_t took = os_gettime_ns() - before;
+        busy += took;
+        longest = (std::max)(longest, took);
+        video->video_render(source, nullptr);
+        const uint32_t* dots = nullptr;
+        uint32_t pw = 0, ph = 0;
+        float x = 0, y = 0, scale = 1;
+        const bool isSeen = gfx_take(&dots, &pw, &ph, &x, &y, &scale) != 0;
+        video->get_properties(source);
+        const char* status = std::strstr(fake->texts, "status");
+        std::string text = isSeen ? std::to_string(pw) + " x " + std::to_string(ph) + " at " + std::to_string(static_cast<int>(x)) + ", " +
+                                        std::to_string(static_cast<int>(y))
+                                  : "nothing";
+        text += std::string("; ") + (status ? std::string(status + 6, std::strcspn(status + 6, ".:")) : "");
+        if (text != last) {
+            std::printf("%6.2f s: %s\n", (time - begin) / 1e9, text.c_str());
+            std::fflush(stdout);
+            last = text;
+        }
+        if (isSeen) {
+            ++seen;
+            uint32_t sum = 0;
+            for (size_t i = 0; i < static_cast<size_t>(pw) * ph; i += 97)
+                sum = sum * 31 + dots[i];
+            changed += sum != check;
+            check = sum;
+            const uint32_t dot = dots[static_cast<size_t>(ph / 4) * pw + pw / 2];
+            const bool isBright = (dot & 0xFF) > 220 && (dot >> 8 & 0xFF) > 220 && (dot >> 16 & 0xFF) > 220;
+            if (isBright && !wasBright)
+                flashes.push_back(time);
+            wasBright = isBright;
+        }
+        if (!folder.empty() && n % 60 == 30)
+            save(folder + "/" + std::to_string(n / 60) + ".bmp", w / 2, h / 2, isSeen ? dots : nullptr, pw, ph, x / 2, y / 2, scale / 2);
+    }
+    video->destroy(source);
+    sound->destroy(soundSource);
+    std::printf("%ld pictures of OBS with something in them, %ld of them new; the source took %.2f ms each, %.1f at most\n", seen, changed,
+        busy / 1e6 / static_cast<double>(count), longest / 1e6);
+
+    // the beginnings of tones: something after a tenth of a second of silence
+    const auto& a = *live_audio();
+    std::vector<uint64_t> tones;
+    int64_t quiet = 1 << 30;
+    // (AAC puts a quiet echo before a tone)
+    float peak = 0.02f;
+    for (int64_t i = 0; i < a.frames; ++i)
+        peak = (std::max)(peak, std::fabs(a.left[i]));
+    for (long n = 0; n < a.blocks; ++n) {
+        const auto& block = a.block[n];
+        for (uint32_t i = 0; i < block.frames; ++i, ++quiet)
+            if (std::fabs(a.left[block.at + i]) > peak / 2) {
+                if (quiet > block.rate / 10)
+                    tones.push_back(block.timestamp + i * 1000000000ull / block.rate);
+                quiet = 0;
+            }
+    }
+    for (const auto& [name, times] : { std::pair{ "flashes", &flashes }, std::pair{ "tones", &tones } }) {
+        std::printf("%s at (ms):", name);
+        for (const uint64_t time : *times)
+            std::printf(" %.0f", time / 1e6);
+        std::puts("");
+    }
+    std::printf("%zu flashes, %zu tones. A flash is seen after its tone by (ms):", flashes.size(), tones.size());
+    for (const uint64_t flash : flashes) {
+        double best = 1e9;
+        for (const uint64_t tone : tones) {
+            const double off = (static_cast<double>(flash) - static_cast<double>(tone)) / 1e6;
+            if (std::fabs(off) < std::fabs(best))
+                best = off;
+        }
+        if (std::fabs(best) < 500)
+            std::printf(" %.0f", best);
+    }
+    std::puts("");
+    std::fflush(stdout); // (the graphics may go before what is printed)
+    return 0;
+}

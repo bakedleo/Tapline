@@ -643,6 +643,41 @@ impl Renderer {
         Ok(())
     }
 
+    /// The size of what [`Self::draw_picture`] draws.
+    pub fn picture_size(&self) -> Option<(u32, u32)> {
+        self.source.as_ref().map(|source| source.size(self.cut))
+    }
+
+    /// Draws the last picture into something of this size, in the middle.
+    pub fn draw_picture(&self, target: &ID3D11RenderTargetView, size: (u32, u32)) {
+        let Some(source) = &self.source else { return };
+        let context = &self.context;
+        let (x, y, width, height) = fit(source.size(self.cut), size);
+        let port = D3D11_VIEWPORT {
+            TopLeftX: x,
+            TopLeftY: y,
+            Width: width,
+            Height: height,
+            MinDepth: 0.,
+            MaxDepth: 1.,
+        };
+        // SAFETY: COM calls with valid arguments
+        unsafe {
+            context.OMSetRenderTargets(Some(&[Some(target.clone())]), None);
+            context.RSSetViewports(Some(&[port]));
+            context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            context.VSSetShader(&self.vertex, None);
+            context.PSSetShader(if source.kind == Kind::Plain { &self.plain } else { &self.pixel }, None);
+            context.PSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
+            context.PSSetShaderResources(0, Some(&source.views));
+            context.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
+            context.Draw(3, 0);
+            // (they are written to before the next picture)
+            context.PSSetShaderResources(0, Some(&[None, None]));
+            context.OMSetRenderTargets(None, None);
+        }
+    }
+
     /// Shows the last picture in a window of this size, and the controls over it.
     pub fn draw(&mut self, size: (u32, u32), overlay: Option<&Overlay>) -> Result<()> {
         if size.0 == 0 || size.1 == 0 {
@@ -664,28 +699,7 @@ impl Renderer {
             let Some(target) = &self.target else { return Err(missing()) };
             let context = &self.context;
             context.ClearRenderTargetView(target, &[0., 0., 0., 1.]);
-            if let Some(source) = &self.source {
-                let (x, y, width, height) = fit(source.size(self.cut), size);
-                let port = D3D11_VIEWPORT {
-                    TopLeftX: x,
-                    TopLeftY: y,
-                    Width: width,
-                    Height: height,
-                    MinDepth: 0.,
-                    MaxDepth: 1.,
-                };
-                context.OMSetRenderTargets(Some(&[Some(target.clone())]), None);
-                context.RSSetViewports(Some(&[port]));
-                context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-                context.VSSetShader(&self.vertex, None);
-                context.PSSetShader(if source.kind == Kind::Plain { &self.plain } else { &self.pixel }, None);
-                context.PSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
-                context.PSSetShaderResources(0, Some(&source.views));
-                context.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
-                context.Draw(3, 0);
-                // (they are written to before the next picture)
-                context.PSSetShaderResources(0, Some(&[None, None]));
-            }
+            self.draw_picture(target, size);
             if let (Some(overlay), Some((_, view))) = (overlay, &self.over.texture) {
                 let port = D3D11_VIEWPORT {
                     Width: overlay.scene.size.0 as f32,

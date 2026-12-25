@@ -293,7 +293,13 @@ fn with_header(track: &Track, data: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// The sound of one "traf". `begin`: of the "moof" it belongs to.
-fn fragment(data: &[u8], range: &Range<usize>, begin: usize, track: &Track, out: &mut Vec<Frame>) -> Option<()> {
+fn fragment(
+    data: &[u8],
+    range: &Range<usize>,
+    begin: usize,
+    track: &Track,
+    out: &mut Vec<Frame>,
+) -> Option<()> {
     let head = child(data, range, b"tfhd")?;
     let flags = u32_at(data, head.start)?;
     if u32_at(data, head.start + 4)? != track.id {
@@ -345,7 +351,9 @@ fn fragment(data: &[u8], range: &Range<usize>, begin: usize, track: &Track, out:
             if out.len() >= MAX_FRAMES {
                 return None;
             }
-            out.extend(with_header(track, content).map(|data| Frame { time: micros(time, track.scale), data }));
+            out.extend(
+                with_header(track, content).map(|data| Frame { time: micros(time, track.scale), data }),
+            );
             from += size;
             time = time.checked_add(duration.into())?;
         }
@@ -399,8 +407,11 @@ mod tests {
     }
 
     fn adts(data: &[u8]) -> Vec<u8> {
-        with_header(&Track { id: 1, scale: 1, rate: 4, channels: 2, default_size: 0, default_duration: 0 }, data)
-            .unwrap()
+        with_header(
+            &Track { id: 1, scale: 1, rate: 4, channels: 2, default_size: 0, default_duration: 0 },
+            data,
+        )
+        .unwrap()
     }
 
     fn packet(id: u16, is_start: bool, content: &[u8]) -> Vec<u8> {
@@ -450,12 +461,8 @@ mod tests {
 
     fn in_mp4() -> (Vec<u8>, Vec<u8>) {
         let numbers = |numbers: &[u32]| numbers.iter().flat_map(|n| n.to_be_bytes()).collect::<Vec<u8>>();
-        let esds = [
-            &[0, 0, 0, 0, 3, 25, 0, 1, 0, 4, 17][..],
-            &[0x40; 13],
-            &[5, 2, 0x12, 0x10, 6, 1, 2],
-        ]
-        .concat();
+        let esds =
+            [&[0, 0, 0, 0, 3, 25, 0, 1, 0, 4, 17][..], &[0x40; 13], &[5, 2, 0x12, 0x10, 6, 1, 2]].concat();
         let entry = in_box(b"mp4a", &[&[0; 28][..], &in_box(b"esds", &esds)].concat());
         let stsd = in_box(b"stsd", &[&numbers(&[0, 1])[..], &entry].concat());
         let minf = in_box(b"minf", &in_box(b"stbl", &stsd));
@@ -468,7 +475,8 @@ mod tests {
         let sizes: Vec<u32> = aac().iter().map(|data| data.len() as u32).collect();
         let moof = |offset: u32| {
             let trun = in_box(b"trun", &[numbers(&[0x201, 5, offset]), numbers(&sizes)].concat());
-            let traf = [in_box(b"tfhd", &numbers(&[0x20000, 7])), in_box(b"tfdt", &numbers(&[0, 441_000])), trun];
+            let traf =
+                [in_box(b"tfhd", &numbers(&[0x20000, 7])), in_box(b"tfdt", &numbers(&[0, 441_000])), trun];
             in_box(b"moof", &[in_box(b"mfhd", &numbers(&[0, 1])), in_box(b"traf", &traf.concat())].concat())
         };
         let length = moof(0).len() as u32;

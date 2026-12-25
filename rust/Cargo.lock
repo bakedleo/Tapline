@@ -4666,6 +4666,7 @@ dependencies = [
 name = "tapline-screen"
 version = "0.3.1"
 dependencies = [
+ "tapline-ipc",
  "windows 0.101.0",
  "windows-core 0.101.0",
 ]

@@ -226,7 +226,8 @@ impl Run {
             let wanted = clock.due(time);
             let mut due = self.due.unwrap_or(wanted);
             // (the clock of the player isn't quite that of the PC: a little nearer each time)
-            let (late, early) = (wanted.saturating_duration_since(due), due.saturating_duration_since(wanted));
+            let (late, early) =
+                (wanted.saturating_duration_since(due), due.saturating_duration_since(wanted));
             if (late + early).as_micros() as i64 > JUMP {
                 return Ok(false);
             }
@@ -276,7 +277,9 @@ fn run(shared: &Shared, sink: &Sink, log: &Log) -> Result<()> {
             let here = clock.time_at(now);
             // it goes on at another place, or has fallen behind
             let is_wrong = current.as_ref().is_some_and(|run| {
-                run.rate != clock.rate || run.next.max(run.from) < here - JUMP || clock.due(run.next) > now + LEAD + AHEAD
+                run.rate != clock.rate
+                    || run.next.max(run.from) < here - JUMP
+                    || clock.due(run.next) > now + LEAD + AHEAD
             });
             if is_wrong {
                 current = None;
@@ -492,17 +495,7 @@ struct Stretch {
 impl Stretch {
     fn new(rate: u32, speed: f64, time: i64) -> Self {
         let step = (rate / 50) as usize;
-        Self {
-            rate,
-            speed,
-            step,
-            search: step / 2,
-            input: Vec::new(),
-            time,
-            gone: 0,
-            last: None,
-            next: 0.,
-        }
+        Self { rate, speed, step, search: step / 2, input: Vec::new(), time, gone: 0, last: None, next: 0. }
     }
 
     fn mono(&self, at: usize) -> f32 {

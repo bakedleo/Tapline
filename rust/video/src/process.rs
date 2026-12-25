@@ -121,8 +121,8 @@ impl Program {
 
     fn take(&self, message: ToVideo) -> Result<(), Broken> {
         match message {
-            ToVideo::Screen { id, name } => {
-                let shown = self.windows.show(&self.reporter(id), &name);
+            ToVideo::Screen { id, receiver, name } => {
+                let shown = self.windows.show(&self.reporter(id), &name, &receiver);
                 self.add(id, shown.map(|shown| Part::Screen { shown, is_told: false, gain: 1. }))?;
             }
             ToVideo::Format { id, part, data } => {
@@ -130,21 +130,22 @@ impl Program {
                     shown.format(&data, part);
                 }
             }
-            ToVideo::Frame { id, arrived, data } => {
+            ToVideo::Frame { id, arrived, due, data } => {
                 let age = Duration::from_nanos(local_time_ns().saturating_sub(arrived).max(0) as u64);
                 let now = Instant::now();
                 let arrived = now.checked_sub(age).filter(|_| age < MAX_AGE).unwrap_or(now);
                 if let Some(Part::Screen { shown, .. }) = lock(&self.parts).get_mut(&id) {
-                    shown.frame(data, arrived);
+                    shown.frame(data, arrived, Some(due));
                 }
             }
-            ToVideo::Open { id, location, position, rate, volume, device, name } => {
+            ToVideo::Open { id, location, position, rate, volume, device, receiver, name } => {
                 let (languages, questions) = (Languages::default(), Questions::default());
                 let ask = asker(id, questions.clone(), self.out.clone());
                 let video = Video { name, location, languages: languages.clone(), ask };
                 let start = Start { position, rate, volume };
                 let sink = sink(id, self.out.clone());
-                let player = self.windows.play(&self.reporter(id), video, start, device, Some(sink));
+                let player =
+                    self.windows.play(&self.reporter(id), video, start, device, receiver, Some(sink));
                 self.add(id, player.map(|player| Part::Video { player, languages, questions }))?;
             }
             ToVideo::Rate { id, rate } => self.with_player(id, |player| player.set_rate(rate)),

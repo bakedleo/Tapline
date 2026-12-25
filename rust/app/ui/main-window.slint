@@ -764,6 +764,12 @@ component Video inherits Page {
             description: "Screen mirroring, and videos of apps like YouTube, on the same receivers as the music. When it's off, Tapline is an AirPlay speaker only. Changing it interrupts what plays";
             Toggle { label: "Receive video"; enabled: State.connected; checked: State.video.enabled; toggled(on) => { Do.set-bool("video/enabled", on); } }
         }
+        Row {
+            glyph: "\u{E714}";
+            title: "OBS only";
+            description: "No window on this PC: the picture goes only to the source \"Tapline Video\" in OBS. The sound plays as always";
+            Toggle { label: "OBS only"; enabled: State.video.enabled; checked: State.video.obs-only; toggled(on) => { Do.set-bool("app/videoObsOnly", on); } }
+        }
     }
     Section { title: "Window"; }
     Text { text: "It opens by itself when a phone sends its screen or a video, and closes at the end. Drag it anywhere to move it, drag an edge to resize it, double-click it for full screen, right-click it for more. Tapline has to run in the notification area for this."; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
@@ -776,7 +782,7 @@ component Video inherits Page {
             Choice {
                 width: 260px;
                 label: "Open the window on";
-                enabled: State.video.enabled;
+                enabled: State.video.enabled && !State.video.obs-only;
                 options: State.video.screens;
                 index: State.video.screen;
                 selected(index) => { Do.set-number("app/videoScreen", index); }
@@ -789,7 +795,7 @@ component Video inherits Page {
             Choice {
                 width: 260px;
                 label: "Start in this corner";
-                enabled: State.video.enabled;
+                enabled: State.video.enabled && !State.video.obs-only;
                 options: ["Bottom right", "Bottom left", "Top right", "Top left", "Centre"];
                 index: State.video.corner;
                 selected(index) => { Do.set-number("app/videoCorner", index); }
@@ -804,12 +810,12 @@ component Video inherits Page {
         Row {
             glyph: "\u{E718}";
             title: "Always on top";
-            Toggle { label: "Always on top"; enabled: State.video.enabled; checked: State.video.on-top; toggled(on) => { Do.set-bool("app/videoOnTop", on); } }
+            Toggle { label: "Always on top"; enabled: State.video.enabled && !State.video.obs-only; checked: State.video.on-top; toggled(on) => { Do.set-bool("app/videoOnTop", on); } }
         }
         Row {
             glyph: "\u{E1D9}";
             title: "Start in full screen";
-            Toggle { label: "Start in full screen"; enabled: State.video.enabled; checked: State.video.full-screen; toggled(on) => { Do.set-bool("app/videoFullScreen", on); } }
+            Toggle { label: "Start in full screen"; enabled: State.video.enabled && !State.video.obs-only; checked: State.video.full-screen; toggled(on) => { Do.set-bool("app/videoFullScreen", on); } }
         }
     }
 }

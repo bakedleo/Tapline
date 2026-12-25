@@ -14,6 +14,7 @@ pub mod parts;
 pub mod place;
 pub mod player;
 pub mod render;
+pub mod share;
 pub mod sound;
 pub mod stage;
 #[cfg(any(test, feature = "test-media"))]
@@ -23,6 +24,7 @@ pub mod window;
 use self::bars::Bars;
 use self::bitstream::Order;
 use self::decoder::{Decoder, Layout, Picture};
+use self::share::now_ns;
 use self::stage::{Stage, Turn};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -58,6 +60,8 @@ struct Frame {
     part: Option<[u32; 4]>,
     is_key: bool,
     arrived: Instant,
+    /// for OBS, see [`Screen::frame`]
+    due: i64,
 }
 
 #[derive(Default)]
@@ -73,7 +77,7 @@ struct Waiting {
 }
 
 impl Waiting {
-    fn push(&mut self, mut data: Vec<u8>, arrived: Instant) {
+    fn push(&mut self, mut data: Vec<u8>, arrived: Instant, due: i64) {
         if !bitstream::to_start_codes(&mut data) {
             self.dropped += 1;
             return;
@@ -96,7 +100,7 @@ impl Waiting {
         }
         self.bytes += data.len();
         let part = self.part.take_if(|_| is_key);
-        self.frames.push_back(Frame { data, part, is_key, arrived });
+        self.frames.push_back(Frame { data, part, is_key, arrived, due });
     }
 
     fn pop(&mut self) -> Option<Frame> {
@@ -130,10 +134,10 @@ pub struct Screen {
 }
 
 impl Screen {
-    /// `name`: for people.
-    pub fn open(stage: &Stage, name: &str, log: Log) -> std::io::Result<Self> {
+    /// `name`: for people. `receiver`: its id, for OBS.
+    pub fn open(stage: &Stage, name: &str, receiver: &str, log: Log) -> std::io::Result<Self> {
         let start = Instant::now();
-        let turn = stage.ask(name);
+        let turn = stage.ask(name, receiver);
         let queue = Arc::new(Queue::default());
         // (nothing can be decoded before the first key frame)
         queue.lock().needs_key = true;
@@ -181,8 +185,9 @@ impl Screen {
         f64::from(self.queue.gain.load(Relaxed)) / 1000.
     }
 
-    /// One frame: units with their length in front.
-    pub fn frame(&self, data: Vec<u8>, arrived: Instant) {
+    /// One frame: units with their length in front. `due`: when its sound is heard, on the clock of
+    /// [`share::now_ns`], or 0. The window shows it at once, OBS with the sound.
+    pub fn frame(&self, data: Vec<u8>, arrived: Instant, due: i64) {
         let mut waiting = self.queue.lock();
         if waiting.is_over {
             return;
@@ -191,7 +196,7 @@ impl Screen {
         if waiting.needs_key && waiting.parameters.is_none() && !self.last_parameters.is_empty() {
             waiting.parameters = Some(self.last_parameters.clone());
         }
-        waiting.push(data, arrived);
+        waiting.push(data, arrived, due);
         self.queue.changed.notify_one();
     }
 }
@@ -326,6 +331,7 @@ impl Statistics {
 struct Given {
     time: i64,
     arrived: Instant,
+    due: i64,
     begin: Instant,
     /// its picture has come
     is_done: bool,
@@ -389,7 +395,8 @@ fn show(queue: &Queue, start: Instant, turn: Turn, log: &Log) -> Result<()> {
         }
         if let Some(frame) = &frame {
             let time = (frame.arrived.saturating_duration_since(start).as_nanos() / 100) as i64;
-            given = Some(Given { time, arrived: frame.arrived, begin: Instant::now(), is_done: false });
+            let (arrived, due) = (frame.arrived, frame.due);
+            given = Some(Given { time, arrived, due, begin: Instant::now(), is_done: false });
             let mut result = decoder.decode(&frame.data, time, &mut pictures);
             if result.is_err() && is_on_card && frame.is_key {
                 // the processor may do better, and it begins with this frame
@@ -451,6 +458,8 @@ fn show(queue: &Queue, start: Instant, turn: Turn, log: &Log) -> Result<()> {
                     is_unseen = true;
                     stage.draw()?;
                     last_shown = Instant::now();
+                    // (without a time: at once)
+                    stage.give(if given.due == 0 { now_ns() } else { given.due });
                     let arrived = start + Duration::from_nanos(picture.time.max(0) as u64 * 100);
                     // (the frame it belongs to may have been given to the decoder long ago)
                     let is_held = !given.is_done;
@@ -476,6 +485,7 @@ fn show(queue: &Queue, start: Instant, turn: Turn, log: &Log) -> Result<()> {
         if !is_new && stage.window.take_dirty() {
             stage.draw()?;
         }
+        stage.look_after();
         if let Some(profile) = stage.renderer.take_profile()?
             && let Some(visible) = bars.look(&profile, Instant::now())
         {
@@ -488,6 +498,7 @@ fn show(queue: &Queue, start: Instant, turn: Turn, log: &Log) -> Result<()> {
             stage.renderer.cut(visible);
             stage.window.set_picture_size(shown);
             stage.draw()?;
+            stage.give(now_ns());
         }
         if is_unseen
             && bars.is_possible()
@@ -523,11 +534,11 @@ mod tests {
     fn waits_for_a_key_frame() {
         let now = Instant::now();
         let mut waiting = Waiting { needs_key: true, parameters: Some(vec![9; 3]), ..Waiting::default() };
-        waiting.push(frame(0x41, 10), now);
+        waiting.push(frame(0x41, 10), now, 0);
         assert!(waiting.pop().is_none());
-        waiting.push(frame(0x65, 10), now);
-        waiting.push(frame(0x41, 10), now);
-        waiting.push(vec![0, 0, 1], now);
+        waiting.push(frame(0x65, 10), now, 0);
+        waiting.push(frame(0x41, 10), now, 0);
+        waiting.push(vec![0, 0, 1], now, 0);
         let first = waiting.pop().unwrap();
         assert!(first.is_key && first.data[..3] == [9; 3] && first.data.len() == 17);
         assert_eq!(waiting.pop().unwrap().data.len(), 14);
@@ -539,16 +550,16 @@ mod tests {
         let now = Instant::now();
         let mut waiting = Waiting::default();
         for _ in 0..MAX_FRAMES {
-            waiting.push(frame(0x41, 10), now);
+            waiting.push(frame(0x41, 10), now, 0);
         }
         assert_eq!(waiting.frames.len(), MAX_FRAMES);
-        waiting.push(frame(0x41, 10), now);
+        waiting.push(frame(0x41, 10), now, 0);
         assert_eq!((waiting.frames.len(), waiting.bytes, waiting.dropped), (0, 0, MAX_FRAMES as u64 + 1));
         for _ in 0..10 {
-            waiting.push(frame(0x65, MAX_BYTES / 4), now);
+            waiting.push(frame(0x65, MAX_BYTES / 4), now, 0);
             assert!(waiting.bytes <= MAX_BYTES);
         }
-        waiting.push(frame(0x65, MAX_BYTES + 1), now);
+        waiting.push(frame(0x65, MAX_BYTES + 1), now, 0);
         assert!(waiting.bytes <= MAX_BYTES);
     }
 }

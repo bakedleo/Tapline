@@ -103,20 +103,21 @@ impl Windows {
         video: Video,
         start: stream::Start,
         device: String,
+        receiver: String,
         sink: Option<Sink>,
     ) -> Option<Played> {
         let name = or(&video.name, "Video");
         let stream = Stream::new(video, self.fetcher.clone(), reporter.clone());
         let stream::Start { position, rate, volume } = start;
-        let start = player::Start { position, rate, volume, name, device, sink };
+        let start = player::Start { position, rate, volume, name, device, receiver, sink };
         Player::open(&self.stage, Arc::new(Parts(stream)), &start, log_to(reporter, "VIDEO"))
             .inspect_err(|e| reporter.say(format!("PROBLEM: no thread for the video: {e}")))
             .ok()
             .map(Played)
     }
 
-    pub fn show(&self, reporter: &Reporter, name: &str) -> Option<Shown> {
-        Screen::open(&self.stage, &or(name, "Screen mirroring"), log_to(reporter, "PICTURE"))
+    pub fn show(&self, reporter: &Reporter, name: &str, receiver: &str) -> Option<Shown> {
+        Screen::open(&self.stage, &or(name, "Screen mirroring"), receiver, log_to(reporter, "PICTURE"))
             .inspect_err(|e| reporter.say(format!("PROBLEM: no thread for the picture: {e}")))
             .ok()
             .map(|screen| Shown(screen, reporter.clone()))
@@ -125,13 +126,13 @@ impl Windows {
 
 impl VideoHost for Windows {
     fn open(&self, reporter: &Reporter, video: Video, start: stream::Start) -> Option<Box<dyn VideoPlayer>> {
-        Some(Box::new(self.play(reporter, video, start, String::new(), None)?))
+        Some(Box::new(self.play(reporter, video, start, String::new(), String::new(), None)?))
     }
 }
 
 impl ScreenHost for Windows {
     fn open(&self, reporter: &Reporter, info: &ScreenInfo) -> Option<Box<dyn ScreenSink>> {
-        Some(Box::new(self.show(reporter, &info.name)?))
+        Some(Box::new(self.show(reporter, &info.name, "")?))
     }
 }
 
@@ -156,8 +157,8 @@ impl ScreenSink for Shown {
         }
     }
 
-    fn frame(&mut self, data: Vec<u8>, arrived: Instant) -> bool {
-        self.0.frame(data, arrived);
+    fn frame(&mut self, data: Vec<u8>, arrived: Instant, due: Option<i64>) -> bool {
+        self.0.frame(data, arrived, due.unwrap_or(0));
         !self.0.is_over()
     }
 }

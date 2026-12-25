@@ -2,6 +2,7 @@
 //! a [`Source`], never from the network, and draws into the window of the [`Stage`]. The sound goes to the
 //! device it is told, or to the default one.
 
+use crate::share::now_ns;
 use crate::sound::{Clock, Copy, Sink};
 use crate::stage::{Stage, Taken, Turn};
 use crate::{Libraries, Log};
@@ -127,6 +128,8 @@ pub struct Start {
     pub name: String,
     /// The id of the output, as the Core Audio functions have it. Empty: the default one.
     pub device: String,
+    /// the id of the receiver, for OBS
+    pub receiver: String,
     /// gets the sound, too, without the volume
     pub sink: Option<Sink>,
 }
@@ -155,7 +158,7 @@ impl Player {
             failure: Mutex::default(),
         });
         source.at(start.position);
-        let turn = stage.ask(&start.name);
+        let turn = stage.ask(&start.name, &start.receiver);
         let thread = std::thread::Builder::new().name("video player".into()).spawn({
             let (control, source, device) = (control.clone(), source.clone(), start.device.clone());
             let sink = start.sink.clone();
@@ -512,6 +515,7 @@ fn play(
                     player.CopyFrameToVideoSurface(&picture.surface)?;
                     stage.window.set_moving();
                     stage.draw()?;
+                    stage.give(now_ns());
                     let time = start.elapsed();
                     frames += 1;
                     copies += time;
@@ -521,6 +525,7 @@ fn play(
         } else if stage.window.take_dirty() {
             stage.draw()?;
         }
+        stage.look_after();
         if let Some(sound) = &sound {
             // (often: it's the clock for somebody else)
             let is_playing = rate > 0. && session.PlaybackState()? == MediaPlaybackState::Playing;

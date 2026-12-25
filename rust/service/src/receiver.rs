@@ -517,6 +517,10 @@ impl Receiver {
                     _ => {}
                 }
             }),
+            is_low_latency: Box::new({
+                let live = Arc::downgrade(&live);
+                move || live.upgrade().is_some_and(|live| live.feed.is_low_latency())
+            }),
         };
         Ok(Self {
             id,
