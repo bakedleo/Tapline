@@ -173,7 +173,7 @@ fn failed() -> Error {
 /// pictures of the largest ones aren't waited for.)
 fn slots((width, height): (u32, u32)) -> usize {
     match width * height {
-        0..=2_100_000 => SLOTS,
+        ..=2_100_000 => SLOTS,
         ..=3_700_000 => 6,
         _ => 4,
     }

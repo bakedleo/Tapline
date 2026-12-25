@@ -501,6 +501,7 @@ mod tests {
                 rate: 1.,
                 volume: 0.25,
                 device: "{0.0.0.00000000}.{x}".into(),
+                receiver: "abc".into(),
                 name: "YouTube".into(),
             },
             ToVideo::Rate { id: 2, rate: 0. },

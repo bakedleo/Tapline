@@ -233,7 +233,7 @@ fn a_program_that_hangs() {
     let mut screen = ScreenHost::open(&setting.host, &reporter(), &phone()).unwrap();
     let _program = setting.program();
     let start = Instant::now();
-    let is_ended = (0..200).any(|_| !screen.frame(vec![0; 1 << 20], Instant::now()));
+    let is_ended = (0..200).any(|_| !screen.frame(vec![0; 1 << 20], Instant::now(), None));
     assert!(is_ended && start.elapsed() < TIME);
 }
 
