@@ -601,6 +601,7 @@ fn any_requests() {
         ("SETUP", "/1", &Plist::dict([("isRemoteControlOnly", true.into())])),
         ("SETRATEANCHORTIME", "/1", &anchor),
         ("FLUSHBUFFERED", "/1", &flush),
+        ("FLUSH", "/1", &Plist::Null),
         ("SETPEERS", "/1", &Plist::Array(vec!["127.0.0.1".into(), "::1".into()])),
         ("SETPEERSX", "/1", &vec![address("127.0.0.1")].into()),
         ("SETRATE", "/1", &anchor),

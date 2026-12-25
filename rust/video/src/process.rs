@@ -13,12 +13,14 @@ use tapline_engine::video::log::{Reporter, TestLog};
 use tapline_engine::video::screen::ScreenSink;
 use tapline_engine::video::stream::{self, Asker, Languages, Start, Video, VideoPlayer};
 use tapline_ipc::pipe::Pipe;
-use tapline_ipc::video::{Broken, FromVideo, Message, Messages, PROTOCOL, Phase, ToVideo};
+use tapline_ipc::video::{Broken, FromVideo, MAX_ADDRESS, Message, Messages, PROTOCOL, Phase, ToVideo};
 use tapline_screen::sound::{Sink, Sound};
-use tapline_screen::window::Desk;
+use tapline_screen::window::{Desk, Remote};
 
 const CONNECT_TIME: Duration = Duration::from_secs(5);
 const STATUS_INTERVAL: Duration = Duration::from_millis(100);
+/// What was played is told once in so many of them.
+const PLAYED_ROUNDS: u32 = 10;
 /// Screens and videos at the same time: there is one window, but the last one may not have ended yet.
 const MAX_PARTS: usize = 16;
 /// Messages which wait for the service. It reads all the time.
@@ -37,7 +39,7 @@ type Questions = Arc<Mutex<HashMap<u32, SyncSender<Option<Vec<u8>>>>>>;
 
 enum Part {
     Screen { shown: Shown, is_told: bool, gain: f64 },
-    Video { player: Played, languages: Languages, questions: Questions },
+    Video { player: Played, languages: Languages, questions: Questions, told: Vec<stream::Played> },
 }
 
 type Parts = Arc<Mutex<HashMap<u32, Part>>>;
@@ -121,8 +123,8 @@ impl Program {
 
     fn take(&self, message: ToVideo) -> Result<(), Broken> {
         match message {
-            ToVideo::Screen { id, receiver, name } => {
-                let shown = self.windows.show(&self.reporter(id), &name, &receiver);
+            ToVideo::Screen { id, session, receiver, name } => {
+                let shown = self.windows.show(&self.reporter(id), &name, &receiver, session);
                 self.add(id, shown.map(|shown| Part::Screen { shown, is_told: false, gain: 1. }))?;
             }
             ToVideo::Format { id, part, data } => {
@@ -138,15 +140,18 @@ impl Program {
                     shown.frame(data, arrived, Some(due));
                 }
             }
-            ToVideo::Open { id, location, position, rate, volume, device, receiver, name } => {
+            ToVideo::Open { id, session, location, position, rate, volume, device, receiver, name } => {
                 let (languages, questions) = (Languages::default(), Questions::default());
                 let ask = asker(id, questions.clone(), self.out.clone());
-                let video = Video { name, location, languages: languages.clone(), ask };
+                let video = Video { name, location, languages: languages.clone(), session, ask };
                 let start = Start { position, rate, volume };
                 let sink = sink(id, self.out.clone());
                 let player =
                     self.windows.play(&self.reporter(id), video, start, device, receiver, Some(sink));
-                self.add(id, player.map(|player| Part::Video { player, languages, questions }))?;
+                self.add(
+                    id,
+                    player.map(|player| Part::Video { player, languages, questions, told: Vec::new() }),
+                )?;
             }
             ToVideo::Rate { id, rate } => self.with_player(id, |player| player.set_rate(rate)),
             ToVideo::Seek { id, position } => self.with_player(id, |player| player.seek(position)),
@@ -157,6 +162,11 @@ impl Program {
                     if let Some(asker) = lock(questions).remove(&question) {
                         let _ = asker.try_send(data);
                     }
+                }
+            }
+            ToVideo::Show => {
+                if let Some(window) = self.windows.window() {
+                    window.show();
                 }
             }
             ToVideo::Close { id } => {
@@ -188,10 +198,56 @@ fn status_of(id: u32, status: &stream::Status) -> FromVideo {
     }
 }
 
+/// What was played, where it's something else than what the service knows.
+fn news_of(id: u32, played: Vec<stream::Played>, told: &mut Vec<stream::Played>) -> Vec<FromVideo> {
+    // (the first ones are forgotten at some time: then all have other numbers)
+    let news = played.iter().enumerate().filter(|(i, one)| told.get(*i) != Some(*one));
+    let number = |value: f64, max: f64| if value.is_finite() { value.clamp(0., max) } else { 0. };
+    let time = |value| number(value, tapline_ipc::video::MAX_TIME);
+    let news = news.map(|(i, one)| FromVideo::Played {
+        id,
+        number: i as u32,
+        played: tapline_ipc::video::Played {
+            // (one that is too long isn't worth it)
+            location: Some(&one.location).filter(|url| url.len() <= MAX_ADDRESS).cloned().unwrap_or_default(),
+            size: one.size,
+            bandwidth: one.bandwidth,
+            bytes: one.bytes,
+            parts: one.parts,
+            late: one.late,
+            loaded: time(one.loaded),
+            watched: time(one.watched),
+            start: time(one.start),
+            startup: time(one.startup),
+            speed: number(one.speed, 1e12),
+            stalls: one.stalls,
+            dropped: one.dropped,
+        },
+    });
+    let news = news.collect();
+    *told = played;
+    news
+}
+
 /// Tells the service again and again where everything is.
-fn report(parts: &Parts, out: &SyncSender<FromVideo>) {
+fn report(parts: &Parts, window: impl Fn() -> Option<Remote>, out: &SyncSender<FromVideo>) {
+    let (mut was_hidden, mut round) = (false, 0u32);
     loop {
+        round = round.wrapping_add(1);
         std::thread::sleep(STATUS_INTERVAL);
+        let is_hidden = window().is_some_and(|window| window.is_hidden());
+        if is_hidden != was_hidden && out.try_send(FromVideo::Hidden { is_hidden }).is_ok() {
+            was_hidden = is_hidden;
+        }
+        if round % PLAYED_ROUNDS == 0 {
+            for (id, part) in lock(parts).iter_mut() {
+                if let Part::Video { player, told, .. } = part {
+                    for news in news_of(*id, player.played(), told) {
+                        let _ = out.try_send(news);
+                    }
+                }
+            }
+        }
         for (id, part) in lock(parts).iter_mut() {
             let news = match part {
                 Part::Video { player, .. } => status_of(*id, &player.status()),
@@ -249,8 +305,8 @@ pub fn run(name: &str, server: u32, desk: Arc<dyn Desk>, test_server: Option<Str
     let windows = Windows::new("Tapline", desk, log.clone(), test_server)?;
     let parts = Parts::default();
     std::thread::Builder::new().name("video status".into()).spawn({
-        let (parts, out) = (parts.clone(), out.clone());
-        move || report(&parts, &out)
+        let (parts, out, stage) = (parts.clone(), out.clone(), windows.remote());
+        move || report(&parts, stage, &out)
     })?;
     let program = Program { windows, log, parts, out };
 

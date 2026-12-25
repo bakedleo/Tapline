@@ -30,6 +30,8 @@
 //   TaplineService --video-test FOLDER SECONDS http://127.0.0.1:5099
 //   (`--insert-first`: a change of the quality in the other order; `--location URL`: another one, from the
 //   internet; `--watch SECONDS` and `--pause SECONDS`: longer)
+//   `--speed 50,60:2,120:50`: Mbit/s of that server, here with changes after 60 and 120 seconds; `--delay MS`:
+//   before each answer. `--only-watch`: nothing else than `--watch`, `--jump SECONDS` after half of it.
 //   With `--screen` its sound (frames.aac) goes with the picture; without it that is silence.
 
 import {
@@ -1108,8 +1110,23 @@ async function playStream({ command, heard, seconds, time }) {
         const [, list, part] = /\/itag\/(\d+)\/sq\/(\d+)$/.exec(request.url) ?? [];
         const data = list && await readFile(join(STREAM, `${list}-${part}`)).catch(() => null);
         served += data ? 1 : 0;
-        response.writeHead(data ? 200 : 404, { "Content-Length": data?.length ?? 0 }).end(data);
+        await sleep(Number(option("--delay", 0)));
+        response.writeHead(data ? 200 : 404, { "Content-Length": data?.length ?? 0 });
+        if (!data || !has("--speed")) return response.end(data);
+        // all connections together have this speed
+        for (let at = 0; at < data.length && !response.destroyed; at += 16384) {
+            const time = 16384 * 8 / 1000 / speed();
+            free = Math.max(free, performance.now() - 20) + time;
+            const wait = free - performance.now();
+            if (wait > 0) await sleep(wait);
+            response.write(data.subarray(at, at + 16384));
+        }
+        response.end();
     });
+    let free = 0;
+    const begin = performance.now();
+    const speeds = option("--speed", "0").split(",").map((step) => step.split(":").map(Number)).map((step) => step.length > 1 ? step : [0, ...step]);
+    const speed = () => speeds.findLast(([from]) => performance.now() - begin >= from * 1000)[1];
     await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
     const states = [];
     const infos = [];
@@ -1166,6 +1183,19 @@ async function playStream({ command, heard, seconds, time }) {
     };
     await insert("0F1E2D3C-AAAA-BBBB-CCCC-001122334457", 5);
     await state("playing");
+    if (has("--only-watch")) {
+        const half = 500 * Number(option("--watch", 3));
+        await sleep(half);
+        if (has("--jump")) await command({ type: "seek", kind: "request", messageID: ++number, time: time(Number(option("--jump"))) });
+        await sleep(half);
+        await position();
+        await command({ type: "stop" });
+        await sleep(500);
+        isOver = true;
+        server.close();
+        server.closeAllConnections();
+        return;
+    }
     await sleep(200);
     const first = await position();
     check(first.length > 50 && first.at >= 4 && first.at < 9, "the wrong place");

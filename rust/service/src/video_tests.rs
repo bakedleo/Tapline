@@ -67,7 +67,13 @@ impl Setting {
     fn open(&self, location: &str) -> Option<Box<dyn VideoPlayer>> {
         let ask = |url: &str, _: &AtomicBool| Some(format!("list of {url}").into_bytes());
         let languages = Arc::new(Mutex::new(vec!["de".to_owned()]));
-        let video = Video { name: "An app".into(), location: location.into(), languages, ask: Box::new(ask) };
+        let video = Video {
+            name: "An app".into(),
+            location: location.into(),
+            languages,
+            session: 1,
+            ask: Box::new(ask),
+        };
         VideoHost::open(&self.host, &reporter(), video, Start { position: 3., rate: 1., volume: 0.5 })
     }
 }
@@ -118,6 +124,7 @@ fn plays_a_video() {
     let mut program = setting.program();
     let open = ToVideo::Open {
         id: 1,
+        session: 1,
         location: "mlhls://localhost/a".into(),
         position: 3.,
         rate: 1.,
@@ -169,10 +176,8 @@ fn a_program_that_ends() {
     let mut screen = ScreenHost::open(&setting.host, &reporter(), &phone()).unwrap();
     let mut program = setting.program();
     assert!(program.hear().is_some());
-    assert_eq!(
-        program.hear(),
-        Some(ToVideo::Screen { id: 2, receiver: "abc".into(), name: "A phone".into() })
-    );
+    let Some(ToVideo::Screen { id: 2, session: first, receiver, name }) = program.hear() else { panic!() };
+    assert!(receiver == "abc" && name == "A phone");
     screen.format(&[1, 2], [3; 4]);
     assert!(screen.frame(vec![9; 200_000], Instant::now(), Some(77)));
     assert_eq!(program.hear(), Some(ToVideo::Format { id: 2, part: [3; 4], data: vec![1, 2] }));
@@ -184,10 +189,9 @@ fn a_program_that_ends() {
     assert!(!screen.frame(vec![9], Instant::now(), None));
     let screen = ScreenHost::open(&setting.host, &reporter(), &phone()).unwrap();
     let mut program = setting.program();
-    assert_eq!(
-        program.hear(),
-        Some(ToVideo::Screen { id: 1, receiver: "abc".into(), name: "A phone".into() })
-    );
+    // (something new: its window comes back, if the last one was put away)
+    let Some(ToVideo::Screen { id: 1, session, .. }) = program.hear() else { panic!() };
+    assert_ne!(session, first);
     // the window is closed there
     program.say(&FromVideo::Gone { id: 1 });
     until("the window", || setting.program.shows("abc").is_none());
@@ -281,4 +285,34 @@ fn the_sound_of_a_video() {
     say(id, now);
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(lock(&setting.heard).len(), 3);
+}
+
+#[test]
+fn what_the_app_can_do() {
+    let setting = Setting::new("app");
+    setting.register();
+    let app = setting.app.as_ref().unwrap();
+    let act = |method, receiver| app.call(method, json!({ "receiver": receiver })).unwrap()["ok"] == true;
+    assert!(!act("video.show", "abc") && !act("video.stop", "abc"));
+    let player = setting.open("mlhls://localhost/a").unwrap();
+    let mut program = setting.program();
+    assert!(program.hear().is_some());
+    // somebody has closed the window while OBS had the pictures
+    program.say(&FromVideo::Hidden { is_hidden: true });
+    until("the window", || setting.program.is_hidden());
+    assert!(!act("video.show", "other") && act("video.show", "abc"));
+    assert_eq!(program.hear(), Some(ToVideo::Show));
+    // what was played, for the phone: in its order, and nothing odd
+    let played =
+        |location: &str| tapline_ipc::video::Played { location: location.into(), ..Default::default() };
+    for (number, location) in [(1, "no"), (0, "mlhls://a"), (1, "mlhls://b"), (0, "mlhls://c"), (2, "x\n")] {
+        program.say(&FromVideo::Played { id: 1, number, played: played(location) });
+    }
+    program.say(&FromVideo::Hidden { is_hidden: false });
+    until("the end of that", || !setting.program.is_hidden());
+    let locations: Vec<_> = player.played().into_iter().map(|played| played.location).collect();
+    assert_eq!(locations, ["mlhls://c", "mlhls://b"]);
+    // the end, as if the window had been closed
+    assert!(act("video.stop", "abc") && !act("video.stop", "abc"));
+    assert_eq!((player.status().phase, setting.program.shows("abc")), (Playing::Closed, None));
 }

@@ -58,6 +58,8 @@ export component Flyout inherits Window {
     in property <string> stream-text;
     in property <bool> paused;
     in property <bool> mini-player;
+    in property <string> video; // screen, app or nothing
+    in property <bool> video-hidden;
     out property <length> wanted-height: panel.preferred-height;
     callback run(command: string);
     callback set-speakers(float);
@@ -145,6 +147,19 @@ export component Flyout inherits Window {
                     Btn { primary: true; text: "Start service"; enabled: !root.starting; clicked => { root.run("start-service"); } }
                 }
             }
+        }
+        if root.running && root.video != "": HorizontalLayout {
+            padding-top: 8px;
+            spacing: 8px;
+            Icon { width: 24px; glyph: "\u{E7F4}"; }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text { text: root.video == "screen" ? "Screen" : "Video"; color: Theme.text; }
+                if root.video-hidden: SmallText { text: "Window hidden"; }
+            }
+            if root.video-hidden: Btn { font-size: 13px; text: "Show window"; clicked => { root.run("show-video"); } }
+            Btn { font-size: 13px; text: "Stop video"; clicked => { root.run("stop-video"); } }
         }
         Rectangle { height: 8px; }
         Level {

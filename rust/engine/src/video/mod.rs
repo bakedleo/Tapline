@@ -15,6 +15,7 @@ pub mod queue;
 pub mod requests;
 pub mod screen;
 pub mod session;
+pub mod sizes;
 pub mod sound;
 pub mod stream;
 

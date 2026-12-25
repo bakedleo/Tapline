@@ -55,8 +55,41 @@ pub fn volume_to_gain(milli_db: i64) -> f32 {
     if milli_db <= MUTE { 0. } else { 10f64.powf(milli_db as f64 * 0.00005) as f32 }
 }
 
+/// What went to OBS, for the log.
+#[derive(Default)]
+struct Sent {
+    /// of sound: in the ring, silent by "pause" or the sender's mute, left out as the feed is off
+    ms: f64,
+    paused_ms: f64,
+    muted_ms: f64,
+    off_ms: f64,
+    peak: f32,
+    /// the time until it's due, when it comes here
+    ahead_ns: Option<(i64, i64)>,
+    last_ns: i64,
+    is_told: bool,
+}
+
+impl Sent {
+    fn text(&self, readers: i32) -> String {
+        let peak =
+            if self.peak > 0. { format!("{:.1} dBFS", 20. * self.peak.log10()) } else { "none".into() };
+        let (least, most) = self.ahead_ns.unwrap_or_default();
+        format!(
+            "{:.1} s of sound (peak {peak}), here {} to {} ms before it's due, {readers} sources read it; {:.1} s of it silent by a pause, {:.1} s as the sender is muted; {:.1} s not sent, as the feed is off",
+            self.ms / 1000.,
+            least / 1_000_000,
+            most / 1_000_000,
+            self.paused_ms / 1000.,
+            self.muted_ms / 1000.,
+            self.off_ms / 1000.
+        )
+    }
+}
+
 struct State {
     options: FeedOptions,
+    sent: Sent,
     limiter_gain: f32,
     scratch: Vec<f32>,
 }
@@ -72,7 +105,8 @@ pub struct ObsFeed {
 
 impl ObsFeed {
     pub fn new(ring: Arc<AudioRing>, options: FeedOptions) -> Self {
-        let state = State { options: options.clone(), limiter_gain: 1., scratch: Vec::new() };
+        let state =
+            State { options: options.clone(), sent: Sent::default(), limiter_gain: 1., scratch: Vec::new() };
         let this = Self {
             ring,
             state: Mutex::new(state),
@@ -108,11 +142,27 @@ impl ObsFeed {
 
     pub fn process(&self, samples: &[f32], sample_rate: u32, channels: u16, due_ns: i64) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let State { options, limiter_gain, scratch } = &mut *state;
-        if !options.enabled || channels == 0 || samples.is_empty() {
+        let State { options, sent, limiter_gain, scratch } = &mut *state;
+        if channels == 0 || sample_rate == 0 || samples.is_empty() {
+            return;
+        }
+        let ms = samples.len() as f64 * 1000. / f64::from(channels) / f64::from(sample_rate);
+        let now = local_time_ns();
+        sent.last_ns = now;
+        if !options.enabled {
+            sent.off_ms += ms;
             return;
         }
         let muted = options.follow_mute && self.sender_volume.load(Relaxed) <= MUTE;
+        sent.ms += ms;
+        if options.paused {
+            sent.paused_ms += ms;
+        } else if muted {
+            sent.muted_ms += ms;
+        }
+        let ahead = due_ns.saturating_sub(now);
+        let (least, most) = sent.ahead_ns.unwrap_or((ahead, ahead));
+        sent.ahead_ns = Some((least.min(ahead), most.max(ahead)));
         let gain = if options.paused || muted { 0. } else { 10f32.powf(options.gain_db / 20.) };
         // the limiter acts at once, and lets go within about 100 ms
         let release = 1. - (-1. / (0.1 * sample_rate as f32)).exp();
@@ -136,6 +186,7 @@ impl ObsFeed {
             peak = peak.max(frame_peak);
         }
         self.peak.add(peak);
+        sent.peak = sent.peak.max(peak);
         let is_timed = self.is_timed.load(Relaxed);
         let due_ns = if options.low_latency && !is_timed { local_time_ns() } else { due_ns };
         self.ring.write(scratch, sample_rate, channels, due_ns, peak == 0.);
@@ -143,6 +194,23 @@ impl ObsFeed {
 
     pub fn flush(&self) {
         self.ring.flush();
+    }
+
+    /// Now and then: a line for the log after the first seconds of a session, and one at its end.
+    pub fn report(&self) -> Option<String> {
+        const FIRST_MS: f64 = 10_000.;
+        /// (a short pause isn't the end)
+        const END_NS: i64 = 30_000_000_000;
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let sent = &mut state.sent;
+        let all = sent.ms + sent.off_ms;
+        if all > 0. && local_time_ns() - sent.last_ns > END_NS {
+            return Some(format!("for OBS, in all: {}", std::mem::take(sent).text(self.ring.readers())));
+        }
+        if all < FIRST_MS || std::mem::replace(&mut sent.is_told, true) {
+            return None;
+        }
+        Some(format!("for OBS so far: {}", sent.text(self.ring.readers())))
     }
 
     /// Two notes to test the way to OBS, at their own level.
@@ -214,6 +282,29 @@ mod tests {
         assert_eq!(flags(&ring) & FLAG_FEED_ENABLED, 0);
         feed.play_chime();
         assert_eq!(written(&ring), before + 75);
+    }
+
+    #[test]
+    fn tells_what_was_sent() {
+        let (_ring, feed) = feed("feedtest4", FeedOptions::default());
+        let second = [0.5; 2 * 48000];
+        assert_eq!(feed.report(), None);
+        for _ in 0..9 {
+            feed.process(&second, 48000, 2, local_time_ns() + 80_000_000);
+        }
+        assert_eq!(feed.report(), None);
+        feed.set_sender_volume(MUTE);
+        feed.process(&second, 48000, 2, local_time_ns() + 20_000_000);
+        let text = feed.report().unwrap();
+        assert!(text.contains("so far: 10.0 s of sound (peak -12.0 dBFS)"), "{text}");
+        assert!(text.contains(" 1.0 s as the sender is muted") && text.contains(" 0 sources"), "{text}");
+        assert_eq!(feed.report(), None);
+        feed.set_options(FeedOptions { enabled: false, ..Default::default() });
+        feed.process(&second, 48000, 2, 0);
+        feed.state.lock().unwrap().sent.last_ns -= 31_000_000_000;
+        let text = feed.report().unwrap();
+        assert!(text.contains("in all: 10.0 s") && text.contains(" 1.0 s not sent"), "{text}");
+        assert_eq!(feed.report(), None);
     }
 
     #[test]

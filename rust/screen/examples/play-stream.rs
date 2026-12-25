@@ -80,7 +80,8 @@ fn main() {
                 return log("flush".into());
             };
             let gap = state.1.map_or(0., |next: Instant| {
-                due.saturating_duration_since(next).as_secs_f64() - next.saturating_duration_since(due).as_secs_f64()
+                due.saturating_duration_since(next).as_secs_f64()
+                    - next.saturating_duration_since(due).as_secs_f64()
             });
             if gap.abs() > 0.002 {
                 log(format!("a gap of {:.1} ms", gap * 1000.));
@@ -102,7 +103,16 @@ fn main() {
         }
     });
     let speed = std::env::var("SPEED").map_or(1., |text| text.parse().unwrap());
-    let start = Start { position: 0., rate: speed, volume: 0.5, name: "A test".into(), device: String::new(), receiver: String::new(), sink: Some(sink) };
+    let start = Start {
+        position: 0.,
+        rate: speed,
+        volume: 0.5,
+        name: "A test".into(),
+        device: String::new(),
+        receiver: String::new(),
+        session: 0,
+        sink: Some(sink),
+    };
     let player = Player::open(&stage, Arc::new(Folder(folder.into())), &start, log.clone()).unwrap();
     for i in 0..seconds * 2 {
         std::thread::sleep(Duration::from_millis(500));

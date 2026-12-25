@@ -13,7 +13,7 @@ use crate::place::{
 };
 use crate::render::Overlay;
 use std::cell::{Cell, OnceCell, RefCell};
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -35,6 +35,7 @@ use windows_core::{BOOL, Error, PCWSTR, Result, w};
 const PICTURE_SIZE: u32 = WM_APP + 1;
 const END: u32 = WM_APP + 2;
 const HIDE: u32 = WM_APP + 3;
+const SHOW: u32 = WM_APP + 10;
 /// The timers: for changed settings, to look where the mouse is, and while the controls come or go.
 const LOOK_TIMER: usize = 1;
 const HOVER_TIMER: usize = 2;
@@ -88,8 +89,12 @@ struct Shared {
     is_moving: AtomicBool,
     /// it goes on with what was there a moment ago
     is_same: AtomicBool,
-    /// there should be no window, as the settings say
+    /// there is no window, as the settings say or as somebody has put it away
     is_hidden: AtomicBool,
+    /// what somebody wants for this session, whatever the settings say: see [`Wish`]
+    wish: AtomicU8,
+    /// a source in OBS takes the pictures: closing the window doesn't end them
+    is_taken: AtomicBool,
     is_muted: AtomicBool,
     /// the volume of the window alone, in percent
     level: AtomicU32,
@@ -98,8 +103,21 @@ struct Shared {
     overlay: Mutex<Option<Overlay>>,
 }
 
+/// Whether there should be a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Wish {
+    AsSet,
+    Shown,
+    /// closed while OBS has the pictures
+    Away,
+}
+
 #[derive(Default)]
 struct Name {
+    /// what belongs together for the sender: another quality or the next video doesn't bring back a window
+    /// that was put away. 0: nothing does.
+    session: u32,
     text: String,
     /// when it was given back
     hidden: Option<Instant>,
@@ -107,6 +125,38 @@ struct Name {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Shared {
+    fn wishes(&self, wish: Wish) -> bool {
+        self.wish.load(Acquire) == wish as u8
+    }
+
+    fn hides(&self, look: &Look) -> bool {
+        self.wishes(Wish::Away) || (look.is_hidden && !self.wishes(Wish::Shown))
+    }
+}
+
+/// For somebody who doesn't have the window.
+#[derive(Clone)]
+pub struct Remote {
+    handle: isize,
+    shared: Arc<Shared>,
+}
+
+impl Remote {
+    /// Shows it for this session, though it was put away or the settings want none.
+    pub fn show(&self) {
+        self.shared.wish.store(Wish::Shown as u8, Release);
+        // SAFETY: at worst the window is gone, and the call fails
+        unsafe {
+            let _ = PostMessageW(Some(HWND(self.handle as *mut _)), SHOW, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    pub fn is_hidden(&self) -> bool {
+        self.shared.is_hidden.load(Acquire)
+    }
 }
 
 pub struct Window {
@@ -363,7 +413,7 @@ impl Inner {
             return;
         }
         let look = self.desk.look();
-        let (is_full, is_hidden) = (look.is_full, look.is_hidden);
+        let (is_full, is_hidden) = (look.is_full, self.shared.hides(&look));
         self.look.replace(look);
         self.shared.is_hidden.store(is_hidden, Release);
         if is_hidden {
@@ -425,8 +475,12 @@ impl Inner {
         self.publish(window);
     }
 
-    /// Somebody at the PC has had enough.
+    /// Somebody at the PC has had enough: of the window, if OBS has the pictures, else of the video.
     fn close(&self, window: HWND) {
+        if self.shared.is_taken.load(Acquire) {
+            self.shared.wish.store(Wish::Away as u8, Release);
+            return self.update_look(window);
+        }
         self.shared.is_closed.store(true, Release);
         self.hide(window);
         self.forget(window);
@@ -438,18 +492,24 @@ impl Inner {
         let old = self.look.replace(new.clone());
         let is_place = (&old.monitor, old.corner, old.size) != (&new.monitor, new.corner, new.size);
         let is_level = old.is_on_top != new.is_on_top;
-        if old.is_hidden != new.is_hidden {
-            if new.is_hidden {
+        let hides = self.shared.hides(&new);
+        if self.shared.is_hidden.load(Acquire) != hides {
+            if hides {
                 self.hide(window);
-                self.forget(window);
-                // (nobody could change it there)
-                self.shared.is_muted.store(false, Release);
-                self.shared.level.store(100, Release);
+                if self.shared.wishes(Wish::Away) {
+                    // (it comes back as it was)
+                    self.leave_full_screen(window);
+                } else {
+                    self.forget(window);
+                    // (nobody could change it there)
+                    self.shared.is_muted.store(false, Release);
+                    self.shared.level.store(100, Release);
+                }
             }
             // (it does what the settings say, with what is shown now)
             return self.picture_size(window, self.picture.get());
         }
-        if new.is_hidden {
+        if hides {
             return;
         }
         if is_level {
@@ -494,7 +554,9 @@ impl Inner {
             size: size_of(&rect_of(window)),
             scale: dpi_of(window) as f32 / 96.,
             colors: self.look.borrow().colors,
-            name: if is_volume {
+            name: if self.hot.get() == Some(Button::Close) {
+                self.closing().into()
+            } else if is_volume {
                 format!("Volume {} %", self.shared.level.load(Acquire))
             } else {
                 lock(&self.shared.name).text.clone()
@@ -513,6 +575,11 @@ impl Inner {
         let scene = Arc::new(controls.scene(fonts));
         *last = Some((controls, scene.clone()));
         Some(scene)
+    }
+
+    /// What the button does.
+    fn closing(&self) -> &'static str {
+        if self.shared.is_taken.load(Acquire) { "Close window, OBS keeps the video" } else { "Stop video" }
     }
 
     fn show_controls(&self, window: HWND, is_shown: bool) {
@@ -651,7 +718,7 @@ impl Inner {
             }
         }
         buttons.push((Button::FullScreen, size, false));
-        buttons.push((Button::Close, "Close", false));
+        buttons.push((Button::Close, self.closing(), false));
         let mut entries = Vec::new();
         for (number, (button, text, is_on)) in (1..).zip(&buttons) {
             if *button == Button::Close {
@@ -799,6 +866,10 @@ impl Inner {
             }
             HIDE => {
                 self.hide(window);
+                DONE
+            }
+            SHOW => {
+                self.update_look(window);
                 DONE
             }
             // the picture has the whole window
@@ -1022,16 +1093,39 @@ impl Window {
         unpack(self.shared.size.load(Acquire))
     }
 
+    pub fn remote(&self) -> Remote {
+        Remote { handle: self.handle.load(Relaxed), shared: self.shared.clone() }
+    }
+
+    /// Whether a source in OBS takes the pictures now.
+    pub fn set_taken(&self, is_taken: bool) {
+        self.shared.is_taken.store(is_taken, Release);
+    }
+
+    /// Somebody has closed it while OBS had the pictures.
+    pub fn is_away(&self) -> bool {
+        self.shared.wishes(Wish::Away)
+    }
+
+    /// As if somebody had closed it, and there was nobody else.
+    pub fn end(&self) {
+        self.shared.is_closed.store(true, Release);
+    }
+
     pub fn is_closed(&self) -> bool {
         self.shared.is_closed.load(Acquire) || self.shared.is_gone.load(Acquire)
     }
 
     /// For the next picture, after somebody has closed it, or for something else. `name`: for people.
-    pub fn reopen(&self, name: &str) {
+    /// `session`: see [`Name`].
+    pub fn reopen(&self, name: &str, session: u32) {
         let shared = &self.shared;
         let mut last = lock(&shared.name);
         let is_there = last.hidden.take().is_none_or(|at| at.elapsed() < PAUSE);
         let is_same = !shared.is_closed.swap(false, AcqRel) && is_there && last.text == name;
+        if std::mem::replace(&mut last.session, session) != session || session == 0 {
+            shared.wish.store(Wish::AsSet as u8, Release);
+        }
         name.clone_into(&mut last.text);
         shared.is_same.store(is_same, Release);
         if !is_same {
@@ -1091,22 +1185,44 @@ mod tests {
     #[test]
     fn what_a_window_remembers() {
         let window = Window::open("Tapline test".into(), Arc::new(Look::default)).unwrap();
-        window.reopen("YouTube");
+        window.reopen("YouTube", 0);
         assert_eq!(window.gain(), 1.);
         window.shared.is_muted.store(true, Release);
         window.shared.level.store(50, Release);
         // another quality
         window.hide();
-        window.reopen("YouTube");
+        window.reopen("YouTube", 0);
         assert_eq!(window.gain(), 0.);
         window.shared.is_muted.store(false, Release);
         assert_eq!(window.gain(), 0.5);
         // something else, or closed by somebody
-        window.reopen("Another app");
+        window.reopen("Another app", 0);
         assert_eq!(window.gain(), 1.);
         window.shared.level.store(50, Release);
         window.shared.is_closed.store(true, Release);
-        window.reopen("Another app");
+        window.reopen("Another app", 0);
         assert!(window.gain() == 1. && !window.is_closed() && window.overlay().is_none());
+    }
+
+    #[test]
+    fn stays_away_for_a_session() {
+        let hidden = Look { is_hidden: true, ..Look::default() };
+        let window = Window::open("Tapline test".into(), Arc::new(Look::default)).unwrap();
+        let shared = &window.shared;
+        window.reopen("YouTube", 7);
+        assert!(!shared.hides(&Look::default()) && shared.hides(&hidden));
+        // closed while OBS has it: another quality and the next video don't bring it back, a new session does
+        shared.wish.store(Wish::Away as u8, Release);
+        window.hide();
+        window.reopen("YouTube", 7);
+        assert!(window.is_away() && shared.hides(&Look::default()) && !window.is_closed());
+        window.reopen("YouTube", 8);
+        assert!(!window.is_away() && !shared.hides(&Look::default()));
+        // wanted, though the settings say no: for this session
+        window.remote().show();
+        window.reopen("Another app", 8);
+        assert!(!shared.hides(&hidden));
+        window.reopen("Another app", 9);
+        assert!(shared.hides(&hidden));
     }
 }

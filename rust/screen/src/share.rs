@@ -174,7 +174,7 @@ fn failed() -> Error {
 fn slots((width, height): (u32, u32)) -> usize {
     match width * height {
         ..=2_100_000 => SLOTS,
-        ..=3_700_000 => 6,
+        2_100_001..=3_700_000 => 6,
         _ => 4,
     }
 }
@@ -253,6 +253,11 @@ impl Share {
         let now = now_ns();
         let is_near = |looks: i64| now.abs_diff(looks) < LOOK_TIME as u64;
         [0, 1].map(|way| is_near(self.head().way[way].looks.load(Relaxed)))
+    }
+
+    /// Whether a source in OBS takes the pictures.
+    pub fn is_taken(&self) -> bool {
+        self.looks() != [false; 2]
     }
 
     /// Now and then. True: the last picture is wanted again, as somebody has begun to look, or has missed it.

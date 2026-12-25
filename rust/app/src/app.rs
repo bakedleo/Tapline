@@ -33,7 +33,8 @@ const HOLD: Duration = Duration::from_secs(2);
 struct Listed {
     id: String,
     name: String,
-    receiving: bool,
+    /// it plays, or shows something
+    is_busy: bool,
 }
 
 struct Cover {
@@ -422,7 +423,11 @@ impl App {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|r| Listed { id: text(&r["id"]), name: text(&r["name"]), receiving: r["receiving"] == true })
+            .map(|r| Listed {
+                id: text(&r["id"]),
+                name: text(&r["name"]),
+                is_busy: r["receiving"] == true || !text(&r["video"]).is_empty(),
+            })
             .collect();
         let selected = self.selected.borrow().clone().filter(|id| list.iter().any(|r| r.id == *id));
         let selected = selected.or_else(|| Some(list.first()?.id.clone()));
@@ -556,7 +561,7 @@ impl App {
         }
         self.call("receivers.list", json!({}), false, |app, list| {
             app.on_receivers(&list);
-            let list: Vec<_> = app.receivers.borrow().iter().map(|r| (r.id.clone(), r.receiving)).collect();
+            let list: Vec<_> = app.receivers.borrow().iter().map(|r| (r.id.clone(), r.is_busy)).collect();
             let receiver = app.playing.borrow().pick(&list, app.selected.borrow().as_deref());
             if let Some(receiver) = receiver {
                 app.call("airplay.status", json!({ "receiver": receiver }), false, |app, status| {
@@ -883,6 +888,11 @@ impl App {
             "disconnect" => {
                 let receiver = json!({ "receiver": self.playing.borrow().receiver });
                 self.call("airplay.disconnect", receiver, false, |_, _| {});
+            }
+            "show-video" | "stop-video" => {
+                let receiver = json!({ "receiver": self.playing.borrow().receiver });
+                let method = if command == "show-video" { "video.show" } else { "video.stop" };
+                self.call(method, receiver, false, |_, _| {});
             }
             "quit" => {
                 self.settings.borrow_mut().save();
@@ -1301,6 +1311,8 @@ impl App {
             flyout.set_hint(hint.into());
             flyout.set_song(song);
             flyout.set_running(connected);
+            flyout.set_video(playing.video.as_str().into());
+            flyout.set_video_hidden(playing.is_video_hidden);
             flyout.set_starting(self.starting.get());
             flyout.set_length_text(format_time(playing.duration_ms).into());
             flyout.set_speakers(if volume <= MUTE { -31.0 } else { volume.clamp(-30.0, 0.0) as f32 });

@@ -11,7 +11,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows::Devices::Enumeration::DeviceInformation;
-use windows::Foundation::{IAsyncOperationWithProgress, IClosable, IClosable_Impl, TypedEventHandler, Uri};
+use windows::Foundation::{
+    IAsyncOperationWithProgress, IClosable, IClosable_Impl, IReference, PropertyValue, TypedEventHandler, Uri,
+};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DSurface;
 use windows::Media::Core::MediaSource;
 use windows::Media::Playback::{
@@ -51,6 +53,14 @@ pub trait Source: Send + Sync {
     fn sound_list(&self, _address: &str) -> Option<usize> {
         None
     }
+
+    /// The BANDWIDTH of what is to be loaded from now on; None: the player chooses.
+    fn bandwidth(&self) -> Option<u32> {
+        None
+    }
+
+    /// There are pictures: so many were left out, and so often it had to wait.
+    fn seen(&self, _dropped: u32, _stalls: u32) {}
 
     /// The playback is there, in seconds: often while it goes on, and at once after a jump.
     fn at(&self, _seconds: f64) {}
@@ -130,6 +140,8 @@ pub struct Start {
     pub device: String,
     /// the id of the receiver, for OBS
     pub receiver: String,
+    /// see [`Stage::ask`]
+    pub session: u32,
     /// gets the sound, too, without the volume
     pub sink: Option<Sink>,
 }
@@ -158,7 +170,7 @@ impl Player {
             failure: Mutex::default(),
         });
         source.at(start.position);
-        let turn = stage.ask(&start.name, &start.receiver);
+        let turn = stage.ask(&start.name, &start.receiver, start.session);
         let thread = std::thread::Builder::new().name("video player".into()).spawn({
             let (control, source, device) = (control.clone(), source.clone(), start.device.clone());
             let sink = start.sink.clone();
@@ -310,6 +322,19 @@ fn output(device: &str) -> Result<DeviceInformation> {
     DeviceInformation::CreateFromIdAsync(&HSTRING::from(id))?.join()
 }
 
+/// Loads only this size from now on. The player would choose by itself, and begin with the smallest one.
+fn load_only(media: &AdaptiveMediaSource, bandwidth: u32) -> Result<()> {
+    let known = media.AvailableBitrates()?;
+    if !known.into_iter().any(|known| known == bandwidth) {
+        return Ok(());
+    }
+    let any: IReference<u32> = PropertyValue::CreateUInt32(bandwidth)?.cast()?;
+    // (never a limit below the other one)
+    media.SetDesiredMinBitrate(None::<&IReference<u32>>)?;
+    media.SetDesiredMaxBitrate(&any)?;
+    media.SetDesiredMinBitrate(&any)
+}
+
 fn open(
     control: &Arc<Control>,
     source: &Arc<dyn Source>,
@@ -334,6 +359,11 @@ fn open(
         return Err(failed(format!("Windows doesn't take the playlist (status {}, {why})", status.0)));
     }
     let media = result.MediaSource()?;
+    if let Some(bandwidth) = source.bandwidth()
+        && let Err(e) = media.SetInitialBitrate(bandwidth).and_then(|()| load_only(&media, bandwidth))
+    {
+        log(format!("PROBLEM: the player doesn't take the size to begin with: {e}"));
+    }
     let player = MediaPlayer::new()?;
     // (not the player of the PC: the media keys belong to somebody else)
     player.CommandManager()?.SetIsEnabled(false)?;
@@ -433,6 +463,7 @@ fn play(
     let running = open(control, source, device, sound.clone(), log)?;
     let (player, media) = (&running.0, &running.1);
     let session = player.PlaybackSession()?;
+    let mut bandwidth = source.bandwidth();
     let (mut rate, mut volume) = (0., -1.);
     let mut picture: Option<Picture> = None;
     let (mut frames, mut copies, mut longest_copy) = (0u32, Duration::ZERO, Duration::ZERO);
@@ -534,6 +565,11 @@ fn play(
             let clock = to_stream.filter(|_| is_playing).map(|more| Clock { time: time + more, at, rate });
             sound.set_clock(clock);
         }
+        let wanted = source.bandwidth();
+        if let Some(new) = wanted.filter(|_| wanted != bandwidth) {
+            bandwidth = wanted;
+            load_only(media, new)?;
+        }
         if Instant::now() < next_status && !control.has_ended.load(Acquire) {
             continue;
         }
@@ -557,6 +593,7 @@ fn play(
         if picture.is_some() {
             let step = position - last.replace(position).unwrap_or(position);
             played += if (0. ..2.).contains(&step) { step } else { 0. };
+            source.seen(control.pictures.load(Relaxed).saturating_sub(frames), waited);
         }
         let mut status = lock(&control.status);
         status.position = ahead.unwrap_or(position);

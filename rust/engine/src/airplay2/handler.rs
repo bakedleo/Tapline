@@ -632,6 +632,8 @@ impl Ap2Service {
             ),
             "SETUP" => request.content_type().contains(PLIST_TYPE),
             "RECORD" | "TEARDOWN" => connection.in_use,
+            // (that of the old AirPlay, for the sound of a screen)
+            "FLUSH" => connection.screen.as_ref().is_some_and(|screen| screen.is_active()),
             _ => false,
         }
     }
@@ -699,6 +701,13 @@ impl Ap2Service {
             }
             "SETRATEANCHORTIME" => Self::set_rate_anchor(connection, request),
             "FLUSHBUFFERED" => Self::flush_buffered(connection, request),
+            "FLUSH" => {
+                // (its streams stay; if there is no sound yet, there is nothing to forget)
+                if let Some(sound) = connection.screen.as_ref().and_then(|screen| screen.sound()) {
+                    sound.flush();
+                }
+                Ok(())
+            }
             "SETPEERS" | "SETPEERSX" => {
                 if let Some(peers) = Plist::from_binary(&request.body) {
                     self.set_timing_peers(connection, client, &peers);

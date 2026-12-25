@@ -14,7 +14,7 @@ use crate::net::{BoundPort, UdpEndpoint};
 use std::collections::VecDeque;
 use std::io;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicI64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::*};
 use std::sync::{Arc, Mutex, PoisonError};
 
 const MS: i64 = 1_000_000;
@@ -40,11 +40,17 @@ pub struct Timeline {
     /// How long after the sender's time for it the host has the sound (see `AudioHost::on_pcm`), which is
     /// before it's heard: the output takes its time. `i64::MIN`: there is none.
     sound_ns: AtomicI64,
+    has_stream: AtomicBool,
 }
 
 impl Timeline {
     pub fn new(time: Arc<SenderTime>) -> Self {
-        Self { time, picture_ns: AtomicI64::new(i64::MIN), sound_ns: AtomicI64::new(i64::MIN) }
+        Self {
+            time,
+            picture_ns: AtomicI64::new(i64::MIN),
+            sound_ns: AtomicI64::new(i64::MIN),
+            has_stream: AtomicBool::new(false),
+        }
     }
 
     /// `time`: that of the picture, in the header of its packet.
@@ -60,6 +66,11 @@ impl Timeline {
     pub fn due(&self, time: u64) -> Option<i64> {
         let delay = Some(self.sound_ns.load(Relaxed)).filter(|ns| *ns != i64::MIN)?;
         Some(self.time.to_local(time)?.saturating_add(delay))
+    }
+
+    /// The sender has set up a stream for the sound.
+    pub fn has_stream(&self) -> bool {
+        self.has_stream.load(Relaxed)
     }
 
     pub fn picture_ns(&self) -> Option<i64> {
@@ -263,6 +274,7 @@ impl Feed {
 
 impl Drop for Feed {
     fn drop(&mut self) {
+        self.timeline.has_stream.store(false, Relaxed);
         self.timeline.sound_ns.store(i64::MIN, Relaxed);
         self.reporter.say(format!("SOUND: the stream is over. In all: {}", self.text()));
     }
@@ -285,6 +297,7 @@ impl ScreenSound {
         reporter: Reporter,
     ) -> io::Result<Self> {
         let schedule = Arc::new(Mutex::new(Schedule::default()));
+        timeline.has_stream.store(true, Relaxed);
         let control = BoundPort::new(client)?.receive("video test sound control", {
             let (schedule, reporter) = (schedule.clone(), reporter.clone());
             let mut others = 0;

@@ -134,10 +134,10 @@ pub struct Screen {
 }
 
 impl Screen {
-    /// `name`: for people. `receiver`: its id, for OBS.
-    pub fn open(stage: &Stage, name: &str, receiver: &str, log: Log) -> std::io::Result<Self> {
+    /// `name`: for people. `receiver`: its id, for OBS. `session`: see [`Stage::ask`].
+    pub fn open(stage: &Stage, name: &str, receiver: &str, session: u32, log: Log) -> std::io::Result<Self> {
         let start = Instant::now();
-        let turn = stage.ask(name, receiver);
+        let turn = stage.ask(name, receiver, session);
         let queue = Arc::new(Queue::default());
         // (nothing can be decoded before the first key frame)
         queue.lock().needs_key = true;

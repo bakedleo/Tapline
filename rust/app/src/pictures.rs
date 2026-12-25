@@ -84,6 +84,8 @@ impl App {
             11 => {
                 self.show_look();
                 self.fill_popup();
+                self.flyout.set_video("screen".into());
+                self.flyout.set_video_hidden(true);
             }
             12 => {
                 save(self.flyout.window(), &name("flyout"));

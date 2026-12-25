@@ -136,6 +136,12 @@ pub fn describe_url(url: &str) -> String {
     format!("{}://{host}{between}/{last}{query}", printable(scheme, 16))
 }
 
+fn is_plain_name(text: &str) -> bool {
+    (1..=100).contains(&text.len())
+        && text.bytes().all(|b| b.is_ascii_alphabetic())
+        && !text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn value(out: &mut String, key: &str, plist: &Plist, depth: usize) {
     if out.len() > MAX_TEXT {
         if !out.ends_with('…') {
@@ -157,6 +163,8 @@ fn value(out: &mut String, key: &str, plist: &Plist, depth: usize) {
         Plist::Real(v) => *out += &number(v.abs() as u64, format!("{v:.3}")),
         Plist::Data(v) => *out += &format!("({} bytes)", v.len()),
         Plist::String(v) if name.contains("url") || name.contains("location") => *out += &describe_url(v),
+        // (a plain word is a name of Apple's, however long it is; an id has digits or signs in it)
+        Plist::String(v) if name == "property" && is_plain_name(v) => *out += &format!("\"{v}\""),
         Plist::String(v) if OPEN_TEXT.contains(&&*name) => *out += &format!("\"{}\"", safe_text(v, 80)),
         Plist::String(v) => *out += &format!("(text, {} characters)", v.chars().count()),
         Plist::Array(_) | Plist::Dict(_) if depth == 0 => out.push_str("(more)"),

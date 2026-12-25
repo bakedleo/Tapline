@@ -141,6 +141,12 @@ struct Rendition {
     is_default: bool,
 }
 
+impl Variant {
+    fn about(&self) -> Size {
+        Size { bandwidth: self.bandwidth, size: self.size }
+    }
+}
+
 /// The playlist with the variants.
 #[derive(Debug, PartialEq)]
 pub struct Master {
@@ -148,6 +154,26 @@ pub struct Master {
     renditions: Vec<Rendition>,
     /// the kinds which are left out, and how many of each
     left_out: Vec<(String, u32)>,
+    /// all of them as the phone has them, for the log
+    order: Vec<String>,
+}
+
+/// What is known of a variant.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Size {
+    /// bits per second
+    pub bandwidth: u32,
+    pub size: Option<(u32, u32)>,
+}
+
+impl std::fmt::Display for Size {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self.size {
+            Some((width, height)) => write!(f, "{width}x{height}")?,
+            None => f.write_str("no size")?,
+        }
+        write!(f, " ({:.1} Mbit/s)", f64::from(self.bandwidth) / 1e6)
+    }
 }
 
 pub enum Playlist {
@@ -167,7 +193,8 @@ pub fn parse(data: &[u8], address: &str) -> Result<Playlist, Problem> {
 
 impl Master {
     fn parse(lines: &[&str], address: &str) -> Result<Self, Problem> {
-        let mut master = Self { variants: Vec::new(), renditions: Vec::new(), left_out: Vec::new() };
+        let mut master =
+            Self { variants: Vec::new(), renditions: Vec::new(), left_out: Vec::new(), order: Vec::new() };
         let mut waiting: Option<Variant> = None;
         for line in lines {
             if let Some(attributes) = line.strip_prefix("#EXT-X-STREAM-INF:") {
@@ -205,6 +232,10 @@ impl Master {
                 && let Some(mut variant) = waiting.take()
             {
                 variant.url = resolve(address, line).ok_or(Problem::Malformed)?;
+                if master.order.len() < MAX_VARIANTS {
+                    let codec = family(variant.codecs.split(',').next().unwrap_or(""));
+                    master.order.push(format!("{} {codec}", variant.about()));
+                }
                 if let Some(unknown) =
                     variant.codecs.split(',').find(|c| !c.trim().is_empty() && !is_known(c))
                 {
@@ -278,6 +309,16 @@ impl Master {
     pub fn addresses(&self) -> Vec<String> {
         let sounds = self.renditions.iter().filter_map(|rendition| rendition.url.clone());
         self.variants.iter().map(|variant| variant.url.clone()).chain(sounds).collect()
+    }
+
+    /// The variants in the order of the numbers in [`Self::text`], the smallest one first.
+    pub fn sizes(&self) -> Vec<Size> {
+        self.variants.iter().map(Variant::about).collect()
+    }
+
+    /// All variants in the order of the phone, for the log. (Nobody knows yet what a choice in the app changes.)
+    pub fn order(&self) -> String {
+        self.order.join(", ")
     }
 
     /// The number of the first playlist with sound only; 0: there is none, the sound is with the pictures.
@@ -515,6 +556,25 @@ impl Media {
 
     pub fn segments(&self) -> usize {
         self.segments.len()
+    }
+
+    /// How long a part plays, in seconds. 0: a header.
+    pub fn seconds(&self, part: usize) -> f64 {
+        self.segments.iter().filter(|segment| segment.url == part).map(|segment| segment.seconds).sum()
+    }
+
+    /// Whether this part of another size can take the place of ours: the same time of the video, and nothing
+    /// that needs a header.
+    pub fn is_same_part(&self, other: &Self, part: usize) -> bool {
+        let near = |a: f64, b: f64| (a - b).abs() < 0.1;
+        let is_plain = |media: &Self| media.parts.len() == media.segments.len();
+        self.is_complete
+            && other.is_complete
+            && is_plain(self)
+            && is_plain(other)
+            && part < self.parts.len().min(other.parts.len())
+            && near(self.begin(part), other.begin(part))
+            && near(self.seconds(part), other.seconds(part))
     }
 
     /// For the player: the parts are "s7-0", "s7-1" and so on, with the number of this playlist.

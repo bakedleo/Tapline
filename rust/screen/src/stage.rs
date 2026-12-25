@@ -5,19 +5,21 @@
 use crate::decoder::Decoder;
 use crate::render::{Renderer, create_device, device_name};
 use crate::share::{Share, now_ns};
-use crate::window::{Desk, Window};
+use crate::window::{Desk, Remote, Window};
 use crate::{Libraries, Log};
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU64, Ordering::*};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{E_FAIL, HWND};
+use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows_core::{Error, Result};
 
 /// The one before has this long to give the window back.
 const WAIT: Duration = Duration::from_secs(10);
+/// So long it goes on without a window and without anybody in OBS who takes the pictures.
+const UNSEEN_TIME: Duration = Duration::from_secs(10);
 
 pub struct Tools {
     pub device: ID3D11Device,
@@ -29,6 +31,8 @@ pub struct Tools {
     pub decoder: Option<Decoder>,
     /// for OBS; None: it can't be made
     share: Option<Share>,
+    /// when somebody took the pictures last
+    last_taken: Instant,
 }
 
 // SAFETY: one thread has them at a time; the threads are in the same apartment of COM (the thread of the stage
@@ -43,7 +47,7 @@ impl Tools {
         let renderer = Renderer::new(&device, window.handle())?;
         let share = Share::new(&device);
         let share = share.inspect_err(|e| log(format!("PROBLEM: no pictures for OBS: {e}"))).ok();
-        let mut tools = Self { device, has_video, window, renderer, decoder: None, share };
+        let mut tools = Self { device, has_video, window, renderer, decoder: None, share, last_taken: start };
         tools.make_decoder(log);
         let place = if tools.decoder.as_ref().is_some_and(Decoder::is_on_card) {
             "the graphics card"
@@ -81,6 +85,13 @@ impl Tools {
     pub fn look_after(&mut self) {
         if self.share.as_mut().is_some_and(Share::poll) {
             self.give(now_ns());
+        }
+        let is_taken = self.share.as_ref().is_some_and(Share::is_taken);
+        self.window.set_taken(is_taken);
+        if is_taken || !self.window.is_away() {
+            self.last_taken = Instant::now();
+        } else if self.last_taken.elapsed() > UNSEEN_TIME {
+            self.window.end();
         }
     }
 
@@ -126,15 +137,14 @@ impl Shared {
 pub struct Stage {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
-    /// of the window, for the tests
-    window: Arc<AtomicU64>,
+    window: Arc<OnceLock<Remote>>,
 }
 
 impl Stage {
     /// Comes back at once: the work is done by a thread.
     pub fn new(title: String, desk: Arc<dyn Desk>, log: Log) -> std::io::Result<Self> {
         let shared = Arc::new(Shared::default());
-        let window = Arc::new(AtomicU64::new(0));
+        let window = Arc::<OnceLock<Remote>>::default();
         let thread = std::thread::Builder::new().name("screen stage".into()).spawn({
             let (shared, window) = (shared.clone(), window.clone());
             move || {
@@ -152,22 +162,34 @@ impl Stage {
     }
 
     /// Asks for the window, for something with this name. [`Turn::take`] waits for it.
-    /// `receiver`: its id, for OBS.
-    pub fn ask(&self, name: &str, receiver: &str) -> Turn {
+    /// `receiver`: its id, for OBS. `session`: the same number for what belongs together for a sender, or 0.
+    pub fn ask(&self, name: &str, receiver: &str, session: u32) -> Turn {
         let number = self.shared.turn.fetch_add(1, AcqRel) + 1;
-        Turn { shared: self.shared.clone(), number, name: name.into(), receiver: receiver.into() }
+        Turn { shared: self.shared.clone(), number, name: name.into(), receiver: receiver.into(), session }
     }
 
     /// The window, once there is one.
-    pub fn window(&self) -> HWND {
-        HWND(self.window.load(Acquire) as *mut _)
+    pub fn window(&self) -> Option<Remote> {
+        self.window.get().cloned()
+    }
+
+    /// [`Self::window`] for another thread.
+    pub fn remote(&self) -> impl Fn() -> Option<Remote> + Send + use<> {
+        let window = self.window.clone();
+        move || window.get().cloned()
     }
 }
 
-fn run(shared: &Shared, window: &AtomicU64, title: &str, desk: Arc<dyn Desk>, log: &Log) -> Result<()> {
+fn run(
+    shared: &Shared,
+    window: &OnceLock<Remote>,
+    title: &str,
+    desk: Arc<dyn Desk>,
+    log: &Log,
+) -> Result<()> {
     let _libraries = Libraries::start()?;
     let tools = Tools::new(title, desk, log)?;
-    window.store(tools.window.handle().0 as u64, Release);
+    let _ = window.set(tools.window.remote());
     let mut state = shared.lock();
     state.tools = Some(tools);
     loop {
@@ -212,6 +234,7 @@ pub struct Turn {
     number: u64,
     name: String,
     receiver: String,
+    session: u32,
 }
 
 impl Turn {
@@ -232,7 +255,8 @@ impl Turn {
                 if let Some(share) = &mut tools.share {
                     share.begin(&self.receiver);
                 }
-                tools.window.reopen(&self.name);
+                tools.window.reopen(&self.name, self.session);
+                tools.last_taken = Instant::now();
                 return Ok(Taken { tools: Some(tools), turn: self });
             }
             let result = self.shared.changed.wait_timeout(state, Duration::from_millis(100));
