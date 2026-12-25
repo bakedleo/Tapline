@@ -26,6 +26,7 @@ rm -rf "$stage" "target/$out.exe" "target/$out.zip" "target/Tapline-$version-x64
 mkdir -p "$stage/obs-plugin"
 cp target/release/TaplineService.exe target/release/Tapline.exe "$stage/"
 cp ../LICENSE "$stage/LICENSE.txt"
+cp screen/LICENSE-Porchlight.txt "$stage/"
 cp -r "$plugin" "$stage/obs-plugin/tapline-airplay"
 # (the programs run on every PC as they are, see .cargo/config.toml)
 if grep -qiaE "vcruntime140|msvcp140" "$stage"/*.exe; then

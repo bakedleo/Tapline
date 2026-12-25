@@ -36,3 +36,4 @@ Query it: `TaplineService.exe --call service.status`.
 ## Licence
 
 GPL-3.0 (the engine fork is GPL-3.0). The OBS plugin and `shared/` are GPL-2.0-or-later so they suit OBS.
+The key of old mirroring (`rust/engine/src/video/fairplay`) comes from RustPlay and UxPlay (GPL-3.0), parts of the video window from Porchlight (MIT, `rust/screen/LICENSE-Porchlight.txt`).

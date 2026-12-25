@@ -9,6 +9,8 @@ C++ version in the rest of this repository. The OBS plugin stays in C++.
 | `ipc` | The pipe between the service and the app (`\\.\pipe\Tapline`), with its access rules |
 | `service` | The Windows service: receivers, settings, the OBS feed, song links and the song API, updates |
 | `app` | Settings, tray popup and mini player (Slint) |
+| `screen` | The window for mirrored screens and videos, their decoding, and the pictures for OBS |
+| `video` | The program that has this window (`Tapline.exe --video`): see [docs/VIDEO.md](../docs/VIDEO.md) |
 
 It installs over 0.1.x and shares its settings, service name, pipe and OBS feed. So settings may be added, but
 never change their meaning or type: uninstalling and the installer of 0.1.x are the way back.
