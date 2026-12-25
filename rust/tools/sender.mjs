@@ -20,6 +20,10 @@
 // `--flash`: with `--stream`, the picture is white while there is a tone (the first tenth of each second).
 // `--wrong-time MS`: every 10th signal for the time of the sound is off by this much; `--time-jump MS`: all of
 // them after half of the time; `--late-time MS`: they are stamped as if on time, but sent up to this much later.
+// `--until-ended`, with `--screen` or `--queue --stream`: somebody at the PC has to end it, within `--seconds` (close the
+// window, or "Stop video"). With a screen the receiver has to hang up in order, and to take a new screen at once; a
+// video alone is told as stopped, and its connection stays. `--with-video`: the video of an app begins out of the
+// mirroring after 3 seconds, on the same connection (`--stream`).
 // `--broken`: every 10th frame is damaged. `--burst`: all frames of a second at once.
 // `--old-screen`: the same as to an old Apple TV: the old pairing, NTP, AES. (The receiver can't be checked
 // for the FairPlay key: that takes an Apple device. So it doesn't decrypt this one.)
@@ -227,7 +231,9 @@ class Rtsp {
             rtsp.#raw = Buffer.concat([rtsp.#raw, data]);
             rtsp.#wake();
         });
-        rtsp.socket.on("close", () => ((rtsp.closed = true), rtsp.#wake()));
+        rtsp.socket.on("error", (e) => (rtsp.failure = e.code));
+        rtsp.socket.on("end", () => (rtsp.isEnded = true));
+        rtsp.socket.on("close", () => ((rtsp.closed = performance.now()), rtsp.#wake()));
         return rtsp;
     }
 
@@ -932,17 +938,18 @@ async function sendSound({ dataPort, controlPort }, key, isOver) {
 }
 
 /** Sends frames for some seconds. `encrypt(header, frame, n)` */
-async function sendScreen(port, size, encrypt) {
+async function sendScreen(port, size, encrypt, length = SECONDS) {
     const data = await connect(port);
     data.on("error", () => {});
     const send = (header, payload) => data.write(Buffer.concat([header, payload]));
     const isShapes = has("--shapes");
-    const count = (isShapes ? SHAPES.reduce((sum, [seconds]) => sum + seconds, 0) : SECONDS) * 30;
+    const count = (isShapes ? SHAPES.reduce((sum, [seconds]) => sum + seconds, 0) : length) * 30;
     let next = 0;
     const shapes = SHAPES.map(([seconds, ...rest]) => ({ at: (next += seconds * 30) - seconds * 30, rest }));
     const begin = performance.now();
     let picture;
-    for (let n = 0; n < count; n++) {
+    data.on("close", () => (data.closedAt = performance.now()));
+    for (let n = 0; n < count && !data.closedAt; n++) {
         let isNew = !isShapes && (n === 0 || n === Math.floor(count / 2));
         let part;
         const shape = isShapes && shapes.find(({ at }) => at === n)?.rest;
@@ -969,7 +976,25 @@ async function sendScreen(port, size, encrypt) {
     return { data, count };
 }
 
-async function screen() {
+/** Waits until the receiver has ended everything, and checks how. */
+async function endedThere(rtsp, others) {
+    const wait = async (is, seconds, what) => {
+        for (const end = performance.now() + seconds * 1000; !is(); await sleep(5)) check(performance.now() < end, what);
+    };
+    const all = [["the control connection", rtsp.socket], ...others];
+    const isClosed = (socket) => socket.destroyed || socket.readableEnded;
+    // (a video that takes the window ends the picture by itself)
+    const isOver = () => (has("--with-video") ? isClosed(rtsp.socket) : all.some(([, socket]) => isClosed(socket)));
+    await wait(isOver, SECONDS, "nobody has ended it");
+    const begin = performance.now();
+    for (const [name, socket] of all) {
+        await wait(() => isClosed(socket), 2, `${name} is still open`);
+        print(`  ${name} is closed, ${Math.round(performance.now() - begin)} ms after the first`);
+    }
+    check(rtsp.isEnded && !rtsp.failure, `the control connection was broken off: ${rtsp.failure}`);
+}
+
+async function screen(isAgain) {
     const rtsp = await Rtsp.open();
     await pair(rtsp);
     const clock = await clockPort();
@@ -997,13 +1022,29 @@ async function screen() {
     let isOver = false;
     const sending = sendSound(sound.streams[0], streamKey(soundId), () => isOver);
     // (iOS does so when the sound pauses)
-    const flushed = sleep(SECONDS * 500).then(() => rtsp.request("FLUSH", "rtsp://127.0.0.1/1", { headers: { "RTP-Info": "seq=1;rtptime=1" } }));
-    const { data, count } = await sendScreen(streams[0].dataPort, 16, (header, frame, n) => seal(key, counterNonce(n), frame, header));
+    const isWatched = has("--until-ended") && !isAgain;
+    const flushed = isWatched ? undefined : sleep((isAgain ? 2 : SECONDS) * 500).then(() => rtsp.request("FLUSH", "rtsp://127.0.0.1/1", { headers: { "RTP-Info": "seq=1;rtptime=1" } }));
+    // the video of an app, out of the mirroring
+    const video = has("--with-video") && !isAgain && sleep(3000).then(async () => {
+        const queue = await openQueue(rtsp, events);
+        await playStream(queue);
+    });
+    if (video) video.catch((e) => (rtsp.closed ? undefined : Promise.reject(e)));
+    const encrypt = (header, frame, n) => seal(key, counterNonce(n), frame, header);
+    const { data, count } = await sendScreen(streams[0].dataPort, 16, encrypt, isAgain ? 2 : SECONDS);
+    if (isWatched) {
+        await endedThere(rtsp, [["the event channel", events.socket], ["the picture", data]]);
+        isOver = true;
+        await sending;
+        clock.close();
+        print("  and once more, at once");
+        return screen(true);
+    }
     isOver = true;
     await sending;
     await flushed; // (it fails unless the answer is 200)
     print(`  ${count} frames sent`);
-    check(clock.answers > 5, "the receiver doesn't ask for the time");
+    check(clock.answers > (isAgain ? 1 : 5), "the receiver doesn't ask for the time");
     await rtsp.plist("TEARDOWN", { streams: [{ type: 110 }, { type: 96 }] });
     await rtsp.request("TEARDOWN", "rtsp://127.0.0.1/1");
     clock.close();
@@ -1116,7 +1157,7 @@ async function appVideo() {
 }
 
 /** Plays the video in the folder, with a pause, a jump and another video. */
-async function playStream({ command, heard, seconds, time }) {
+async function playStream({ command, heard, seconds, time, isGone = () => false }) {
     const port = Number(option("--serve", 5099));
     let served = 0;
     const server = createServer(async (request, response) => {
@@ -1198,6 +1239,18 @@ async function playStream({ command, heard, seconds, time }) {
     };
     await insert("0F1E2D3C-AAAA-BBBB-CCCC-001122334457", 5);
     await state("playing");
+    if (has("--until-ended")) {
+        // (with a screen the connection may end before anything is told)
+        const end = performance.now() + SECONDS * 1000;
+        while (!states.includes("playbackState/stopped") && !isGone()) {
+            check(performance.now() < end, "nobody has ended it");
+            await sleep(20);
+        }
+        isOver = true;
+        server.close();
+        server.closeAllConnections();
+        return;
+    }
     if (has("--only-watch")) {
         const half = 500 * Number(option("--watch", 3));
         await sleep(half);
@@ -1287,18 +1340,8 @@ async function playStream({ command, heard, seconds, time }) {
     void listening;
 }
 
-/** The video of an app with the play queue, as iOS 27 begins it. */
-async function videoQueue() {
-    const rtsp = await Rtsp.open();
-    const info = parsePlist((await rtsp.request("GET", "/info")).body);
-    check((BigInt(info.features) >> 49n) & 1n, "the receiver doesn't have the play queue");
-    await pair(rtsp);
-    const { eventPort } = await rtsp.plist("SETUP", {
-        timingProtocol: "PTP", deviceID: "AA:BB:CC:DD:EE:FF", sessionUUID: "S-1", timingPeerInfo: { Addresses: ["127.0.0.1"], ID: "x" },
-    });
-    const events = await Events.open(eventPort, rtsp.secret);
-    await rtsp.request("RECORD", "rtsp://127.0.0.1/1");
-    rtsp.signsOfLife();
+/** The stream for the videos of apps on a connection. */
+async function openQueue(rtsp, events) {
     const { streams } = await rtsp.plist("SETUP", {
         streams: [{
             type: 130, controlType: 1, clientTypeUUID: "A6B27562-B43A-4F2D-B75F-82391E250194",
@@ -1324,6 +1367,24 @@ async function videoQueue() {
         const form = message.type === "unhandledURL" ? 1 : wrapped ? 2 : 3;
         return url ? { form, url, id: Number(id) } : message;
     };
+    const time = (seconds) => ({ value: Math.round(seconds * 1000), timescale: 1000, flags: 1, epoch: 0 });
+    const seconds = ({ value, timescale }) => Number(value) / Number(timescale);
+    return { command, heard, seconds, time, isGone: () => rtsp.closed };
+}
+
+/** The video of an app with the play queue, as iOS 27 begins it. */
+async function videoQueue() {
+    const rtsp = await Rtsp.open();
+    const info = parsePlist((await rtsp.request("GET", "/info")).body);
+    check((BigInt(info.features) >> 49n) & 1n, "the receiver doesn't have the play queue");
+    await pair(rtsp);
+    const { eventPort } = await rtsp.plist("SETUP", {
+        timingProtocol: "PTP", deviceID: "AA:BB:CC:DD:EE:FF", sessionUUID: "S-1", timingPeerInfo: { Addresses: ["127.0.0.1"], ID: "x" },
+    });
+    const events = await Events.open(eventPort, rtsp.secret);
+    await rtsp.request("RECORD", "rtsp://127.0.0.1/1");
+    rtsp.signsOfLife();
+    const { command, heard, seconds, time } = await openQueue(rtsp, events);
     /** Waits for a message of the kind, "playbackState/playing". */
     const wait = async (wanted) => {
         for (;;) {
@@ -1334,11 +1395,11 @@ async function videoQueue() {
         }
     };
     const uuid = "0F1E2D3C-AAAA-BBBB-CCCC-001122334457";
-    const time = (seconds) => ({ value: Math.round(seconds * 1000), timescale: 1000, flags: 1, epoch: 0 });
-    const seconds = ({ value, timescale }) => Number(value) / Number(timescale);
     const master = "mlhls://localhost/master.m3u8";
     if (STREAM) {
         await playStream({ command, heard, seconds, time });
+        // (it isn't a mirrored screen: the connection stays)
+        await rtsp.request("POST", "/feedback");
         await rtsp.plist("TEARDOWN", { streams: [{ type: 130 }] });
         await rtsp.request("TEARDOWN", "rtsp://127.0.0.1/1");
         for (const socket of [events.socket, rtsp.socket]) socket.destroy();
