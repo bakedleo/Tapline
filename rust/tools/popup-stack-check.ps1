@@ -68,6 +68,16 @@ public static class T {
       var want = Layout((int)g.Key, 12 * dpi / 96, s.Select(w => new[] { (int)(w.Size >> 32), (int)(w.Size & 0xffffffff) }).ToList());
       for (int i = 0; i < s.Count; i++) if (s[i].H != skip && s[i].Rect != want[i]) bad.Append("corner " + g.Key + " place " + i + ": " + s[i].Rect + " not " + want[i] + "; "); }
     return bad.ToString(); }
+  [DllImport("user32", CharSet=CharSet.Unicode)] static extern bool SetProp(IntPtr h, string n, IntPtr v);
+  [DllImport("user32", CharSet=CharSet.Unicode)] static extern IntPtr RemoveProp(IntPtr h, string n);
+  static IntPtr odd;
+  // a window of somebody who gets the values wrong; without values it goes
+  public static void Odd(params ulong[] v) {
+    if (odd != IntPtr.Zero) { DestroyWindow(odd); odd = IntPtr.Zero; }
+    if (v.Length == 0) return;
+    odd = CreateWindowEx(0x08000080, "Static", "", 0x90000000, 40, 40, 90, 60, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+    var n = new[] { "Order", "Corner", "Monitor", "Size", "Version" };
+    for (int i = 0; i < 5; i++) if (v[i] != 0) SetProp(odd, "PopupStack." + n[i], (IntPtr)unchecked((long)v[i])); }
   public static bool Over(long h, int x, int y) { return (long)GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2) == h; }
   public static string ClassAt(int x, int y) { var s = new StringBuilder(99); GetClassName(GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2), s, 99); return s.ToString(); }
   static IntPtr bar;
@@ -144,7 +154,7 @@ function Outline { [T]::All() | Where-Object { $_.Pid -eq $script:ours.Id -and $
 function Scenario([string]$name, [scriptblock]$body) {
     if ($Only -and $name -notmatch $Only) { return }
     $script:fails = @(); $note = ""
-    try { $note = (& $body) -join "; " } catch { Fail "$_ (line $($_.InvocationInfo.ScriptLineNumber))" } finally { [T]::Reserve(0); Release; Stop-Both }
+    try { $note = (& $body) -join "; " } catch { Fail "$_ (line $($_.InvocationInfo.ScriptLineNumber))" } finally { [T]::Reserve(0); [T]::Odd(); Release; Stop-Both }
     $ok = -not $script:fails
     $script:results += [pscustomobject]@{ Name = $name; Ok = $ok }
     Write-Host ("{0}  {1}{2}" -f $(if ($ok) { "ok  " } else { "FAIL" }), $name, $(if ($note) { "  ($note)" }))
@@ -296,6 +306,32 @@ Scenario "ours ends" {
     Show; $a = Open-Peer; [void](Settled "opened" 3 0 2)
     $script:ours.StandardInput.WriteLine("quit"); "gap closed after $(Settled 'quit' 1.5 0 1) s"
     Expect ($script:ours.WaitForExit(5000)) "still running"
+}
+Scenario "closed while OBS goes on" {
+    Start-Both; Ours "taken 1"
+    Show; $a = Open-Peer; [void](Settled "opened" 3 0 2)
+    [void][T]::PostMessage([IntPtr]$h, 0x10, 0, 0); [void](Settled "put away" 3 0 1)
+    Expect ($null -eq (Win $h)) "it is still there"; Expect ((Ask $ours "closed") -eq "no") "the video ended"
+    Ours "show 1280 720 one"; Start-Sleep 3; [void](Settled "another size meanwhile" 3 0 1)
+    Ours "again"; [void](Settled "Show window" 3 0 2); Expect ($null -ne (Win $h)) "it isn't back"
+    Ours "taken 0"; [void][T]::PostMessage([IntPtr]$h, 0x10, 0, 0); [void](Settled "closed" 3 0 1)
+    Expect ((Ask $ours "closed") -eq "yes") "the video goes on"
+}
+Scenario "values nobody should have" {
+    Start-Both
+    Show; [void](Settled "opened" 3 0 1); $w = Win $h; $far = [ulong]::MaxValue; $size = ([ulong]480 -shl 32) + 270
+    # order, corner, monitor, size, version: none of them counts
+    foreach ($v in @(0, 4, $w.Mon, $size, 1), @(5, 0, $w.Mon, $size, 1), @(5, 9, $w.Mon, $size, 1), @(5, $far, $w.Mon, $size, 1),
+        @(5, 4, 0, $size, 1), @(5, 4, 1, $size, 1), @(5, 4, $w.Mon, 0, 1), @(5, 4, $w.Mon, 270, 1), @(5, 4, $w.Mon, $size, 0)) {
+        [T]::Odd([ulong[]]$v); Start-Sleep -Milliseconds 2300
+        Expect ((Win $h).Rect -eq $w.Rect) "moved to $((Win $h).Rect) by $v"
+    }
+    # these do, and it stays on the screen
+    foreach ($v in @(1, 4, $w.Mon, $far, $far), @($far, 4, $w.Mon, $far, 1), @(1, 4, $w.Mon, $size, 77)) {
+        [T]::Odd([ulong[]]$v); Start-Sleep -Milliseconds 2300; $n = Win $h
+        Expect ($null -ne $n -and $n.X -ge 0 -and $n.Y -ge 0 -and $n.W -eq $w.W) "at $($n.Rect) by $v"
+    }
+    [T]::Odd(); Start-Sleep -Milliseconds 2300; Expect ((Win $h).Rect -eq $w.Rect) "not back: $((Win $h).Rect)"
 }
 Scenario "no endless messages" {
     Start-Both

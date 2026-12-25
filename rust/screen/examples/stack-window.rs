@@ -3,6 +3,7 @@
 //! Commands on standard input, one per line; each is answered with one line:
 //!   show W H NAME   a picture of this size comes      hide   it ends
 //!   corner N        1 to 4 as in the stack, 5: centre   size F   a part of the width of the screen
+//!   taken 0|1       OBS has the picture              again    "Show window" of the tray icon
 //!   closed          whether somebody has closed it    quit
 
 use std::io::BufRead;
@@ -39,6 +40,14 @@ fn main() {
             }
             "size" => {
                 look.lock().unwrap().size = number(1);
+                "ok"
+            }
+            "taken" => {
+                window.set_taken(number(1) > 0.);
+                "ok"
+            }
+            "again" => {
+                window.remote().show();
                 "ok"
             }
             "closed" if window.is_closed() => "yes",
