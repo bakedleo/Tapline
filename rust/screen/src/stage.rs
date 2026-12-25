@@ -33,6 +33,8 @@ pub struct Tools {
     share: Option<Share>,
     /// when somebody took the pictures last
     last_taken: Instant,
+    /// whether OBS took them, and whether the window was put away, as the log has it
+    told: (bool, bool),
     log: Log,
     /// the last picture is of the one that has the window now
     is_fresh: bool,
@@ -50,7 +52,7 @@ impl Tools {
         let renderer = Renderer::new(&device, window.handle())?;
         let share = Share::new(&device);
         let share = share.inspect_err(|e| log(format!("PROBLEM: no pictures for OBS: {e}"))).ok();
-        let mut tools = Self { device, has_video, window, renderer, decoder: None, share, last_taken: start, log: log.clone(), is_fresh: false };
+        let mut tools = Self { device, has_video, window, renderer, decoder: None, share, last_taken: start, told: (false, false), log: log.clone(), is_fresh: false };
         tools.make_decoder(log);
         let place = if tools.decoder.as_ref().is_some_and(Decoder::is_on_card) {
             "the graphics card"
@@ -101,9 +103,15 @@ impl Tools {
         }
         let is_taken = self.share.as_ref().is_some_and(Share::is_taken);
         self.window.set_taken(is_taken);
-        if is_taken || !self.window.is_away() {
+        let is_away = self.window.is_away();
+        if std::mem::replace(&mut self.told, (is_taken, is_away)) != (is_taken, is_away) {
+            let obs = if is_taken { "OBS takes the pictures" } else { "OBS doesn't take the pictures" };
+            (self.log)(format!("{obs}{}", if is_away { ", the window was put away" } else { "" }));
+        }
+        if is_taken || !is_away {
             self.last_taken = Instant::now();
         } else if self.last_taken.elapsed() > UNSEEN_TIME {
+            (self.log)("nobody sees the pictures any more: it ends".into());
             self.window.end();
         }
     }

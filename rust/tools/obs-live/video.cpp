@@ -90,19 +90,24 @@ int main(int argc, char** argv)
     video->activate(source);
     const int w = static_cast<int>(video->get_width(source)), h = static_cast<int>(video->get_height(source));
 
-    // 60 pictures per second, each with the time of its beginning, as OBS does it
+    // 60 pictures per second, each with the time of its beginning, as OBS does it. What it is too late for is left
+    // out, also as in OBS: else all of this would run slower than the clock on a busy PC, and its steps with it.
     const uint64_t begin = os_gettime_ns(), step = 1000000000ull / 60;
     std::vector<uint64_t> flashes;
     std::string last;
     bool wasBright = false;
     uint32_t check = 0;
     long changed = 0, seen = 0;
+    uint64_t leftOut = 0, lastSaved = UINT64_MAX;
     uint64_t busy = 0, longest = 0;
     const uint64_t count = std::strtoull(argv[2], nullptr, 10) * 60;
     for (uint64_t n = 0; n < count; ++n) {
-        const uint64_t time = begin + n * step;
-        while (os_gettime_ns() < time)
+        while (os_gettime_ns() < begin + n * step)
             ::Sleep(1);
+        const uint64_t late = (os_gettime_ns() - begin) / step - n;
+        n += late;
+        leftOut += late;
+        const uint64_t time = begin + n * step;
         for (; steps < scene.size() && scene[steps].first * 60 <= static_cast<double>(n); ++steps) {
             const std::string& what = scene[steps].second;
             std::printf("%6.2f s: --- %s\n", (time - begin) / 1e9, what.c_str());
@@ -172,16 +177,18 @@ int main(int argc, char** argv)
                 flashes.push_back(time);
             wasBright = isBright;
         }
-        if (!folder.empty() && n % 60 == 30)
+        if (!folder.empty() && n % 60 >= 30 && n / 60 != lastSaved) {
+            lastSaved = n / 60;
             save(folder + "/" + std::to_string(n / 60) + ".bmp", w / 2, h / 2, isSeen ? dots : nullptr, pw, ph, x / 2, y / 2, scale / 2);
+        }
     }
     video->destroy(source);
     if (second)
         video->destroy(second);
     if (soundSource)
         sound->destroy(soundSource);
-    std::printf("%ld pictures of OBS with something in them, %ld of them new; the source took %.2f ms each, %.1f at most\n", seen, changed,
-        busy / 1e6 / static_cast<double>(count), longest / 1e6);
+    std::printf("%ld pictures of OBS with something in them, %ld of them new; the source took %.2f ms each, %.1f at most; %llu left out\n", seen, changed,
+        busy / 1e6 / static_cast<double>(count - leftOut), longest / 1e6, static_cast<unsigned long long>(leftOut));
 
     if (!scene.empty()) {
         // everything on one line of time: what is missing, and what is there twice

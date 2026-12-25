@@ -389,7 +389,8 @@ class Events {
     async next() {
         const patience = has("--until-ended") ? Number(option("--seconds", 0)) : 0;
         const tries = 100 + 20 * (patience + Number(option("--watch", 0)) + Number(option("--pause", 0)));
-        for (let i = 0; i < tries && !this.commands.length; i++) await sleep(50);
+        // (it keeps the program alive only as long as there is a connection)
+        for (let i = 0; i < tries && !this.commands.length; i++) await sleep(50, undefined, { ref: false });
         check(this.commands.length, "the receiver sent nothing on the event channel");
         return this.commands.shift();
     }
