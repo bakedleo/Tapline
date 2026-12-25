@@ -34,8 +34,12 @@ Test builds are built without the updater. The feature `updates` (of `tapline-se
 it as an update.
 
 A release: `tools/package.sh OBS_PLUGIN_FOLDER updates`, then `tools/sign-release.sh` (needs the release key of this
-Windows user), then a release with the tag `v<version>` and the three files `Tapline-<version>-x64-setup.exe`,
-`SHA256SUMS` and `SHA256SUMS.minisig`. Copies of 0.1.x only take releases with an MSI: they skip these, and their
-users run the Setup.exe once. The way back to 0.1.x: uninstall Tapline (the settings stay), then run its MSI.
+Windows user), then a release with the tag `v<version>` and the files in `target/release-<version>`:
+`Tapline-<version>-x64-setup.exe`, `Tapline-<version>-x64.msi`, `SHA256SUMS` and `SHA256SUMS.minisig`.
+
+The MSI (`installer/Bridge.wxs`) is for the updater of 0.1.18 to 0.1.27, which takes nothing else. It is the same
+version as an ordinary MSI update; the Setup.exe of the next release then replaces it. That updater looks at the
+newest 20 releases, so one of them needs an MSI. Older versions have no updater: their users run the Setup.exe
+once. The way back to 0.1.x: uninstall Tapline (the settings stay), then run its MSI.
 
 Unsafe code is limited to calls of Windows and to shared memory. Each block says why it is sound.

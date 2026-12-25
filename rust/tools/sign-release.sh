@@ -1,17 +1,19 @@
 #!/bin/bash
-# Writes target/release-<version>/ with the installer, SHA256SUMS and its signature (Git Bash), after
+# Writes target/release-<version>/ with the installers, SHA256SUMS and its signature (Git Bash), after
 #   tools/package.sh OBS_PLUGIN_FOLDER updates
 # The key: %USERPROFILE%\.tapline\release-key.dpapi, which only this Windows user on this PC can read. It goes from
 # PowerShell straight into sign-release.mjs, and is never written or shown.
 set -e
 cd "$(dirname "$0")/.."
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
-name=Tapline-$version-x64-setup.exe
+names=("Tapline-$version-x64-setup.exe" "Tapline-$version-x64.msi")
 dir=target/release-$version
 rm -rf "$dir"
 mkdir -p "$dir"
-cp "target/$name" "$dir/"
-(cd "$dir" && printf '%s  %s\n' "$(sha256sum "$name" | cut -d' ' -f1)" "$name" > SHA256SUMS)
+for name in "${names[@]}"; do
+    cp "target/$name" "$dir/"
+    (cd "$dir" && printf '%s  %s\n' "$(sha256sum "$name" | cut -d' ' -f1)" "$name" >> SHA256SUMS)
+done
 export SIGN_ARGS="\"$(cygpath -w "$PWD/../tools/sign-release.mjs")\" \"$(cygpath -w "$PWD/$dir/SHA256SUMS")\" $version"
 powershell.exe -NoProfile -Command '
 $ErrorActionPreference = "Stop"
