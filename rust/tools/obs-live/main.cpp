@@ -53,8 +53,8 @@ int main(int argc, char** argv)
     float peak = 0;
     for (int64_t i = 0; i < a.frames; ++i)
         peak = (std::max)(peak, std::fabs(a.left[i]));
-    // a tone of up to 700 Hz can't move faster than this from one sample to the next
-    const float limit = peak * 0.12f;
+    // a tone of up to 1000 Hz can't move faster than this from one sample to the next
+    const float limit = peak * 0.16f;
     for (int64_t i = 1; i < a.frames; ++i)
         if (std::fabs(a.left[i] - a.left[i - 1]) > limit && ++jumps <= 8)
             std::printf("sound jumps at frame %lld\n", static_cast<long long>(i));
