@@ -238,6 +238,48 @@ fn who_ended_it() {
     assert_eq!((infos[0].ending.by(), infos[4].ending.by()), (None, None));
 }
 
+/// The window was put away, and then the video failed: the phone mirrors, but nothing is shown that could be ended.
+#[test]
+fn ended_with_nothing_there() {
+    let mut setting = Setting::new("nothing");
+    setting.register();
+    let (ending, client) = (Ending::new(Arc::default()), "10.0.0.1".parse().unwrap());
+    let show = |setting: &Setting| {
+        let info = ScreenInfo { ending: ending.clone(), ..ScreenInfo::default() };
+        drop(ScreenHost::open(&setting.host, &reporter(), &info).unwrap());
+    };
+    let closed =
+        |id| FromVideo::Status { id, phase: Phase::Closed, position: 0., duration: None, is_waiting: false };
+    show(&setting);
+    let program = setting.program();
+    let link = lock(&setting.program.link).clone().unwrap();
+    let is_waiting = |is_hidden| {
+        program.say(&FromVideo::Hidden { is_hidden });
+        until("the window", || link.is_hidden.load(Acquire) == is_hidden);
+        link.is_waiting()
+    };
+    // a phone that doesn't mirror goes on
+    assert!(!is_waiting(true));
+    program.say(&closed(1));
+    program.say(&FromVideo::Gone { id: 1 });
+    until("the end", || lock(&link.rest).is_none());
+    assert_eq!(ending.by(), None);
+    // one that mirrors has it ended, and the program is needed for that
+    ending.begin(client, true, &reporter());
+    show(&setting);
+    assert!(!is_waiting(false) && is_waiting(true));
+    // (something else has the window; another number; only one half)
+    program.say(&FromVideo::Gone { id: 2 });
+    program.say(&closed(1));
+    program.say(&FromVideo::Gone { id: 1 });
+    program.say(&closed(2));
+    until("the first half", || lock(&link.rest).as_ref().is_some_and(|rest| rest.is_closed));
+    assert_eq!(ending.by(), None);
+    program.say(&FromVideo::Gone { id: 2 });
+    until("OBS", || ending.by() == Some(By::Obs));
+    setting.app = None;
+}
+
 #[test]
 fn a_program_that_says_nonsense() {
     let mut setting = Setting::new("nonsense");

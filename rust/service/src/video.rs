@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::*};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 use tapline_engine::clock::local_time_ns;
 use tapline_engine::video::ending::{By, Ending};
@@ -103,6 +103,14 @@ struct Out {
     bytes: usize,
 }
 
+/// What was in the program last. If it has failed there, or is over, the phone may go on mirroring, but there is
+/// no part any more that could be ended.
+struct Rest {
+    id: u32,
+    ending: Weak<Ending>,
+    is_closed: bool,
+}
+
 /// One run of the program, from the moment it's asked for.
 struct Link {
     pipe: Pipe,
@@ -113,6 +121,7 @@ struct Link {
     out: Mutex<Out>,
     wake: Condvar,
     parts: Mutex<HashMap<u32, Arc<Part>>>,
+    rest: Mutex<Option<Rest>>,
     last_id: AtomicU32,
     last_use: Mutex<Instant>,
     /// there is no window for what is shown
@@ -233,6 +242,10 @@ impl Link {
                     if phase == stream::Phase::Closed && !part.is_closed.swap(true, AcqRel) {
                         self.look_at_end(&part);
                     }
+                } else if phase == Phase::Closed
+                    && let Some(rest) = lock(&self.rest).as_mut().filter(|rest| rest.id == id)
+                {
+                    rest.is_closed = true;
                 }
             }
             FromVideo::Want { id, question, location } => {
@@ -246,6 +259,12 @@ impl Link {
                     if !part.is_gone.swap(true, AcqRel) {
                         self.look_at_end(&part);
                     }
+                } else if let Some(rest) = lock(&self.rest).take_if(|rest| rest.id == id && rest.is_closed)
+                    && let Some(ending) = rest.ending.upgrade()
+                    && ending.by().is_none()
+                {
+                    // (nothing, if the phone doesn't mirror)
+                    ending.end_video(self.by());
                 }
             }
             FromVideo::Gain { id, gain } => {
@@ -318,8 +337,19 @@ impl Link {
 
     fn look_at_end(&self, part: &Part) {
         if part.is_closed.load(Acquire) && part.is_gone.load(Acquire) {
-            part.end(if self.is_hidden.load(Acquire) { By::Obs } else { By::Window });
+            part.end(self.by());
         }
+    }
+
+    fn by(&self) -> By {
+        if self.is_hidden.load(Acquire) { By::Obs } else { By::Window }
+    }
+
+    /// Nothing is shown, but somebody has put the window away while the phone mirrors: only the program knows when
+    /// nobody in OBS wants it any more.
+    fn is_waiting(&self) -> bool {
+        let ending = lock(&self.rest).as_ref().and_then(|rest| rest.ending.upgrade());
+        self.is_hidden.load(Acquire) && ending.is_some_and(|ending| ending.has_mirroring())
     }
 
     /// The program needs a playlist of the phone. The address goes to the phone, and nowhere else.
@@ -404,6 +434,14 @@ impl Drop for Entry {
             copy(None);
         }
         self.link.send(&ToVideo::Close { id: self.id });
+        {
+            // (one that began later may be over already)
+            let mut rest = lock(&self.link.rest);
+            if rest.as_ref().is_none_or(|rest| rest.id < self.id) {
+                let ending = Arc::downgrade(&self.part.ending);
+                *rest = Some(Rest { id: self.id, ending, is_closed: self.part.is_closed.load(Acquire) });
+            }
+        }
         lock(&self.link.parts).remove(&self.id);
         *lock(&self.link.last_use) = Instant::now();
     }
@@ -565,6 +603,7 @@ impl VideoProgram {
             out: Mutex::default(),
             wake: Condvar::new(),
             parts: Mutex::default(),
+            rest: Mutex::default(),
             last_id: AtomicU32::new(0),
             last_use: Mutex::new(now),
             is_hidden: AtomicBool::new(false),
@@ -594,7 +633,10 @@ impl VideoProgram {
         } else if !link.is_ready.load(Acquire) && link.begin.elapsed() > START_TIME {
             log::warn!("video: PROBLEM: the program doesn't start");
             link.end("it isn't there");
-        } else if lock(&link.parts).is_empty() && lock(&link.last_use).elapsed() > IDLE_TIME {
+        } else if lock(&link.parts).is_empty()
+            && lock(&link.last_use).elapsed() > IDLE_TIME
+            && !link.is_waiting()
+        {
             link.end("nothing is shown");
         }
     }

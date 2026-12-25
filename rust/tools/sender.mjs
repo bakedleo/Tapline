@@ -23,7 +23,8 @@
 // `--until-ended`, with `--screen` or `--queue --stream`: somebody at the PC has to end it, within `--seconds` (close the
 // window, or "Stop video"). With a screen the receiver has to hang up in order, and to take a new screen at once; a
 // video alone is told as stopped, and its connection stays. `--with-video`: the video of an app begins out of the
-// mirroring after 3 seconds, on the same connection (`--stream`).
+// mirroring after 3 seconds, on the same connection (`--stream`). `--stop-after N`: the phone stops it N seconds after
+// it has begun, and sends no pictures of its screen after that.
 // `--broken`: every 10th frame is damaged. `--burst`: all frames of a second at once.
 // `--old-screen`: the same as to an old Apple TV: the old pairing, NTP, AES. (The receiver can't be checked
 // for the FairPlay key: that takes an Apple device. So it doesn't decrypt this one.)
@@ -1243,6 +1244,7 @@ async function playStream({ command, heard, seconds, time, isGone = () => false 
     await state("playing");
     if (has("--until-ended")) {
         // (with a screen the connection may end before anything is told)
+        if (has("--stop-after")) void sleep(1000 * Number(option("--stop-after"))).then(() => command({ type: "stop" })).catch(() => {});
         const end = performance.now() + SECONDS * 1000;
         while (!states.includes("playbackState/stopped") && !isGone()) {
             check(performance.now() < end, "nobody has ended it");

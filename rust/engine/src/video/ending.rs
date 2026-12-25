@@ -110,23 +110,30 @@ impl Ending {
         self.closing.store(true, Release);
     }
 
+    /// Where the same phone mirrors (a video may have a connection of its own).
+    fn others(&self) -> Vec<Arc<Self>> {
+        let client = lock(&self.state).client;
+        let mut others: Vec<_> = lock(&self.mirrors.endings).iter().filter_map(Weak::upgrade).collect();
+        others.retain(|other| {
+            let state = lock(&other.state);
+            state.is_mirroring && client.is_some() && state.client == client
+        });
+        others
+    }
+
+    /// The phone mirrors, here or on another connection.
+    pub fn has_mirroring(&self) -> bool {
+        self.is_mirroring() || !self.others().is_empty()
+    }
+
     /// A video of an app isn't wanted any more. A phone which mirrors would go back to its screen, and that would
     /// open the window again: this ends as well. Without mirroring the connection stays.
     pub fn end_video(&self, by: By) {
-        let client = lock(&self.state).client;
         if self.is_mirroring() {
             return self.end_screen(by);
         }
-        // (the video may have a connection of its own)
-        let others: Vec<_> = lock(&self.mirrors.endings).iter().filter_map(Weak::upgrade).collect();
-        for other in others {
-            let is_same = {
-                let state = lock(&other.state);
-                state.is_mirroring && client.is_some() && state.client == client
-            };
-            if is_same {
-                other.end_screen(by);
-            }
+        for other in self.others() {
+            other.end_screen(by);
         }
     }
 
@@ -164,6 +171,7 @@ mod tests {
         let (screen, music) = (connection(phone, true), connection(phone, false));
         let (video, stranger) = (connection(phone, false), connection(other, true));
         // a video on a connection of its own, of a phone that mirrors
+        assert!(screen.has_mirroring() && video.has_mirroring());
         video.end_video(By::App);
         assert_eq!(
             [&screen, &music, &video, &stranger].map(|one| is_closing(one)),
@@ -190,6 +198,7 @@ mod tests {
         // the video of a phone that doesn't mirror (any more)
         again.mirroring_is_over();
         again.end_video(By::Window);
+        assert!(!again.has_mirroring() && stranger.has_mirroring());
         assert!(!is_closing(&again) && !is_closing(&stranger));
         stranger.end_video(By::Obs);
         assert!(is_closing(&stranger));

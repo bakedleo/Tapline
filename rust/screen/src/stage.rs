@@ -21,6 +21,21 @@ const WAIT: Duration = Duration::from_secs(10);
 /// So long it goes on without a window and without anybody in OBS who takes the pictures.
 const UNSEEN_TIME: Duration = Duration::from_secs(10);
 
+/// Since when nobody sees the pictures.
+struct Unseen {
+    last_seen: Instant,
+}
+
+impl Unseen {
+    /// True: for too long. `is_away`: somebody has put the window away.
+    fn look(&mut self, is_taken: bool, is_away: bool, now: Instant) -> bool {
+        if is_taken || !is_away {
+            self.last_seen = now;
+        }
+        now.saturating_duration_since(self.last_seen) > UNSEEN_TIME
+    }
+}
+
 pub struct Tools {
     pub device: ID3D11Device,
     /// the graphics card can decode, too
@@ -31,8 +46,7 @@ pub struct Tools {
     pub decoder: Option<Decoder>,
     /// for OBS; None: it can't be made
     share: Option<Share>,
-    /// when somebody took the pictures last
-    last_taken: Instant,
+    unseen: Unseen,
     /// whether OBS took them, and whether the window was put away, as the log has it
     told: (bool, bool),
     log: Log,
@@ -52,7 +66,18 @@ impl Tools {
         let renderer = Renderer::new(&device, window.handle())?;
         let share = Share::new(&device);
         let share = share.inspect_err(|e| log(format!("PROBLEM: no pictures for OBS: {e}"))).ok();
-        let mut tools = Self { device, has_video, window, renderer, decoder: None, share, last_taken: start, told: (false, false), log: log.clone(), is_fresh: false };
+        let mut tools = Self {
+            device,
+            has_video,
+            window,
+            renderer,
+            decoder: None,
+            share,
+            unseen: Unseen { last_seen: start },
+            told: (false, false),
+            log: log.clone(),
+            is_fresh: false,
+        };
         tools.make_decoder(log);
         let place = if tools.decoder.as_ref().is_some_and(Decoder::is_on_card) {
             "the graphics card"
@@ -92,7 +117,9 @@ impl Tools {
         if let Err(e) = share.write(size, due, |target| renderer.draw_picture(target, size))
             && share.has_failed()
         {
-            log(format!("PROBLEM: OBS doesn't get the pictures from the graphics card, but from the memory: {e}"));
+            log(format!(
+                "PROBLEM: OBS doesn't get the pictures from the graphics card, but from the memory: {e}"
+            ));
         }
     }
 
@@ -108,9 +135,7 @@ impl Tools {
             let obs = if is_taken { "OBS takes the pictures" } else { "OBS doesn't take the pictures" };
             (self.log)(format!("{obs}{}", if is_away { ", the window was put away" } else { "" }));
         }
-        if is_taken || !is_away {
-            self.last_taken = Instant::now();
-        } else if self.last_taken.elapsed() > UNSEEN_TIME {
+        if self.unseen.look(is_taken, is_away, Instant::now()) {
             (self.log)("nobody sees the pictures any more: it ends".into());
             self.window.end();
         }
@@ -193,6 +218,20 @@ impl Stage {
     pub fn failure(&self) -> impl Fn() -> bool + Send + use<> {
         let shared = self.shared.clone();
         move || shared.lock().has_failed
+    }
+
+    /// True: somebody has put the window away, nobody in OBS takes pictures, and nothing has the window that could
+    /// end by itself (see [`Tools::look_after`]), as what it showed has failed or is over. For another thread, now
+    /// and then.
+    pub fn is_left(&self) -> impl Fn() -> bool + Send + use<> {
+        let shared = self.shared.clone();
+        move || {
+            let mut state = shared.lock();
+            let Some(tools) = &mut state.tools else { return false };
+            let is_taken = tools.share.as_ref().is_some_and(Share::is_taken);
+            let is_away = tools.window.is_away();
+            tools.unseen.look(is_taken, is_away, Instant::now())
+        }
     }
 
     /// The window, once there is one.
@@ -285,7 +324,7 @@ impl Turn {
                     share.begin(&self.receiver);
                 }
                 tools.window.reopen(&self.name, self.session);
-                (tools.last_taken, tools.is_fresh) = (Instant::now(), false);
+                (tools.unseen.last_seen, tools.is_fresh) = (Instant::now(), false);
                 return Ok(Taken { tools: Some(tools), turn: self });
             }
             let result = self.shared.changed.wait_timeout(state, Duration::from_millis(100));
@@ -339,5 +378,26 @@ impl Drop for Taken {
             }
             self.turn.shared.changed.notify_all();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nobody_sees_it_for_ten_seconds() {
+        let start = Instant::now();
+        let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
+        let mut unseen = Unseen { last_seen: start };
+        // the window is there, or OBS has the pictures
+        assert!(!unseen.look(false, false, at(100.)));
+        assert!(!unseen.look(true, true, at(200.)));
+        assert!(!unseen.look(false, true, at(209.9)));
+        // (a moment is enough)
+        assert!(!unseen.look(true, true, at(210.)));
+        assert!(!unseen.look(false, true, at(219.9)));
+        assert!(unseen.look(false, true, at(220.1)));
+        assert!(!unseen.look(false, false, at(221.)));
     }
 }

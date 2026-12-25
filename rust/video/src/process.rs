@@ -101,6 +101,8 @@ struct Program {
     windows: Windows,
     log: Arc<TestLog>,
     parts: Parts,
+    /// the number of the last part
+    last: Arc<AtomicU32>,
     out: SyncSender<FromVideo>,
 }
 
@@ -110,6 +112,7 @@ impl Program {
     }
 
     fn add(&self, id: u32, part: Option<Part>) -> Result<(), Broken> {
+        self.last.store(id, Release);
         let mut parts = lock(&self.parts);
         if parts.len() >= MAX_PARTS || parts.contains_key(&id) {
             return Err(Broken);
@@ -225,6 +228,15 @@ fn status_of(id: u32, status: &stream::Status) -> FromVideo {
     }
 }
 
+/// Something has gone; `is_closed`: somebody at the PC has ended it, and the service has to know that first (see
+/// the messages). False: not all of it could be told, so once more.
+fn tell_end(id: u32, is_closed: bool, out: &SyncSender<FromVideo>) -> bool {
+    let phase = stream::Phase::Closed;
+    let closed = stream::Status { phase, position: 0., duration: None, is_waiting: false };
+    (!is_closed || out.try_send(status_of(id, &closed)).is_ok())
+        && out.try_send(FromVideo::Gone { id }).is_ok()
+}
+
 /// What was played, where it's something else than what the service knows.
 fn news_of(id: u32, played: Vec<stream::Played>, told: &mut Vec<stream::Played>) -> Vec<FromVideo> {
     // (the first ones are forgotten at some time: then all have other numbers)
@@ -261,9 +273,13 @@ fn report(
     parts: &Parts,
     window: impl Fn() -> Option<Remote>,
     has_failed: impl Fn() -> bool,
+    is_left: impl Fn() -> bool,
+    last: &AtomicU32,
     out: &SyncSender<FromVideo>,
 ) {
     let (mut was_hidden, mut round) = (false, 0u32);
+    // the last part when nobody was left who sees anything
+    let mut left = 0;
     loop {
         round = round.wrapping_add(1);
         std::thread::sleep(STATUS_INTERVAL);
@@ -285,22 +301,14 @@ fn report(
         for (id, part) in lock(parts).iter_mut() {
             let news = match part {
                 Part::Video { player, is_told, .. } => {
-                    let status = status_of(*id, &player.status());
                     if player.is_closed() && !*is_told {
-                        // (both of them: somebody has closed it, see the messages)
-                        *is_told = out.try_send(FromVideo::Gone { id: *id }).is_ok();
+                        *is_told = tell_end(*id, true, out);
                     }
-                    status
+                    status_of(*id, &player.status())
                 }
                 Part::Screen { shown, is_told, .. } if shown.is_over() && !*is_told => {
-                    *is_told = true;
-                    if shown.is_closed() {
-                        let phase = stream::Phase::Closed;
-                        let status =
-                            stream::Status { phase, position: 0., duration: None, is_waiting: false };
-                        let _ = out.try_send(status_of(*id, &status));
-                    }
-                    FromVideo::Gone { id: *id }
+                    *is_told = tell_end(*id, shown.is_closed(), out);
+                    continue;
                 }
                 Part::Screen { shown, gain, .. } if shown.gain() != *gain => {
                     *gain = shown.gain();
@@ -309,6 +317,11 @@ fn report(
                 Part::Screen { .. } => continue,
             };
             let _ = out.try_send(news);
+        }
+        // the last one has failed, or is over, and the phone sends nothing new: nobody else would end its mirroring
+        let id = last.load(Acquire);
+        if id != left && is_left() && tell_end(id, true, out) {
+            left = id;
         }
         if is_last {
             return;
@@ -354,18 +367,18 @@ pub fn run(name: &str, server: u32, desk: Arc<dyn Desk>, test_server: Option<Str
         }
     }));
     let windows = Windows::new("Tapline", desk, log.clone(), test_server)?;
-    let parts = Parts::default();
+    let (parts, last) = (Parts::default(), Arc::<AtomicU32>::default());
     std::thread::Builder::new().name("video status".into()).spawn({
-        let (parts, out, pipe) = (parts.clone(), out.clone(), pipe.clone());
-        let (window, has_failed) = (windows.remote(), windows.failure());
+        let (parts, last, out, pipe) = (parts.clone(), last.clone(), out.clone(), pipe.clone());
+        let (window, has_failed, is_left) = (windows.remote(), windows.failure(), windows.is_left());
         move || {
-            report(&parts, window, has_failed, &out);
+            report(&parts, window, has_failed, is_left, &last, &out);
             // without a window there is nothing to do here: the service starts another program when it needs one
             std::thread::sleep(STATUS_INTERVAL * 3);
             pipe.close();
         }
     })?;
-    let program = Program { windows, log, parts, out };
+    let program = Program { windows, log, parts, last, out };
 
     let mut arrived = Messages::default();
     let mut data = vec![0; 64 * 1024];
@@ -378,4 +391,30 @@ pub fn run(name: &str, server: u32, desk: Arc<dyn Desk>, test_server: Option<Str
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// If the service heard only that it has gone, the phone would go on mirroring for nobody.
+    #[test]
+    fn who_ended_it_isnt_lost_in_a_full_queue() {
+        let is_closed =
+            |message: &FromVideo| matches!(message, FromVideo::Status { phase: Phase::Closed, .. });
+        let (out, messages) = sync_channel(1);
+        out.try_send(FromVideo::Flush { id: 7 }).unwrap();
+        assert!(!tell_end(1, true, &out));
+        assert_eq!(messages.try_iter().count(), 1);
+        // there is room for one of them: the other one doesn't come without it
+        assert!(!tell_end(1, true, &out));
+        assert!(messages.try_iter().all(|message| is_closed(&message)));
+        let (out, messages) = sync_channel(2);
+        assert!(tell_end(1, true, &out));
+        assert!(is_closed(&messages.recv().unwrap()));
+        assert_eq!(messages.recv().unwrap(), FromVideo::Gone { id: 1 });
+        // (something else has the window)
+        assert!(tell_end(2, false, &out));
+        assert_eq!(messages.try_iter().collect::<Vec<_>>(), [FromVideo::Gone { id: 2 }]);
+    }
 }

@@ -155,6 +155,11 @@ impl Windows {
         self.stage.failure()
     }
 
+    /// For another thread: see [`Stage::is_left`].
+    pub fn is_left(&self) -> impl Fn() -> bool + Send + use<> {
+        self.stage.is_left()
+    }
+
     /// The same for another thread.
     pub fn remote(&self) -> impl Fn() -> Option<Remote> + Send + use<> {
         self.stage.remote()
