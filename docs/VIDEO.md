@@ -65,6 +65,13 @@ mouse and go 2.6 seconds after it rests. It never takes the focus by itself. Scr
 top" come from the settings; what somebody changes at the window lasts until it closes. A video that ends and
 begins again within four seconds, as with another quality, is the same window for that.
 
+In its corner it stands in one stack with Porchlight's camera windows, or those of any app that follows
+[popup-stack.md](popup-stack.md) (`stack.rs`): nobody covers anybody, and when one closes, the others move up. There is
+no connection between the apps: each window carries its place in properties of its own, and each app moves only its own windows.
+Dragged out, the window stays where it is dropped; near the stack an outline (`mark.rs`) shows where it would go
+in. In the centre, in full screen and with "OBS only" it takes no part in the layout. `tools/popup-stack-check.ps1` tries all that
+with a second program in the part of Porchlight.
+
 The thread of the window only says what the controls look like (`controls.rs`, a list of shapes). Whoever draws
 the picture draws them over it, with the same `Present`: the shapes become a texture only when they change
 (`overlay.rs`, Direct2D), and the renderer blends it. If the picture stands still, the drawing thread looks every 15 ms whether

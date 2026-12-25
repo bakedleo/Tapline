@@ -2,9 +2,11 @@
 //! (src/app/camview.rs there, MIT License, Copyright (c) 2026 Porchlight contributors). It comes up in its
 //! corner without taking the keyboard away from anybody. Who moves it or changes its size has it that way
 //! until it closes. The controls come with the mouse; this thread says what they look like, and whoever
-//! draws the picture draws them with it.
+//! draws the picture draws them with it. In its corner it stands in one stack with the popup windows of
+//! other apps ([`crate::stack`]).
 
 use crate::controls::Controls;
+use crate::mark::Mark;
 use crate::menu::{Entry, choose};
 use crate::monitors::{Monitor, find, monitors};
 use crate::overlay::{Button, Fonts, Scene};
@@ -12,6 +14,7 @@ use crate::place::{
     GAP, Look, has_same_shape, inside, keep_corner, keep_shape, long_side, position, shrink, size_of,
 };
 use crate::render::Overlay;
+use crate::stack::{self, Stack, Values, changed_message};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::mpsc::sync_channel;
@@ -39,9 +42,15 @@ const HIDE: u32 = WM_APP + 3;
 const LOOK_TIMER: usize = 1;
 const HOVER_TIMER: usize = 2;
 const FADE_TIMER: usize = 3;
+/// To look at the whole stack (an app may have ended without a word), and while the window slides in it.
+const STACK_TIMER: usize = 4;
+const SLIDE_TIMER: usize = 5;
 const LOOK_INTERVAL: u32 = 500;
 const HOVER_INTERVAL: u32 = 80;
 const FADE_INTERVAL: u32 = 15;
+const STACK_INTERVAL: u32 = 2000;
+const SLIDE_INTERVAL: u32 = 10;
+const SLIDE_TIME: Duration = Duration::from_millis(180);
 /// The controls go when the mouse rests for this long, or is somewhere else for a moment.
 const REST_TIME: Duration = Duration::from_millis(2600);
 const LEAVE_TIME: Duration = Duration::from_millis(400);
@@ -53,8 +62,8 @@ const VOLUME_TIME: Duration = Duration::from_millis(1500);
 const VOLUME_STEP: u32 = 5;
 /// When a phone changes the quality, its video ends and another one begins: it's the same window for people.
 const PAUSE: Duration = Duration::from_secs(4);
-/// In units of 1/96 inch: the edges for another size, the shorter side at least, and how near to its corner
-/// the window jumps there.
+/// In units of 1/96 inch: the edges for another size, the shorter side at least, and how near to its place in
+/// the middle of the screen the window jumps there.
 const GRIP: i32 = 7;
 const MIN_SIDE: i32 = 112;
 const NEAR: i32 = 32;
@@ -170,6 +179,14 @@ fn monitor_of<'a>(list: &'a [Monitor], rect: &RECT) -> Option<&'a Monitor> {
     list.iter().max_by_key(common).filter(|monitor| common(monitor) > 0).or_else(|| find(list, ""))
 }
 
+/// It moves to another place in the stack.
+#[derive(Clone, Copy)]
+struct Slide {
+    from: (i32, i32),
+    to: (i32, i32),
+    begin: Instant,
+}
+
 /// What the thread of the window knows. Windows calls back in the middle of its own functions, so nothing is
 /// borrowed during a call.
 struct Inner {
@@ -188,6 +205,18 @@ struct Inner {
     full: Cell<Option<RECT>>,
     /// where it was before somebody took it
     taken: Cell<Option<RECT>>,
+    /// and it got another size since then
+    is_resized: Cell<bool>,
+    /// its number in the stack; None: it isn't in one, or gets a new one
+    order: Cell<Option<u64>>,
+    /// what the others know of it
+    told: Cell<Option<Values>>,
+    /// the stack while somebody drags the window
+    target: RefCell<Option<Stack>>,
+    /// how large the window would be there
+    slot_size: Cell<Option<(i32, i32)>>,
+    mark: Mark,
+    slide: Cell<Option<Slide>>,
     /// we move it ourselves
     is_placing: Cell<bool>,
 
@@ -222,6 +251,13 @@ impl Inner {
             is_pinned: Cell::new(None),
             full: Cell::new(None),
             taken: Cell::new(None),
+            is_resized: Cell::new(false),
+            order: Cell::new(None),
+            told: Cell::new(None),
+            target: RefCell::new(None),
+            slot_size: Cell::new(None),
+            mark: Mark::default(),
+            slide: Cell::new(None),
             is_placing: Cell::new(false),
             fonts: OnceCell::new(),
             controls: RefCell::new(None),
@@ -253,6 +289,7 @@ impl Inner {
     }
 
     fn put(&self, window: HWND, (x, y): (i32, i32), (width, height): (i32, i32)) {
+        self.slide.set(None);
         self.is_placing.set(true);
         // (it may come to a screen with another scale, which would change its size once more)
         for _ in 0..2 {
@@ -270,24 +307,151 @@ impl Inner {
 
     /// The size for the picture on this screen, as somebody has made it or as the settings have it.
     fn wanted_size(&self, look: &Look, monitor: &Monitor) -> (i32, i32) {
-        let long = match self.long_side.get() {
+        self.size_for(look, monitor, self.long_side.get())
+    }
+
+    fn size_for(&self, look: &Look, monitor: &Monitor, long: i32) -> (i32, i32) {
+        let long = match long {
             0 => long_side(look, &monitor.work),
             long => long,
         };
         inside(self.picture.get(), long, &shrink(&monitor.work, GAP * monitor.dpi as i32 / 96))
     }
 
-    /// Into its corner.
+    /// Into its corner, where the stack begins, or to the middle.
     fn place(&self, window: HWND) {
+        // (nobody pulls it out of a hand)
+        if self.taken.get().is_some() {
+            return;
+        }
         let (look, list) = (self.look(), monitors());
         let Some(monitor) = find(&list, &look.monitor) else { return };
         let size = self.wanted_size(&look, monitor);
-        let gap = GAP * monitor.dpi as i32 / 96;
-        self.put(window, position(look.corner, size, &monitor.work, gap), size);
+        let Some(corner) = stack::Corner::of(look.corner) else {
+            self.leave_stack(window);
+            self.order.set(None);
+            let gap = GAP * monitor.dpi as i32 / 96;
+            if self.full.get().is_none() {
+                self.put(window, position(look.corner, size, &monitor.work, gap), size);
+            }
+            return;
+        };
+        let mut stack = Stack::look(corner, monitor, window);
+        let order = self.order.get().unwrap_or_else(|| stack.end());
+        self.order.set(Some(order));
+        // SAFETY: a call about our own window
+        if unsafe { IsWindowVisible(window) }.as_bool() {
+            let values = Values::new(order, corner, monitor, size);
+            if self.told.replace(Some(values)) != Some(values) {
+                stack::publish(window, &values);
+                // (somebody may have come at the same moment)
+                stack = Stack::look(corner, monitor, window);
+            }
+        }
+        if self.full.get().is_none() {
+            self.move_to(window, &stack.place(window, order, size));
+        }
+    }
+
+    /// The others get its place.
+    fn leave_stack(&self, window: HWND) {
+        if self.told.take().is_some() {
+            stack::withdraw(window);
+        }
+    }
+
+    /// To its place in the stack: it slides if it only changes its place.
+    fn move_to(&self, window: HWND, place: &RECT) {
+        let (before, to) = (rect_of(window), (place.left, place.top));
+        if before == *place {
+            self.slide.set(None);
+            return;
+        }
+        // SAFETY: a call about our own window
+        let is_visible = unsafe { IsWindowVisible(window) }.as_bool();
+        if !is_visible || size_of(&before) != size_of(place) || !has_animations() {
+            return self.put(window, to, size_of(place));
+        }
+        if self.slide.get().is_none_or(|slide| slide.to != to) {
+            self.slide.set(Some(Slide { from: (before.left, before.top), to, begin: Instant::now() }));
+            // SAFETY: a call about our own window
+            unsafe { SetTimer(Some(window), SLIDE_TIMER, SLIDE_INTERVAL, None) };
+        }
+    }
+
+    fn slide(&self, window: HWND) {
+        let slide = self.slide.get();
+        let part = slide.map_or(1., |slide| slide.begin.elapsed().div_duration_f64(SLIDE_TIME).min(1.));
+        if part >= 1. {
+            // SAFETY: a call about our own window
+            let _ = unsafe { KillTimer(Some(window), SLIDE_TIMER) };
+        }
+        let Some(Slide { from, to, .. }) = slide else { return };
+        // (fast at first)
+        let way = 1. - (1. - part).powi(3);
+        let between = |from: i32, to: i32| from + (f64::from(to - from) * way).round() as i32;
+        if part >= 1. {
+            self.slide.set(None);
+        }
+        self.is_placing.set(true);
+        // SAFETY: a call about our own window
+        let _ = unsafe {
+            let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOSIZE;
+            SetWindowPos(window, None, between(from.0, to.0), between(from.1, to.1), 0, 0, flags)
+        };
+        self.is_placing.set(false);
+    }
+
+    /// Something in a stack is new, or time has passed.
+    fn stack_changed(&self, window: HWND) {
+        // SAFETY: a call about our own window
+        if !unsafe { IsWindowVisible(window) }.as_bool() {
+            return;
+        }
+        if self.taken.get().is_some() {
+            self.find_target(window);
+        } else if self.told.get().is_some() {
+            self.place(window);
+        }
+    }
+
+    // --- dragging it out of the stack, and back ---
+
+    /// The stack it could be dropped in.
+    fn find_target(&self, window: HWND) {
+        let (look, list) = (self.look(), monitors());
+        let corner = stack::Corner::of(look.corner).filter(|_| self.full.get().is_none());
+        let monitor = find(&list, &look.monitor);
+        let target = corner.zip(monitor).map(|(corner, monitor)| Stack::look(corner, monitor, window));
+        self.target.replace(target);
+    }
+
+    /// Its size in the stack: from somewhere else it comes back as the settings have it.
+    fn size_in_stack(&self) -> Option<(i32, i32)> {
+        let (look, list) = (self.look(), monitors());
+        let long_side = if self.is_moved.get() { 0 } else { self.long_side.get() };
+        Some(self.size_for(&look, find(&list, &look.monitor)?, long_side))
+    }
+
+    /// Shows where it would go from here.
+    fn dragged(&self, window: HWND, rect: &RECT) {
+        let target = self.target.borrow();
+        let slot =
+            target.as_ref().zip(self.slot_size.get()).and_then(|(stack, size)| stack.drop_slot(rect, size));
+        match slot {
+            Some((_, place)) => {
+                let accent = self.look.borrow().colors.accent;
+                self.mark.show(place, window, accent, dpi_of(window) as u32);
+            }
+            None => self.mark.hide(),
+        }
     }
 
     /// The picture has another shape, for example because the phone was turned.
     fn reshape(&self, window: HWND) {
+        if self.taken.get().is_some() {
+            self.slot_size.set(self.size_in_stack());
+        }
         if !self.is_moved.get() {
             return self.place(window);
         }
@@ -357,7 +521,9 @@ impl Inner {
         let before = self.picture.replace(picture);
         // SAFETY: a call about our own window
         if unsafe { IsWindowVisible(window) }.as_bool() {
-            if self.full.get().is_none() && !has_same_shape(before, picture) {
+            // (in full screen the others have to know what it will be afterwards)
+            let is_there = self.full.get().is_none() || !self.is_moved.get();
+            if is_there && !has_same_shape(before, picture) {
                 self.reshape(window);
             }
             return;
@@ -395,11 +561,17 @@ impl Inner {
             let level = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0;
             SetWindowLongPtrW(window, GWL_EXSTYLE, (style.0 | level) as isize);
             let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+            SetTimer(Some(window), STACK_TIMER, STACK_INTERVAL, None);
+        }
+        // (only now the others see it)
+        if !self.is_moved.get() {
+            self.place(window);
         }
     }
 
     fn forget(&self, window: HWND) {
         self.is_moved.set(false);
+        self.order.set(None);
         self.long_side.set(0);
         self.is_pinned.set(None);
         if self.full.take().is_some() {
@@ -409,9 +581,13 @@ impl Inner {
     }
 
     fn hide(&self, window: HWND) {
+        // (it keeps its number: with another quality it comes back to the same place)
+        self.leave_stack(window);
+        self.mark.hide();
+        self.slide.set(None);
         // SAFETY: calls about our own window
         unsafe {
-            for timer in [LOOK_TIMER, HOVER_TIMER, FADE_TIMER] {
+            for timer in [LOOK_TIMER, HOVER_TIMER, FADE_TIMER, STACK_TIMER, SLIDE_TIMER] {
                 let _ = KillTimer(Some(window), timer);
             }
             let _ = ShowWindow(window, SW_HIDE);
@@ -459,6 +635,11 @@ impl Inner {
             self.publish(window);
         }
         if self.full.get().is_some() {
+            // (its place in the stack is another one already)
+            if is_place && !self.is_moved.get() {
+                self.long_side.set(0);
+                self.place(window);
+            }
             return;
         }
         if is_place {
@@ -472,8 +653,9 @@ impl Inner {
 
     /// The same place, with another level.
     fn stay(&self, window: HWND) {
-        let rect = rect_of(window);
+        let (rect, slide) = (rect_of(window), self.slide.get());
         self.put(window, (rect.left, rect.top), size_of(&rect));
+        self.slide.set(slide);
     }
 
     // --- the controls ---
@@ -600,6 +782,8 @@ impl Inner {
             }
             Button::BackToCorner => {
                 self.is_moved.set(false);
+                self.order.set(None);
+                self.long_side.set(0);
                 self.place(window);
             }
             Button::FullScreen => self.toggle_full_screen(window),
@@ -647,7 +831,9 @@ impl Inner {
         if !is_full {
             buttons.push((Button::OnTop, "Always on top", self.is_on_top()));
             if self.is_moved.get() {
-                buttons.push((Button::BackToCorner, "Back to its corner", false));
+                let is_stack = stack::Corner::of(self.look.borrow().corner).is_some();
+                let text = if is_stack { "Back to stack" } else { "Back to its place" };
+                buttons.push((Button::BackToCorner, text, false));
             }
         }
         buttons.push((Button::FullScreen, size, false));
@@ -748,25 +934,54 @@ impl Inner {
         }
     }
 
-    /// Somebody has let go of it. Near its corner it goes back there.
+    /// Somebody takes it, to move it or to change its size.
+    fn grasped(&self, window: HWND) {
+        // (also in the middle of a slide)
+        self.slide.set(None);
+        self.taken.set(Some(rect_of(window)));
+        self.is_resized.set(false);
+        self.slot_size.set(self.size_in_stack());
+        self.find_target(window);
+    }
+
+    /// Somebody has let go of it. Near a place in the stack it goes there, else it stays where it is.
     fn released(&self, window: HWND) {
+        self.mark.hide();
         let (Some(before), after) = (self.taken.take(), rect_of(window)) else { return };
-        if before == after {
-            return;
-        }
-        let size = size_of(&after);
-        if size_of(&before) != size {
+        let (target, slot_size) = (self.target.take(), self.slot_size.take());
+        if self.is_resized.replace(false) {
+            let size = size_of(&after);
             self.long_side.set(size.0.max(size.1));
+        } else if before != after {
+            let (look, list) = (self.look(), monitors());
+            if stack::Corner::of(look.corner).is_some() {
+                let old = self.order.get().filter(|_| !self.is_moved.get());
+                let slot = target.zip(slot_size).and_then(|(stack, size)| {
+                    let (at, _) = stack.drop_slot(&after, size)?;
+                    Some((stack.order_at(at, old), size))
+                });
+                if let Some((order, (width, height))) = slot {
+                    self.order.set(Some(order));
+                    let is_own_size = !self.is_moved.get() && self.long_side.get() != 0;
+                    self.long_side.set(if is_own_size { width.max(height) } else { 0 });
+                } else {
+                    self.order.set(None);
+                    self.leave_stack(window);
+                }
+                self.is_moved.set(slot.is_none());
+            } else {
+                let home = find(&list, &look.monitor).map(|monitor| {
+                    let scale = monitor.dpi as i32;
+                    let gap = GAP * scale / 96;
+                    (position(look.corner, size_of(&after), &monitor.work, gap), NEAR * scale / 96)
+                });
+                self.is_moved.set(!home.is_some_and(|((x, y), near)| {
+                    (x - after.left).abs() <= near && (y - after.top).abs() <= near
+                }));
+            }
         }
-        let (look, list) = (self.look(), monitors());
-        let home = find(&list, &look.monitor).map(|monitor| {
-            let scale = monitor.dpi as i32;
-            (position(look.corner, size, &monitor.work, GAP * scale / 96), NEAR * scale / 96)
-        });
-        let is_near = home
-            .is_some_and(|((x, y), near)| (x - after.left).abs() <= near && (y - after.top).abs() <= near);
-        self.is_moved.set(!is_near);
-        if is_near {
+        // (the others may have moved meanwhile)
+        if !self.is_moved.get() {
             self.place(window);
         }
         self.wake(window);
@@ -779,6 +994,10 @@ impl Inner {
         // (for the messages of the mouse)
         let place = (l.0 as i16 as i32, (l.0 >> 16) as i16 as i32);
         match message {
+            _ if message == changed_message() && message != 0 => {
+                self.stack_changed(window);
+                DONE
+            }
             WM_SIZE => {
                 let size = l.0 as u64;
                 self.shared.size.store(pack((size as u32 & 0xFFFF, size as u32 >> 16)), Release);
@@ -840,14 +1059,22 @@ impl Inner {
             }
             WM_KEYDOWN if self.key(window, w.0 as u16) => DONE,
             WM_ENTERSIZEMOVE => {
-                self.taken.set(Some(rect_of(window)));
+                self.grasped(window);
                 DONE
+            }
+            WM_MOVING => {
+                // SAFETY: with this message it's the place where the window goes
+                if let Some(rect) = unsafe { (l.0 as *const RECT).as_ref() } {
+                    self.dragged(window, rect);
+                }
+                None
             }
             WM_EXITSIZEMOVE => {
                 self.released(window);
                 DONE
             }
             WM_SIZING => {
+                self.is_resized.set(true);
                 // SAFETY: with this message it's the place for the new edges
                 if let Some(rect) = unsafe { (l.0 as *mut RECT).as_mut() } {
                     let picture = self.picture.get();
@@ -884,6 +1111,14 @@ impl Inner {
                 }
                 DONE
             }
+            WM_TIMER if w.0 == STACK_TIMER => {
+                self.stack_changed(window);
+                DONE
+            }
+            WM_TIMER if w.0 == SLIDE_TIMER => {
+                self.slide(window);
+                DONE
+            }
             WM_TIMER if w.0 == HOVER_TIMER => {
                 self.hover(window);
                 DONE
@@ -909,6 +1144,9 @@ extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -
         match message {
             WM_ERASEBKGND => return LRESULT(1),
             END => {
+                if let Some(inner) = inner {
+                    inner.leave_stack(window);
+                }
                 let _ = DestroyWindow(window);
                 return LRESULT(0);
             }
