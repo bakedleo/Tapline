@@ -1,4 +1,7 @@
 fn main() {
+    // Windows N doesn't have this one: it's only loaded for a video, so that everything else works there
+    println!("cargo:rustc-link-arg-bins=/DELAYLOAD:mfplat.dll");
+    println!("cargo:rustc-link-arg-bins=delayimp.lib");
     let config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
     slint_build::compile_with_config("ui/app.slint", config).expect("the user interface compiles");
     let is_release = std::env::var_os("CARGO_FEATURE_UPDATES").is_some();
