@@ -90,9 +90,12 @@ impl App {
                 // (here: the service may have told otherwise meanwhile)
                 self.flyout.set_video("screen".into());
                 self.flyout.set_video_hidden(true);
+                self.flyout.set_has_song(true);
                 save(self.flyout.window(), &name("flyout"));
                 save(self.mini.window(), &name("mini"));
                 save(self.popup.window(), &name("popup"));
+                self.flyout.set_has_song(false);
+                save(self.flyout.window(), &name("flyout-video"));
                 self.example(false);
                 self.flyout.set_running(false);
                 let mut settings = self.settings.borrow_mut();

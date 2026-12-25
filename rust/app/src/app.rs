@@ -1313,6 +1313,7 @@ impl App {
             flyout.set_running(connected);
             flyout.set_video(playing.video.as_str().into());
             flyout.set_video_hidden(playing.is_video_hidden);
+            flyout.set_has_song(!playing.title.is_empty());
             flyout.set_starting(self.starting.get());
             flyout.set_length_text(format_time(playing.duration_ms).into());
             flyout.set_speakers(if volume <= MUTE { -31.0 } else { volume.clamp(-30.0, 0.0) as f32 });

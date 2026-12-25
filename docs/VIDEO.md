@@ -109,8 +109,18 @@ next window begins with the sound on. As with the volume of the phone, what OBS 
 **Closing it** (button, menu, Ctrl+W, Alt+F4) ends what is shown, unless a source in OBS takes the pictures: then the window
 only goes away, and the button says so. It stays away for this session, which is one mirrored screen or one play queue of an app with
 all its videos and changes of quality; the next one has its window again. Ten seconds after the last look
-of OBS a session without a window ends. The popup of the tray icon has "Show window" and "Stop video" meanwhile
-(`video.show` and `video.stop` of the service).
+of OBS a session without a window that somebody has closed ends. The popup of the tray icon has "Show video" and "Stop video" meanwhile
+(`video.show` and `video.stop` of the service): right under the song, or in its place if there is none, also with
+"OBS only".
+
+**The phone** has to notice it, too. A mirrored screen that somebody ends here (the window, "Stop video", or OBS as
+above) ends with its whole connection: the receiver closes picture, sound, event channel and control connection, as
+if it had been switched off (`engine/src/video/ending.rs`). A video of an app is told as stopped, and its connection
+stays; but if the phone mirrors its screen as well, that ends, too: else it would go back to it, and the
+window would open again. What takes the window from something else, or a video program that fails, ends nothing more
+than before. The log says who ended it (`MIRRORING: ended here`), and if the phone is back within 5 seconds.
+For this the program sends two messages: `Gone` and a status with `Closed` mean that somebody has closed it, one of them
+alone that it isn't shown any more.
 
 ## Video in OBS
 
