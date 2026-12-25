@@ -57,6 +57,11 @@ impl Clock {
         due.unwrap_or(self.at)
     }
 
+    /// So long before it's due a frame is decoded. (For another speed some of the sound after it is needed.)
+    fn lead(&self) -> Duration {
+        if self.rate == 1. { LEAD } else { LEAD + Duration::from_secs_f64(0.06 / self.rate.max(0.1)) }
+    }
+
     fn time_at(&self, now: Instant) -> i64 {
         let passed = now.saturating_duration_since(self.at).as_secs_f64();
         self.time + (passed * self.rate * 1e6) as i64
@@ -216,6 +221,10 @@ impl Run {
             let early = (early as usize * 2).min(samples.len());
             samples.drain(..early);
             time += length(early);
+            // (all of it is before the beginning)
+            if samples.is_empty() {
+                continue;
+            }
             if self.rate != 1. {
                 let stretch = self.stretch.get_or_insert_with(|| Stretch::new(rate, self.rate, time));
                 (time, samples) = stretch.put(&samples);
@@ -279,14 +288,16 @@ fn run(shared: &Shared, sink: &Sink, log: &Log) -> Result<()> {
             let is_wrong = current.as_ref().is_some_and(|run| {
                 run.rate != clock.rate
                     || run.next.max(run.from) < here - JUMP
-                    || clock.due(run.next) > now + LEAD + AHEAD
+                    || clock.due(run.next) > now + clock.lead() + AHEAD
             });
             if is_wrong {
                 current = None;
                 sink(Sound::Flush);
                 break;
             }
-            let Some(frame) = next.take().filter(|frame| clock.due(frame.time) < now + LEAD) else { break };
+            let Some(frame) = next.take().filter(|frame| clock.due(frame.time) < now + clock.lead()) else {
+                break;
+            };
             // (after a gap the decoder begins anew)
             let is_new = current
                 .as_ref()
@@ -346,9 +357,7 @@ fn failed(text: &str) -> Error {
 
 impl Decoder {
     fn new(frame: &[u8]) -> Result<Self> {
-        const RATES: [u32; 13] =
-            [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
-        let rate = *RATES.get(usize::from(frame[2] >> 2 & 15)).ok_or_else(|| failed("a rate of its own"))?;
+        let rate = *parts::RATES.get(usize::from(frame[2] >> 2 & 15)).ok_or_else(|| failed("a rate of its own"))?;
         let channels = match (frame[2] & 1) << 2 | frame[3] >> 6 {
             0 => return Err(failed("channels of its own")),
             7 => 8,
@@ -549,5 +558,114 @@ impl Stretch {
         self.next -= unused as f64;
         self.last = self.last.map(|last| last - unused);
         (begin, out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_media::{SOUND_RATE, packed_sound, sound, tones};
+
+    /// In units of a second / 90000, as the parts have it.
+    const BEGIN: u64 = 900_000;
+    const BEGIN_MICROS: i64 = 10_000_000;
+
+    #[derive(Default)]
+    struct Heard {
+        /// when each tone begins
+        tones: Vec<Instant>,
+        quiet: u32,
+        flushes: u32,
+        /// what came after its time
+        late: u32,
+    }
+
+    /// A copy with some seconds of tones, one at the beginning of each second.
+    fn copy() -> (Copy, Arc<Mutex<Heard>>) {
+        let _libraries = Libraries::start().unwrap();
+        let frames = sound(&tones(6, 880.)).unwrap();
+        let heard = Arc::new(Mutex::new(Heard { quiet: SOUND_RATE, ..Heard::default() }));
+        let sink: Sink = Arc::new({
+            let heard = heard.clone();
+            move |sound| {
+                let mut heard = heard.lock().unwrap();
+                let Sound::Samples { due, rate, samples } = sound else {
+                    heard.flushes += 1;
+                    return;
+                };
+                heard.late += u32::from(due < Instant::now());
+                for (i, frame) in samples.chunks(2).enumerate() {
+                    if frame[0].abs() > 0.12 {
+                        if heard.quiet > rate / 10 {
+                            heard.tones.push(due + Duration::from_secs_f64(i as f64 / f64::from(rate)));
+                        }
+                        heard.quiet = 0;
+                    } else {
+                        heard.quiet += 1;
+                    }
+                }
+            }
+        });
+        let copy = Copy::new(sink, Arc::new(|_| {})).unwrap();
+        copy.part(0, &packed_sound(&frames, BEGIN));
+        (copy, heard)
+    }
+
+    /// Plays from here, and gives how far the first tone is from its time, in milliseconds.
+    fn first_tone(rate: f64) -> f64 {
+        let (copy, heard) = copy();
+        let clock = Clock { time: BEGIN_MICROS + 1_600_000, at: Instant::now(), rate };
+        copy.set_clock(Some(clock));
+        let end = Instant::now() + Duration::from_secs(20);
+        while heard.lock().unwrap().tones.is_empty() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (tone, wanted) = (heard.lock().unwrap().tones[0], clock.due(BEGIN_MICROS + 2_000_000));
+        tone.saturating_duration_since(wanted).as_secs_f64() * 1e3
+            - wanted.saturating_duration_since(tone).as_secs_f64() * 1e3
+    }
+
+    #[test]
+    fn a_tone_comes_in_time() {
+        let distance = first_tone(1.);
+        assert!(distance.abs() < 5., "{distance} ms");
+    }
+
+    #[test]
+    fn at_other_speeds() {
+        for rate in [0.5, 1.5, 2.] {
+            let distance = first_tone(rate);
+            assert!(distance.abs() < 45., "{distance} ms at {rate}");
+        }
+    }
+
+    #[test]
+    fn a_pause_and_a_jump() {
+        let (copy, heard) = copy();
+        copy.set_clock(Some(Clock { time: BEGIN_MICROS + 200_000, at: Instant::now(), rate: 1. }));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(heard.lock().unwrap().flushes, 0);
+        // what was given isn't heard, and nothing more comes
+        copy.set_clock(None);
+        std::thread::sleep(Duration::from_millis(1500));
+        {
+            let heard = heard.lock().unwrap();
+            assert_eq!((heard.flushes, heard.tones.len()), (1, 0));
+        }
+        let clock = Clock { time: BEGIN_MICROS + 3_800_000, at: Instant::now(), rate: 1. };
+        copy.set_clock(Some(clock));
+        std::thread::sleep(Duration::from_millis(100));
+        let clock = Clock { time: BEGIN_MICROS + 2_700_000, at: Instant::now(), rate: 1. };
+        copy.set_clock(Some(clock));
+        std::thread::sleep(Duration::from_millis(1200));
+        drop(copy);
+        let heard = heard.lock().unwrap();
+        let last = heard.tones.last().unwrap();
+        let wanted = clock.due(BEGIN_MICROS + 3_000_000);
+        assert!(
+            last.saturating_duration_since(wanted) + wanted.saturating_duration_since(*last)
+                < Duration::from_millis(5)
+        );
+        assert!(heard.flushes >= 3);
     }
 }

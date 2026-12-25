@@ -34,6 +34,8 @@ namespace
     /// A time further away than this is wrong.
     constexpr int64_t kMaxDistance = 2 * kSecond;
     constexpr int kMaxFailures = 5;
+    /// When a phone changes the quality, its video ends and another one begins: the last picture stays so long.
+    constexpr int64_t kBreak = kSecond;
 
     enum class State { Missing, Idle, Other, Playing };
 
@@ -75,6 +77,7 @@ namespace
         uint32_t copyWidth = 0, copyHeight = 0;
         int copyWay = -1;
         int64_t lastSeq = -1;
+        int64_t lastPlaying = 0;
         bool visible = false;
         volatile LONG state = static_cast<LONG>(State::Missing);
         volatile LONG shownWay = TAPLINE_VIDEO_TEXTURES;
@@ -269,8 +272,10 @@ namespace
             wanted = v->wanted;
         }
         const auto rest = [&](State state) {
-            v->visible = false;
             ForgetRing(v);
+            if (state == State::Idle && v->visible && now - v->lastPlaying < kBreak)
+                return;
+            v->visible = false;
             v->failures = 0;
             ::InterlockedExchange(&v->state, static_cast<LONG>(state));
         };
@@ -371,6 +376,7 @@ namespace
             else if (taken == Taken::Failed && way == TAPLINE_VIDEO_TEXTURES && ++v->failures == kMaxFailures)
                 blog(LOG_WARNING, LOG_PREFIX "the shared textures can't be opened");
         }
+        v->lastPlaying = now;
         ::InterlockedExchange(&v->state, static_cast<LONG>(State::Playing));
     }
 

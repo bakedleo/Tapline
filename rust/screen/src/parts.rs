@@ -10,7 +10,7 @@ const MAX_FRAME: usize = 8191;
 const MAX_FRAMES: usize = 100_000;
 const MAX_STREAMS: usize = 64;
 const PACKET: usize = 188;
-const RATES: [u32; 13] =
+pub const RATES: [u32; 13] =
     [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
 /// Samples in a frame, before the tricks of HE-AAC.
 const FRAME_SAMPLES: i64 = 1024;

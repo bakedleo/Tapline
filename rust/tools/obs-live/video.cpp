@@ -118,8 +118,8 @@ int main(int argc, char** argv)
                 sum = sum * 31 + dots[i];
             changed += sum != check;
             check = sum;
-            const uint32_t dot = dots[static_cast<size_t>(ph / 4) * pw + pw / 2];
-            const bool isBright = (dot & 0xFF) > 220 && (dot >> 8 & 0xFF) > 220 && (dot >> 16 & 0xFF) > 220;
+            const uint32_t dot = dots[static_cast<size_t>(ph * 3 / 10) * pw + pw / 2];
+            const bool isBright = (dot & 0xFF) > 200 && (dot >> 8 & 0xFF) > 200 && (dot >> 16 & 0xFF) > 200;
             if (isBright && !wasBright)
                 flashes.push_back(time);
             wasBright = isBright;
