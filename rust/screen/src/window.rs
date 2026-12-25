@@ -6,6 +6,7 @@
 //! other apps ([`crate::stack`]).
 
 use crate::controls::Controls;
+use crate::hold::Hold;
 use crate::mark::Mark;
 use crate::menu::{Entry, choose};
 use crate::monitors::{Monitor, find, monitors};
@@ -201,6 +202,13 @@ fn mouse() -> (i32, i32) {
     (place.x, place.y)
 }
 
+/// Where on the screen the mouse was at the message that is handled now.
+fn message_place() -> (i32, i32) {
+    // SAFETY: a call without requirements
+    let place = unsafe { GetMessagePos() };
+    (place as i16 as i32, (place >> 16) as i16 as i32)
+}
+
 /// Whether the mouse is over the window, and not over another one in front of it.
 fn is_over(window: HWND, (x, y): (i32, i32)) -> bool {
     // SAFETY: a call with a valid place
@@ -282,8 +290,9 @@ struct Inner {
     last_over: Cell<Instant>,
     hot: Cell<Option<Button>>,
     pressed: Cell<Option<Button>>,
-    /// where the left button went down on the picture
-    grabbed: Cell<Option<(i32, i32)>>,
+    hold: Hold,
+    /// the picture has got another shape meanwhile
+    is_shape_late: Cell<bool>,
     volume_until: Cell<Option<Instant>>,
     is_menu_open: Cell<bool>,
 }
@@ -319,7 +328,8 @@ impl Inner {
             last_over: Cell::new(now),
             hot: Cell::new(None),
             pressed: Cell::new(None),
-            grabbed: Cell::new(None),
+            hold: Hold::default(),
+            is_shape_late: Cell::new(false),
             volume_until: Cell::new(None),
             is_menu_open: Cell::new(false),
         }
@@ -371,7 +381,7 @@ impl Inner {
     /// Into its corner, where the stack begins, or to the middle.
     fn place(&self, window: HWND) {
         // (nobody pulls it out of a hand)
-        if self.taken.get().is_some() {
+        if self.hold.is_held() {
             return;
         }
         let (look, list) = (self.look(), monitors());
@@ -458,10 +468,24 @@ impl Inner {
         if !unsafe { IsWindowVisible(window) }.as_bool() {
             return;
         }
-        if self.taken.get().is_some() {
+        if self.hold.is_dragged() {
             self.find_target(window);
         } else if self.told.get().is_some() {
             self.place(window);
+        }
+    }
+
+    /// Nobody holds it any more: what had to wait meanwhile.
+    fn settle(&self, window: HWND) {
+        // SAFETY: a call about our own window
+        if !unsafe { IsWindowVisible(window) }.as_bool() {
+            return;
+        }
+        let is_shape_late = self.is_shape_late.take();
+        if !self.is_moved.get() {
+            self.place(window);
+        } else if is_shape_late && self.full.get().is_none() {
+            self.reshape(window);
         }
     }
 
@@ -504,6 +528,10 @@ impl Inner {
         }
         if !self.is_moved.get() {
             return self.place(window);
+        }
+        self.is_shape_late.set(self.hold.is_held());
+        if self.hold.is_held() {
+            return;
         }
         let (look, list, before) = (self.look(), monitors(), rect_of(window));
         let Some(monitor) = monitor_of(&list, &before) else { return };
@@ -646,7 +674,7 @@ impl Inner {
         self.opacity.set(0.);
         self.hot.set(None);
         self.pressed.set(None);
-        self.grabbed.set(None);
+        self.hold.end_press();
         self.volume_until.set(None);
         self.publish(window);
     }
@@ -806,7 +834,7 @@ impl Inner {
         } else if self.pressed.get().is_none() {
             self.set_hot(window, None);
         }
-        let is_busy = self.pressed.get().is_some() || self.taken.get().is_some() || self.is_menu_open.get();
+        let is_busy = self.hold.is_held() || self.is_menu_open.get();
         let is_near = now.saturating_duration_since(self.last_over.get()) < LEAVE_TIME;
         let is_resting = now.saturating_duration_since(self.last_move.get()) >= REST_TIME;
         let is_volume = self.volume_until.get().is_some_and(|end| now < end);
@@ -928,32 +956,33 @@ impl Inner {
     // --- the mouse ---
 
     fn mouse_moved(&self, window: HWND, place: (i32, i32)) {
-        if let Some(from) = self.grabbed.get() {
-            // SAFETY: calls without requirements
-            let far = unsafe { (GetSystemMetrics(SM_CXDRAG).max(3), GetSystemMetrics(SM_CYDRAG).max(3)) };
-            if (place.0 - from.0).abs() > far.0 || (place.1 - from.1).abs() > far.1 {
-                self.grabbed.set(None);
-                // Windows moves it from now on, as if it was taken at its title
-                // SAFETY: calls about our own window; nothing is borrowed
-                unsafe {
-                    let _ = ReleaseCapture();
-                    SendMessageW(
-                        window,
-                        WM_SYSCOMMAND,
-                        Some(WPARAM(SC_MOVE as usize | HTCAPTION as usize)),
-                        Some(LPARAM(0)),
-                    );
-                }
-            }
+        if !self.hold.is_held() || self.pressed.get().is_some() {
+            return self.set_hot(window, self.button_at(place));
+        }
+        // SAFETY: calls without requirements
+        let far = unsafe { (GetSystemMetrics(SM_CXDRAG).max(3), GetSystemMetrics(SM_CYDRAG).max(3)) };
+        if !self.hold.is_pulled(message_place(), far) {
             return;
         }
-        self.set_hot(window, self.button_at(place));
+        // Windows moves it from now on, as if it was taken at its title
+        // SAFETY: calls about our own window; nothing is borrowed
+        unsafe {
+            let _ = ReleaseCapture();
+            let what = WPARAM(SC_MOVE as usize | HTCAPTION as usize);
+            SendMessageW(window, WM_SYSCOMMAND, Some(what), Some(LPARAM(0)));
+        }
+        // (if Windows didn't begin at all)
+        if self.hold.let_go() {
+            self.settle(window);
+        }
     }
 
     fn mouse_down(&self, window: HWND, place: (i32, i32)) {
         let button = self.button_at(place);
         self.pressed.set(button);
-        self.grabbed.set((button.is_none() && self.full.get().is_none()).then_some(place));
+        // (also in the middle of a slide: it stays where the pointer has it)
+        self.slide.set(None);
+        self.hold.press((button.is_none() && self.full.get().is_none()).then(message_place));
         // SAFETY: a call about our own window
         unsafe { SetCapture(window) };
         self.publish(window);
@@ -961,13 +990,14 @@ impl Inner {
 
     fn mouse_up(&self, window: HWND, place: (i32, i32)) {
         let pressed = self.pressed.take();
-        self.grabbed.set(None);
+        self.hold.end_press();
         // SAFETY: a call without requirements
         let _ = unsafe { ReleaseCapture() };
         match pressed.filter(|button| self.button_at(place) == Some(*button)) {
             Some(button) => self.act(window, button),
             None => self.publish(window),
         }
+        self.settle(window);
     }
 
     /// The edges are for another size.
@@ -1005,6 +1035,7 @@ impl Inner {
     fn grasped(&self, window: HWND) {
         // (also in the middle of a slide)
         self.slide.set(None);
+        self.hold.grasp();
         self.taken.set(Some(rect_of(window)));
         self.is_resized.set(false);
         self.slot_size.set(self.size_in_stack());
@@ -1014,6 +1045,7 @@ impl Inner {
     /// Somebody has let go of it. Near a place in the stack it goes there, else it stays where it is.
     fn released(&self, window: HWND) {
         self.mark.hide();
+        self.hold.let_go();
         let (Some(before), after) = (self.taken.take(), rect_of(window)) else { return };
         let (target, slot_size) = (self.target.take(), self.slot_size.take());
         if self.is_resized.replace(false) {
@@ -1048,9 +1080,7 @@ impl Inner {
             }
         }
         // (the others may have moved meanwhile)
-        if !self.is_moved.get() {
-            self.place(window);
-        }
+        self.settle(window);
         self.wake(window);
     }
 
@@ -1119,7 +1149,9 @@ impl Inner {
             }
             WM_CAPTURECHANGED => {
                 self.pressed.set(None);
-                self.grabbed.set(None);
+                if self.hold.end_press() {
+                    self.settle(window);
+                }
                 DONE
             }
             // (after the right button, or a key: then there is no place)

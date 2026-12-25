@@ -7,6 +7,7 @@ pub mod bars;
 pub mod bitstream;
 mod controls;
 pub mod decoder;
+pub mod hold;
 mod mark;
 mod menu;
 pub mod monitors;

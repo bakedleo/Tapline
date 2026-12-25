@@ -78,6 +78,10 @@ public static class T {
     odd = CreateWindowEx(0x08000080, "Static", "", 0x90000000, 40, 40, 90, 60, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
     var n = new[] { "Order", "Corner", "Monitor", "Size", "Version" };
     for (int i = 0; i < 5; i++) if (v[i] != 0) SetProp(odd, "PopupStack." + n[i], (IntPtr)unchecked((long)v[i])); }
+  [StructLayout(LayoutKind.Sequential)] struct GTI { public int cb, flags; public IntPtr active, focus, capture, menu, move, caret; public RECT rc; }
+  [DllImport("user32")] static extern bool GetGUIThreadInfo(uint t, ref GTI i);
+  // whether Windows moves the window now, or changes its size
+  public static bool Dragging(long h) { int p; var i = new GTI { cb = Marshal.SizeOf(typeof(GTI)) }; return GetGUIThreadInfo(GetWindowThreadProcessId((IntPtr)h, out p), ref i) && (i.flags & 2) != 0; }
   public static bool Over(long h, int x, int y) { return (long)GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2) == h; }
   public static string ClassAt(int x, int y) { var s = new StringBuilder(99); GetClassName(GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2), s, 99); return s.ToString(); }
   static IntPtr bar;
@@ -155,6 +159,18 @@ function Drag([long]$h, [int]$x, [int]$y, [scriptblock]$held) {
     [void][T]::SetCursorPos($cx - 6, $cy); Start-Sleep -Milliseconds 60
     try { Glide ($x + $cx - $w.X) ($y + $cy - $w.Y); if ($held) { & $held } } finally { Release }
 }
+# what is held stays where it is for $ms milliseconds; else: when it moved, from where to where, and whether the drag had begun
+function Stays([string]$what, [int]$ms = 1000, [string]$from = (Win $h).Rect) {
+    $t = [Diagnostics.Stopwatch]::StartNew(); $begun = [T]::Dragging($h)
+    do {
+        $now = (Win $h).Rect
+        if ($now -ne $from) {
+            Start-Sleep -Milliseconds 300
+            return Fail "${what}: moved from $from to $now after $($t.ElapsedMilliseconds) ms, then to $((Win $h).Rect); drag begun: $begun, now $([T]::Dragging($h)); $(Get-Date -Format HH:mm:ss.fff)"
+        }
+        Start-Sleep -Milliseconds 5
+    } while ($t.ElapsedMilliseconds -lt $ms)
+}
 function Outline { [T]::All() | Where-Object { $_.Pid -eq $script:ours.Id -and $_.Cls -eq "TaplineSlot" } }
 function Scenario([string]$name, [scriptblock]$body) {
     if ($Only -and $name -notmatch $Only) { return }
@@ -224,10 +240,47 @@ Scenario "hardly moved while the stack changes" {
     Press $h ($w.X + 300) ($w.Y + 150)
     try {
         Glide ($w.X + 270) ($w.Y + 150); Glide ($w.X + 298) ($w.Y + 150)
-        [void](Peer "close $($b.N)"); Start-Sleep 1
-        Expect ([math]::Abs((Win $h).Y - $w.Y) -le 6) "the held window moved"
+        $r = (Win $h).Rect; [void](Peer "close $($b.N)"); Stays "hardly moved" 1000 $r
     } finally { Release }
     [void](Settled "let go" 3 0 1)
+}
+Scenario "pressed while the stack changes" {
+    Start-Both; Ours "corner 2"; [void](Peer "corner 2")
+    foreach ($what in "closes", "gets smaller", "gets larger") {
+        $b = Open-Peer; Show 1920 1080 ($what -replace " "); [void](Settled "opened" 3 0 2); $w = Win $h
+        Press $h ($w.X + 300) ($w.Y + 150)
+        try {
+            Expect (-not [T]::Dragging($h)) "a press alone has begun a drag"
+            [void](Peer $(switch ($what) { "closes" { "close $($b.N)" } "gets smaller" { "size $($b.N) 480 150" } default { "size $($b.N) 480 400" } }))
+            # (longer than the look at the whole stack every 2 seconds)
+            Stays "pressed, the peer's $what" 2500 $w.Rect
+            Expect (-not [T]::Dragging($h)) "a drag nobody made"
+        } finally { Release }
+        [void](Settled "let go, the peer's $what" 3 0 $(if ($what -eq "closes") { 1 } else { 2 }))
+        Expect ((Win $h).Ver -ne 0) "it left the stack"; Expect ((Win $h).Y -ne $w.Y) "it didn't go to its new place"
+        Ours "hide"; if ($what -ne "closes") { [void](Peer "close $($b.N)") }; [void](Settled "ended" 3 0 0)
+    }
+}
+Scenario "pressed in the middle of a slide" {
+    Start-Both; Ours "corner 2"; [void](Peer "corner 2"); $caught = 0
+    foreach ($round in 1..6) {
+        $b = Open-Peer; Ours "hide"; [void](Settled "ended" 3 0 1); Show 1920 1080 "number$round"; [void](Settled "opened" 3 0 2); $w = Win $h
+        # (a place that lies on it before and after)
+        [void][T]::SetCursorPos($w.X + 300, $w.Y + 30); Start-Sleep -Milliseconds 250
+        [void](Peer "close $($b.N)"); [void](Wait-For { (Win $h).Y -ne $w.Y } 2); [T]::mouse_event(2, 0, 0, 0, 0)
+        try { Start-Sleep -Milliseconds 60; $r = Win $h; Stays "pressed at $($r.Y - $w.Y)" 1000 $r.Rect } finally { Release }
+        [void](Settled "let go" 3 0 1); if ((Win $h).Y -ne $r.Y) { $caught++ }
+        Expect ((Win $h).Ver -ne 0) "it left the stack"
+    }
+    Expect ($caught -gt 0) "no press came during a slide"; "$caught of 6 during a slide"
+}
+Scenario "turned while it is dragged outside" {
+    Start-Both; Show; [void](Settled "opened" 3 0 1); Drag $h 200 200 $null; [void](Settled "out" 3 0 0)
+    Drag $h 260 240 {
+        $r = (Win $h).Rect; Ours "picture 498 1080"; Stays "turned" 800 $r
+    }
+    [void](Wait-For { (Win $h).Ht -gt (Win $h).W } 3); $n = Win $h
+    Expect ($n.Ht -gt $n.W -and $n.Ver -eq 0) "not upright after letting go: $($n.Rect)"
 }
 Scenario "drop between the other app's windows" {
     Start-Both; Ours "corner 2"; [void](Peer "corner 2")
