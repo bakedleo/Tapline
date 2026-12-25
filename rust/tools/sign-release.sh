@@ -8,6 +8,9 @@ cd "$(dirname "$0")/.."
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 names=("Tapline-$version-x64-setup.exe" "Tapline-$version-x64.msi")
 dir=target/release-$version
+# a release doesn't go out without the signature of Windows, neither the installers nor what is in them
+find target/stage -type f \( -iname 'tapline*.exe' -o -iname 'tapline*.dll' \) -print0 | xargs -0 tools/codesign.sh --check
+tools/codesign.sh --check "${names[@]/#/target/}"
 rm -rf "$dir"
 mkdir -p "$dir"
 for name in "${names[@]}"; do

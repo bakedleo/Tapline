@@ -25,7 +25,8 @@ never change their meaning or type: uninstalling and the installer of 0.1.x are 
 - `node tools/sender.mjs --port …` plays to it like an iPhone; its first lines list the options.
 - `Tapline.exe --pictures FOLDER` (debug builds) saves pictures of all windows, light and dark.
 - `tools/package.sh OBS_PLUGIN_FOLDER` makes the installer (Inno Setup 6; `installer/Tapline.iss` says how to try it
-  without administrator rights).
+  without administrator rights). It signs Tapline's programs and the installers as "Zehner Software"
+  (`tools/codesign.sh`); on a PC without that certificate they stay unsigned, and it says so.
 
 ## Updates
 
@@ -34,7 +35,7 @@ Test builds are built without the updater. The feature `updates` (of `tapline-se
 it as an update.
 
 A release: `tools/package.sh OBS_PLUGIN_FOLDER updates`, then `tools/sign-release.sh` (needs the release key of this
-Windows user), then a release with the tag `v<version>` and the files in `target/release-<version>`:
+Windows user, and refuses files that aren't signed as "Zehner Software"), then a release with the tag `v<version>` and the files in `target/release-<version>`:
 `Tapline-<version>-x64-setup.exe`, `Tapline-<version>-x64.msi`, `SHA256SUMS` and `SHA256SUMS.minisig`.
 
 The MSI (`installer/Bridge.wxs`) is for the updater of 0.1.18 to 0.1.27, which takes nothing else. It is the same
