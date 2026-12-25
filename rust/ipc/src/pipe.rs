@@ -6,21 +6,24 @@ use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::time::Duration;
 use windows::Win32::Foundation::{
-    ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
+use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows::Win32::Security::{GetTokenInformation, RevertToSelf, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING,
+    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING,
     PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeClientSessionId,
+    GetNamedPipeServerProcessId, ImpersonateNamedPipeClient, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
     PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, INFINITE, ResetEvent, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+    CreateEventW, GetCurrentThread, INFINITE, OpenThreadToken, ResetEvent, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
-use windows::core::HSTRING;
+use windows::core::{HSTRING, PWSTR};
 
 const BUFFER_SIZE: u32 = 64 * 1024;
 
@@ -59,6 +62,50 @@ impl Event {
     }
 }
 
+/// Who is at the other end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Peer {
+    /// the account, "S-1-5-21-..."
+    pub sid: String,
+    /// the session of Windows it runs in
+    pub session: u32,
+    pub process: u32,
+}
+
+/// The thread acts as itself again, whatever happens.
+struct Impersonation;
+
+impl Drop for Impersonation {
+    fn drop(&mut self) {
+        // SAFETY: a call without requirements
+        if unsafe { RevertToSelf() }.is_err() {
+            // (nothing may go on with the rights of somebody else)
+            std::process::abort();
+        }
+    }
+}
+
+/// The account of the client the thread acts as.
+fn impersonated_sid() -> io::Result<String> {
+    // SAFETY: the buffer is as large as Windows wants it and aligned; the text is copied before it's freed
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, true, &mut token)?;
+        let token = owned(token);
+        // (a SID has 68 bytes at most)
+        let mut data = [0u64; 32];
+        let (mut length, size) = (0, size_of_val(&data) as u32);
+        let place = data.as_mut_ptr().cast();
+        GetTokenInformation(raw(&token), TokenUser, Some(place), size, &mut length)?;
+        let user = &*data.as_ptr().cast::<TOKEN_USER>();
+        let mut text = PWSTR::null();
+        ConvertSidToStringSidW(user.User.Sid, &mut text)?;
+        let sid = text.to_string().map_err(io::Error::other);
+        LocalFree(Some(HLOCAL(text.0.cast())));
+        sid
+    }
+}
+
 pub struct Pipe {
     handle: OwnedHandle,
     /// ends all operations, also later ones
@@ -72,14 +119,24 @@ impl Pipe {
 
     /// A new instance of the server's pipe.
     pub fn serve(name: &str, security: &SecurityDescriptor) -> io::Result<Self> {
+        Self::create(name, security, false)
+    }
+
+    /// A pipe for one client, with a name that nobody else has yet.
+    pub fn serve_one(name: &str, security: &SecurityDescriptor) -> io::Result<Self> {
+        Self::create(name, security, true)
+    }
+
+    fn create(name: &str, security: &SecurityDescriptor, is_only: bool) -> io::Result<Self> {
+        let first = if is_only { FILE_FLAG_FIRST_PIPE_INSTANCE } else { Default::default() };
         let attributes = security.attributes();
         // SAFETY: the attributes and the name outlive the call
         let handle = unsafe {
             CreateNamedPipeW(
                 &HSTRING::from(format!(r"\\.\pipe\{name}")),
-                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | first,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                PIPE_UNLIMITED_INSTANCES,
+                if is_only { 1 } else { PIPE_UNLIMITED_INSTANCES },
                 BUFFER_SIZE,
                 BUFFER_SIZE,
                 0,
@@ -114,6 +171,7 @@ impl Pipe {
     fn run(
         &self,
         stop: Option<&Event>,
+        timeout: u32,
         start: impl FnOnce(*mut OVERLAPPED) -> windows::core::Result<()>,
     ) -> io::Result<usize> {
         let done = Event::new()?;
@@ -129,7 +187,7 @@ impl Pipe {
         let mut handles = vec![raw(&done.0), raw(&self.closed.0)];
         handles.extend(stop.map(|stop| raw(&stop.0)));
         // SAFETY: valid handles
-        let finished = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) } == WAIT_OBJECT_0;
+        let finished = unsafe { WaitForMultipleObjects(&handles, false, timeout) } == WAIT_OBJECT_0;
         if !finished {
             // SAFETY: the operation of this handle and this structure
             let _ = unsafe { CancelIoEx(raw(&self.handle), Some(overlapped)) };
@@ -147,14 +205,47 @@ impl Pipe {
     /// Waits for a client.
     pub fn accept(&self, stop: &Event) -> io::Result<()> {
         // SAFETY: `run` keeps the structure until the operation is over
-        self.run(Some(stop), |overlapped| unsafe { ConnectNamedPipe(raw(&self.handle), Some(overlapped)) })?;
+        self.run(Some(stop), INFINITE, |overlapped| unsafe {
+            ConnectNamedPipe(raw(&self.handle), Some(overlapped))
+        })?;
         Ok(())
+    }
+
+    /// The same, but not longer than this.
+    pub fn accept_within(&self, time: Duration) -> io::Result<()> {
+        // SAFETY: as in `accept`
+        self.run(None, time.as_millis() as u32, |overlapped| unsafe {
+            ConnectNamedPipe(raw(&self.handle), Some(overlapped))
+        })?;
+        Ok(())
+    }
+
+    /// The client. It has to have sent something, and it has been read.
+    pub fn client(&self) -> io::Result<Peer> {
+        let (mut session, mut process) = (0, 0);
+        // SAFETY: the handle and the places are valid; the thread is itself again at the end of the block
+        let sid = unsafe {
+            GetNamedPipeClientSessionId(raw(&self.handle), &mut session)?;
+            GetNamedPipeClientProcessId(raw(&self.handle), &mut process)?;
+            ImpersonateNamedPipeClient(raw(&self.handle))?;
+            let _itself_again = Impersonation;
+            impersonated_sid()?
+        };
+        Ok(Peer { sid, session, process })
+    }
+
+    /// The process which serves the pipe.
+    pub fn server_process(&self) -> io::Result<u32> {
+        let mut process = 0;
+        // SAFETY: the handle and the place are valid
+        unsafe { GetNamedPipeServerProcessId(raw(&self.handle), &mut process) }?;
+        Ok(process)
     }
 
     /// 0: the other side has closed the connection.
     pub fn read(&self, data: &mut [u8]) -> io::Result<usize> {
         // SAFETY: `run` keeps the structure and the borrow of the buffer until the operation is over
-        self.run(None, |overlapped| unsafe {
+        self.run(None, INFINITE, |overlapped| unsafe {
             ReadFile(raw(&self.handle), Some(data), None, Some(overlapped))
         })
     }
@@ -162,7 +253,7 @@ impl Pipe {
     pub fn write_all(&self, mut data: &[u8]) -> io::Result<()> {
         while !data.is_empty() {
             // SAFETY: as in `read`
-            let written = self.run(None, |overlapped| unsafe {
+            let written = self.run(None, INFINITE, |overlapped| unsafe {
                 WriteFile(raw(&self.handle), Some(data), None, Some(overlapped))
             })?;
             if written == 0 {

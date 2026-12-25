@@ -1,5 +1,6 @@
 //! The service's side.
 
+pub use crate::pipe::Peer;
 use crate::pipe::{Event, Lines, Pipe};
 use crate::security::SecurityDescriptor;
 use crate::{METHOD_NOT_FOUND, PARSE_ERROR, RpcError};
@@ -21,7 +22,7 @@ const MAX_QUEUED_BYTES: usize = 32 * 1024 * 1024;
 const SDDL: &str = "D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GRGW;;;IU)";
 
 pub type RpcResult = Result<Value, RpcError>;
-type Handler = Arc<dyn Fn(&Value) -> RpcResult + Send + Sync>;
+type Handler = Arc<dyn Fn(&Value, &Caller) -> RpcResult + Send + Sync>;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -32,6 +33,30 @@ struct Queue {
     messages: VecDeque<Arc<str>>,
     bytes: usize,
     closed: bool,
+}
+
+/// Who made a request. It can be kept, to tell this client something later.
+#[derive(Clone)]
+pub struct Caller(Arc<Client>);
+
+impl Caller {
+    /// Asks Windows. Only while one of its requests is handled, on that thread.
+    pub fn peer(&self) -> io::Result<Peer> {
+        self.0.pipe.client()
+    }
+
+    pub fn is_connected(&self) -> bool {
+        !lock(&self.0.queue).closed
+    }
+
+    /// A notification for this client only.
+    pub fn notify(&self, method: &str, params: &Value) {
+        self.0.send(to_line(&json!({ "jsonrpc": "2.0", "method": method, "params": params })));
+    }
+
+    pub fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 struct Client {
@@ -104,7 +129,7 @@ struct Shared {
 }
 
 impl Shared {
-    fn dispatch(&self, request: &Value, client: &Client) -> Option<Value> {
+    fn dispatch(&self, request: &Value, client: &Arc<Client>) -> Option<Value> {
         let id = &request["id"];
         let method = request["method"].as_str().unwrap_or("");
         let empty = json!({});
@@ -117,7 +142,7 @@ impl Shared {
         } else {
             let handler = self.handlers.read().unwrap_or_else(PoisonError::into_inner).get(method).cloned();
             match handler {
-                Some(handler) => handler(params),
+                Some(handler) => handler(params, &Caller(client.clone())),
                 None => Err(RpcError::new(METHOD_NOT_FOUND, format!("method not found: {method}"))),
             }
         };
@@ -132,7 +157,7 @@ impl Shared {
         }
     }
 
-    fn read_loop(&self, client: &Client) {
+    fn read_loop(&self, client: &Arc<Client>) {
         let mut lines = Lines::default();
         let mut data = vec![0; 64 * 1024];
         while let Ok(n @ 1..) = client.pipe.read(&mut data) {
@@ -208,6 +233,15 @@ impl RpcServer {
 
     /// Handlers run on the thread of the client's connection, several at once.
     pub fn register(&self, method: &str, handler: impl Fn(&Value) -> RpcResult + Send + Sync + 'static) {
+        self.register_for(method, move |params, _| handler(params));
+    }
+
+    /// The handler gets to know who asks.
+    pub fn register_for(
+        &self,
+        method: &str,
+        handler: impl Fn(&Value, &Caller) -> RpcResult + Send + Sync + 'static,
+    ) {
         let mut handlers = self.shared.handlers.write().unwrap_or_else(PoisonError::into_inner);
         handlers.insert(method.into(), Arc::new(handler));
     }
@@ -346,6 +380,39 @@ mod tests {
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), ("meters".into(), json!({ "a": 1 })));
         client.call("events.subscribe", json!({ "on": false })).unwrap();
         assert!(!server.has_subscribers());
+    }
+
+    #[test]
+    fn knows_who_asks() {
+        let (server, name) = start("caller");
+        let (tx, rx) = mpsc::channel();
+        let callers = Arc::new(Mutex::new(Vec::new()));
+        server.register_for("who", {
+            let callers = callers.clone();
+            move |_, caller| {
+                let peer = caller.peer()?;
+                lock(&callers).push(caller.clone());
+                Ok(json!({ "sid": peer.sid, "process": peer.process }))
+            }
+        });
+        let client = RpcClient::connect(&name, Duration::from_secs(5), move |method, params| {
+            let _ = tx.send((method.to_owned(), params));
+        })
+        .unwrap();
+        let who = client.call("who", json!({})).unwrap();
+        assert_eq!(who["process"], std::process::id());
+        assert!(who["sid"].as_str().unwrap().starts_with("S-1-5-"));
+        // (it hasn't subscribed)
+        let caller = lock(&callers)[0].clone();
+        caller.notify("you", &json!(1));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), ("you".into(), json!(1)));
+        assert!(caller.is_connected() && caller.is_same(&caller.clone()));
+        drop(client);
+        let end = Instant::now() + Duration::from_secs(5);
+        while caller.is_connected() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!caller.is_connected());
     }
 
     #[test]

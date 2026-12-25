@@ -1,4 +1,4 @@
-//! The log of the experiment: one line for each thing that happened, for people. What it is given has to
+//! The log of what senders do with screens and videos: one line for each thing that happened, for people. What it is given has to
 //! be free of names, ids and keys already, see [`super::describe`].
 
 use std::io::Write;
@@ -14,14 +14,23 @@ struct State {
     size: usize,
 }
 
-pub struct TestLog {
-    start: Instant,
-    state: Mutex<State>,
+enum Place {
+    /// a file of its own, with the time since the start
+    File(Instant, Mutex<State>),
+    /// with the other messages
+    Log,
 }
+
+pub struct TestLog(Place);
 
 impl TestLog {
     pub fn new(out: Box<dyn Write + Send>) -> Arc<Self> {
-        Arc::new(Self { start: Instant::now(), state: Mutex::new(State { out, size: 0 }) })
+        Arc::new(Self(Place::File(Instant::now(), Mutex::new(State { out, size: 0 }))))
+    }
+
+    /// Into the log of the program.
+    pub fn with_others() -> Arc<Self> {
+        Arc::new(Self(Place::Log))
     }
 
     pub fn line(&self, who: &str, text: &str) {
@@ -31,9 +40,14 @@ impl TestLog {
             text.pop();
             text.push('…');
         }
-        let time = self.start.elapsed().as_secs_f64();
+        let (start, state) = match &self.0 {
+            Place::File(start, state) => (start, state),
+            Place::Log if text.contains("PROBLEM") => return log::warn!("{who}: {text}"),
+            Place::Log => return log::info!("{who}: {text}"),
+        };
+        let time = start.elapsed().as_secs_f64();
         let line = format!("{time:9.3}  {who:<20}  {text}\r\n");
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.size > MAX_SIZE {
             return;
         }

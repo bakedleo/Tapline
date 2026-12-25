@@ -4662,7 +4662,7 @@ dependencies = [
 
 [[package]]
 name = "tapline-screen"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "windows 0.101.0",
  "windows-core 0.101.0",

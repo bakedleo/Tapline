@@ -12,7 +12,7 @@ use crate::airplay2::session::Ap2Session;
 use crate::session::AudioHost;
 use std::io;
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 pub const SCREEN_STREAM: i64 = 110;
 pub const AUDIO_STREAM: i64 = 96;
@@ -37,7 +37,12 @@ pub struct ScreenSession {
     streams: Vec<(i64, Ports)>,
     /// the sender has said that it's about its screen
     is_mirroring: bool,
+    /// Whose screen or music is there: the last one's.
+    current: Current,
 }
+
+/// The sender who plays something, for all connections of a receiver.
+pub type Current = Arc<Mutex<Option<IpAddr>>>;
 
 fn failed(reporter: &Reporter, e: &io::Error) -> u16 {
     reporter.say(format!("can't open a port: {e}"));
@@ -46,7 +51,7 @@ fn failed(reporter: &Reporter, e: &io::Error) -> u16 {
 
 impl ScreenSession {
     /// `host`: shows the screen; None: it's only checked.
-    pub fn new(reporter: Reporter, host: Option<Arc<dyn ScreenHost>>) -> Self {
+    pub fn new(reporter: Reporter, host: Option<Arc<dyn ScreenHost>>, current: Current) -> Self {
         Self {
             reporter,
             host,
@@ -57,6 +62,7 @@ impl ScreenSession {
             screen_id: None,
             streams: Vec::new(),
             is_mirroring: false,
+            current,
         }
     }
 
@@ -74,6 +80,9 @@ impl ScreenSession {
     /// The first SETUP. Gives the port of our side of the clock, 0 if there is none.
     pub fn begin(&mut self, setup: &Plist, client: IpAddr) -> u16 {
         self.is_mirroring = setup.get("isScreenMirroringSession").as_bool() == Some(true);
+        if let Some(host) = self.host.as_ref().filter(|_| self.is_mirroring) {
+            host.prepare();
+        }
         if setup.has("ekey") {
             let ekey = <[u8; 72]>::try_from(setup.get("ekey").as_data()).ok();
             self.aes_key =
@@ -124,6 +133,10 @@ impl ScreenSession {
         client: IpAddr,
         secret: Option<&[u8]>,
     ) -> Result<Plist, u16> {
+        if self.host.as_ref().is_some_and(|host| !host.is_there()) {
+            self.reporter.say("PROBLEM: the screen can't be shown: the Tapline app doesn't run");
+            return Err(503);
+        }
         let Some(id) = stream.get("streamConnectionID").as_uint() else {
             self.reporter.say("the screen stream has no streamConnectionID: it can't be decrypted");
             return Err(400);
@@ -142,9 +155,13 @@ impl ScreenSession {
         let names = ciphers.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ");
         self.reporter
             .say(format!("a screen stream; keys to try: {}", if names.is_empty() { "none" } else { &names }));
-        let port =
-            screen::open(client, ciphers, self.reporter.clone(), self.host.clone(), self.timeline.clone())
-                .map_err(|e| failed(&self.reporter, &e))?;
+        let current = self.current.clone();
+        *current.lock().unwrap_or_else(PoisonError::into_inner) = Some(client);
+        let is_replaced =
+            move || current.lock().unwrap_or_else(PoisonError::into_inner).is_some_and(|other| other != client);
+        let (reporter, host, timeline) = (self.reporter.clone(), self.host.clone(), self.timeline.clone());
+        let port = screen::open(client, ciphers, reporter, host, timeline, is_replaced)
+            .map_err(|e| failed(&self.reporter, &e))?;
         let answer = Plist::dict([("type", SCREEN_STREAM.into()), ("dataPort", port.port().into())]);
         self.screen_id = Some(id);
         self.add(SCREEN_STREAM, Ports::Screen { _data: port });

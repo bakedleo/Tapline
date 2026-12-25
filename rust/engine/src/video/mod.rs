@@ -1,6 +1,6 @@
-//! An experiment: does an iPhone take one receiver for AirPlay 2 music, for its screen and for the video
-//! of apps? The streams are taken, decrypted, checked and counted, and a log tells what the sender asked for;
-//! only the screen can be shown, by somebody else ([`ScreenHost`]). Without a [`VideoConfig`] a receiver is what it was before.
+//! The screen of a phone and the videos of apps, on the receiver for AirPlay 2 music. The streams are taken,
+//! decrypted, checked and counted, and a log tells what the sender asked for; somebody else shows them
+//! ([`ScreenHost`], [`VideoHost`]). Without a [`VideoConfig`] a receiver is one for music only.
 
 pub mod app;
 pub mod describe;
@@ -25,7 +25,7 @@ use crate::airplay2::handler::FEATURES;
 use crate::airplay2::plist::Plist;
 use std::sync::Arc;
 
-/// What a test receiver announces. This is the table to change for another try.
+/// What a receiver announces. This is the table to change for another try.
 pub struct Profile {
     pub name: &'static str,
     pub features: u64,
@@ -51,18 +51,22 @@ const VIDEO: u64 = bits([0, 4]);
 /// The play queue and the second version of video, see [`queue`].
 const QUEUE: u64 = bits([33, 49]);
 
+/// What Tapline announces with video: what it has without, the screen, and the videos of apps with the play queue.
+pub const VIDEO_FEATURES: u64 = FEATURES | SCREEN | VIDEO | QUEUE;
+
+/// For the test program.
 pub const PROFILES: [Profile; 1] = [
     // what 0.3.0 announces with its Apple Home, the screen, and the video of apps with the play queue. An
     // iPhone with iOS 27 takes it for all three. (Without the bits 33 and 49 it asks for a stream of the type
     // 120 for the videos of apps, without 38 as well for the old pairing: we have neither.)
-    Profile { name: "Tapline Video", features: FEATURES | SCREEN | VIDEO | QUEUE, legacy: false, home: true },
+    Profile { name: "Tapline Video", features: VIDEO_FEATURES, legacy: false, home: true },
 ];
 
 /// The old way (Test 4 of the first test): it is known to work, without AirPlay 2 music.
 pub const OLD_RECEIVER: Profile =
     Profile { name: "Tapline Old", features: 0x527F_FEE6 | bits([0, 4]), legacy: true, home: false };
 
-/// The part of a receiver's configuration for this experiment.
+/// The part of a receiver's configuration for screens and videos.
 #[derive(Clone)]
 pub struct VideoConfig {
     pub features: u64,
@@ -72,8 +76,6 @@ pub struct VideoConfig {
     pub screen: Option<Arc<dyn ScreenHost>>,
     /// plays the videos of apps; None: only a clock runs
     pub player: Option<Arc<dyn VideoHost>>,
-    /// only for tests: a place without https in this PC which counts as the internet, "http://127.0.0.1:1234"
-    pub test_server: Option<String>,
 }
 
 /// The formats of the sound which goes with a screen: what Apple TVs and HomePods announce.

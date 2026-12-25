@@ -24,6 +24,14 @@ const MAX_NALS: usize = 1024;
 
 /// Who shows the screen. It gets what the sender wrote, checked for nothing but the encryption.
 pub trait ScreenHost: Send + Sync {
+    /// Somebody may show a screen soon.
+    fn prepare(&self) {}
+
+    /// False: there is nobody who could show it. The sender is told so.
+    fn is_there(&self) -> bool {
+        true
+    }
+
     /// A stream begins. The end is when the sink is dropped.
     fn open(&self, reporter: &Reporter) -> Option<Box<dyn ScreenSink>>;
 }
@@ -32,8 +40,8 @@ pub trait ScreenSink: Send {
     /// The parameter sets, as an avcC (or what the sender has for another codec).
     fn format(&mut self, data: &[u8]);
 
-    /// A decrypted frame: units with their length in front.
-    fn frame(&mut self, data: Vec<u8>, arrived: Instant);
+    /// A decrypted frame: units with their length in front. False: nobody looks at it any more, the stream can end.
+    fn frame(&mut self, data: Vec<u8>, arrived: Instant) -> bool;
 }
 
 /// AES-128 in counter mode, one key stream over all packets.
@@ -233,6 +241,8 @@ pub struct Analyzer {
     /// for the log
     lines: Vec<String>,
     sink: Option<Box<dyn ScreenSink>>,
+    /// the sink has had enough
+    is_unwatched: bool,
     /// for the sound
     timeline: Option<Arc<Timeline>>,
 }
@@ -253,6 +263,7 @@ impl Analyzer {
             counts: Counts::default(),
             lines: Vec::new(),
             sink: None,
+            is_unwatched: false,
             timeline: None,
         }
     }
@@ -326,7 +337,7 @@ impl Analyzer {
             timeline.picture_arrived(u64::from_le_bytes(std::array::from_fn(|i| header[8 + i])));
         }
         if let Some(sink) = self.sink.as_mut().filter(|_| units.is_some()) {
-            sink.frame(data, arrived);
+            self.is_unwatched = !sink.frame(data, arrived);
         }
         if !self.is_settled {
             self.is_settled = true;
@@ -399,10 +410,16 @@ pub fn open(
     reporter: Reporter,
     host: Option<Arc<dyn ScreenHost>>,
     timeline: Arc<Timeline>,
+    is_replaced: impl Fn() -> bool + Send + 'static,
 ) -> io::Result<TcpPort> {
     const FIRST_REPORT: Duration = Duration::from_secs(10);
     const NEXT_REPORTS: Duration = Duration::from_secs(60);
-    TcpPort::open(client, "video test screen", move |mut stream, stop| {
+    // (a sender which connects again doesn't open a window again that somebody has closed)
+    let mut is_refused = false;
+    TcpPort::open(client, "screen stream", move |mut stream, stop| {
+        if is_refused {
+            return;
+        }
         reporter.say("the sender has connected to the screen port");
         let mut analyzer = Analyzer::new(ciphers.clone());
         analyzer.set_timeline(timeline.clone());
@@ -415,6 +432,10 @@ pub fn open(
                 Err(e) => break e.to_string(),
             }
             analyzer.take_lines().iter().for_each(|line| reporter.say(format!("screen: {line}")));
+            is_refused = analyzer.is_unwatched || is_replaced();
+            if is_refused {
+                break if analyzer.is_unwatched { "nobody shows it" } else { "another sender plays" }.into();
+            }
             if Instant::now() >= next_report {
                 next_report = Instant::now() + NEXT_REPORTS;
                 reporter.say(format!("screen so far: {}", analyzer.summary()));

@@ -577,7 +577,6 @@ fn video_config(profile: &Profile) -> (ReceiverConfig, Written) {
         log,
         screen: None,
         player: None,
-        test_server: None,
     };
     let home = profile.home.then(Vec::new);
     (ReceiverConfig { name: profile.name.into(), home, video: Some(video), ..config() }, written)

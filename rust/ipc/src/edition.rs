@@ -5,8 +5,15 @@
 //! be published as a release: the installed copies would take them (0.1.x only takes an MSI). A release is built with the feature
 //! "updates".
 
+/// Another name, for a build that is tried out next to an installed one: set while it's built. Never for others.
+const OTHER_NAME: Option<&str> = option_env!("TAPLINE_TEST_PRODUCT");
 /// The names of the pipe, the service and the data folder.
-pub const PRODUCT: &str = "Tapline";
+pub const PRODUCT: &str = match OTHER_NAME {
+    Some(name) => name,
+    None => "Tapline",
+};
+/// See [`OTHER_NAME`]: such a build has switches for its tests.
+pub const IS_TEST: bool = OTHER_NAME.is_some();
 /// Released builds look for updates and install them.
 pub const UPDATES: bool = cfg!(feature = "updates");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

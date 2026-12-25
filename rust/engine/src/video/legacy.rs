@@ -193,6 +193,7 @@ impl LegacyConnection {
             screen: ScreenSession::new(
                 reporter,
                 config.video.as_ref().and_then(|video| video.screen.clone()),
+                Default::default(),
             ),
             events: None,
         }

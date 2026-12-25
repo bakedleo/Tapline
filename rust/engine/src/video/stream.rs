@@ -20,7 +20,21 @@ const JUMP: f64 = 3.;
 /// Who shows the videos of apps. It gets what the sender wants to have played: not for a process with more
 /// rights than those of the user.
 pub trait VideoHost: Send + Sync {
-    fn open(&self, reporter: &Reporter, stream: Arc<Stream>, start: Start) -> Option<Box<dyn VideoPlayer>>;
+    /// Somebody may want to play something soon.
+    fn prepare(&self) {}
+
+    fn open(&self, reporter: &Reporter, video: Video, start: Start) -> Option<Box<dyn VideoPlayer>>;
+}
+
+/// The languages which the phone wants, the best one first. They may come after the video.
+pub type Languages = Arc<Mutex<Vec<String>>>;
+
+/// What is to be played.
+pub struct Video {
+    /// the address of the first playlist
+    pub location: String,
+    pub languages: Languages,
+    pub ask: Asker,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -81,8 +95,7 @@ struct Place {
 
 pub struct Stream {
     location: String,
-    /// those which are wanted, the best one first
-    languages: Arc<Mutex<Vec<String>>>,
+    languages: Languages,
     ask: Asker,
     fetcher: Arc<Fetcher>,
     reporter: Reporter,
@@ -106,13 +119,8 @@ pub fn is_on_phone(location: &str) -> bool {
 }
 
 impl Stream {
-    pub fn new(
-        location: String,
-        languages: Arc<Mutex<Vec<String>>>,
-        ask: Asker,
-        fetcher: Arc<Fetcher>,
-        reporter: Reporter,
-    ) -> Self {
+    pub fn new(video: Video, fetcher: Arc<Fetcher>, reporter: Reporter) -> Self {
+        let Video { location, languages, ask } = video;
         Self {
             location,
             languages,
@@ -300,7 +308,8 @@ mod tests {
             answers.iter().find(|(known, _)| *known == url).map(|(_, text)| text.as_bytes().to_vec())
         };
         let fetcher = Arc::new(Fetcher::new(None).unwrap());
-        Stream::new(location.into(), Arc::default(), Box::new(ask), fetcher, Reporter::new(log, "test", 1))
+        let video = Video { location: location.into(), languages: Arc::default(), ask: Box::new(ask) };
+        Stream::new(video, fetcher, Reporter::new(log, "test", 1))
     }
 
     const ANSWERS: &[(&str, &str)] = &[

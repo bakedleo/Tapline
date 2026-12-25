@@ -3,9 +3,10 @@
 
 pub mod client;
 pub mod edition;
-mod pipe;
+pub mod pipe;
 pub mod security;
 pub mod server;
+pub mod video;
 
 pub use client::RpcClient;
 pub use server::RpcServer;

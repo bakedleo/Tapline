@@ -18,10 +18,9 @@ use crate::receiver::ReceiverConfig;
 use crate::rtsp::{Request, Response};
 use crate::session::{AudioHost, AudioSession};
 use crate::video::describe::safe_text;
-use crate::video::fetch::Fetcher;
 use crate::video::log::Reporter;
 use crate::video::queue::{Playing, VIDEO_CONTROL, VideoQueue};
-use crate::video::session::{AUDIO_STREAM, SCREEN_STREAM, ScreenSession, stream_kinds};
+use crate::video::session::{AUDIO_STREAM, Current, SCREEN_STREAM, ScreenSession, stream_kinds};
 use crate::video::{SCREEN_AUDIO_FORMATS, displays};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::*};
@@ -250,6 +249,8 @@ pub struct Ap2Service {
     clock: Mutex<Option<Arc<PtpClock>>>,
     /// for the videos of apps
     playing: Option<Playing>,
+    /// who plays something: the screen of another sender ends
+    current: Current,
     control: Arc<Mutex<Control>>,
     active_sessions: AtomicI32,
     wrong_passwords: Mutex<Vec<(IpAddr, u32, Instant)>>,
@@ -334,11 +335,9 @@ impl Ap2Service {
             .clone()
             .map(|controllers| Arc::new(Home::new(controllers)));
         let playing = config.video.as_ref().and_then(|video| {
-            let fetcher = Fetcher::new(video.test_server.clone()).ok()?;
             let audio = audio.clone();
             Some(Playing {
                 host: video.player.clone()?,
-                fetcher: Arc::new(fetcher),
                 volume: Arc::new(move || f64::from(audio.speaker_gain())),
                 turn: Arc::<AtomicU64>::default(),
                 take_over: {
@@ -353,6 +352,7 @@ impl Ap2Service {
         });
         Self {
             playing,
+            current: Current::default(),
             home,
             config,
             host,
@@ -384,7 +384,7 @@ impl Ap2Service {
             controller: None,
             screen: self.config.video.as_ref().map(|video| {
                 let reporter = Reporter::new(video.log.clone(), &self.config.name, id);
-                ScreenSession::new(reporter, video.screen.clone())
+                ScreenSession::new(reporter, video.screen.clone(), self.current.clone())
             }),
             queue: None,
             playing: self.playing.clone(),
@@ -1022,6 +1022,7 @@ impl Ap2Service {
 
     fn begin_session(&self, connection: &mut Ap2Connection, client: IpAddr, session: &Arc<Ap2Session>) {
         connection.session = Some(session.clone());
+        *lock(&self.current) = Some(client);
         self.take_control(connection, client);
         self.active_sessions.fetch_add(1, Relaxed);
         if let Some(host) = self.host.upgrade() {
@@ -1030,7 +1031,7 @@ impl Ap2Service {
         }
     }
 
-    /// The video experiment: the streams of a screen, and music as usual. Those we don't know are left out.
+    /// With video: the streams of a screen, and music as usual. Those we don't know are left out.
     fn setup_streams(
         &self,
         connection: &mut Ap2Connection,
@@ -1083,6 +1084,9 @@ impl Ap2Service {
     /// The videos of apps: there is no port, the commands come on this connection.
     fn setup_queue(connection: &mut Ap2Connection, stream: &Plist) -> Result<Plist, u16> {
         let Some(screen) = &connection.screen else { return Err(501) };
+        if let Some(playing) = &connection.playing {
+            playing.host.prepare();
+        }
         let id = connection.controller.as_mut().map_or(1, relay::Controller::add_stream);
         // (the kind of client is a constant of Apple's, the others are ids)
         let kind = Some(stream.get("clientTypeUUID").as_str());

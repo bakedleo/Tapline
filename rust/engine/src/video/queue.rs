@@ -10,9 +10,8 @@
 
 use super::app::{playlist_event, playlist_request_body};
 use super::describe::{describe, describe_playlist, describe_url, first_entry, playlist_seconds, safe_text};
-use super::fetch::Fetcher;
 use super::log::Reporter;
-use super::stream::{Asker, Phase, Start, Status, Stream, VideoHost, VideoPlayer, is_on_phone};
+use super::stream::{Asker, Phase, Start, Status, Video, VideoHost, VideoPlayer, is_on_phone};
 use crate::airplay2::events::{CurrentChannel, current};
 use crate::airplay2::plist::Plist;
 use std::collections::VecDeque;
@@ -744,7 +743,6 @@ enum Input {
 #[derive(Clone)]
 pub struct Playing {
     pub host: Arc<dyn VideoHost>,
-    pub fetcher: Arc<Fetcher>,
     /// the volume of the receiver, 0 to 1
     pub volume: Arc<dyn Fn() -> f64 + Send + Sync>,
     /// Goes on with each thing that is played, of whatever kind and by whomever: the one before ends.
@@ -815,15 +813,10 @@ impl Worker {
         self.turn = playing.turn.fetch_add(1, AcqRel) + 1;
         (playing.take_over)();
         self.volume = (playing.volume)();
-        let stream = Stream::new(
-            location,
-            self.queue.languages.clone(),
-            Playing::asker(self.inputs.clone()),
-            playing.fetcher.clone(),
-            self.reporter.clone(),
-        );
+        let (languages, ask) = (self.queue.languages.clone(), Playing::asker(self.inputs.clone()));
+        let video = Video { location, languages, ask };
         let start = Start { volume: self.volume, ..start };
-        self.player = playing.host.open(&self.reporter, Arc::new(stream), start);
+        self.player = playing.host.open(&self.reporter, video, start);
         if self.player.is_none() {
             let status = Status { phase: Phase::Failed, position: 0., duration: None, is_waiting: false };
             self.queue.player(&status, 0.);
@@ -1001,7 +994,7 @@ impl VideoQueue {
             askers: Vec::new(),
             last_asker: 0,
         };
-        std::thread::Builder::new().name("video test queue".into()).spawn(move || worker.run(&receiver))?;
+        std::thread::Builder::new().name("video queue".into()).spawn(move || worker.run(&receiver))?;
         Ok(Self { stream, inputs, stop })
     }
 
