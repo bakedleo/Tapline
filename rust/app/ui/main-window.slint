@@ -947,16 +947,9 @@ component Updates inherits Page {
         }
         Row {
             glyph: "\u{E8EC}";
-            title: "Channel";
-            description: "Pre-releases are for testing. Every Tapline release so far is a pre-release";
-            Choice {
-                width: 170px;
-                label: "Channel";
-                enabled: State.connected;
-                options: ["Pre-releases", "Stable"];
-                index: State.updates.channel == "stable" ? 1 : 0;
-                selected(index) => { Do.set-text("updates/channel", ["prerelease", "stable"][index]); }
-            }
+            title: "Also offer beta versions";
+            description: "Betas bring new features early, and may still have rough edges. You get finished versions either way";
+            Toggle { label: "Also offer beta versions"; enabled: State.connected; checked: State.updates.betas; toggled(on) => { Do.set-bool("updates/betas", on); } }
         }
         Row {
             glyph: "\u{E81C}";

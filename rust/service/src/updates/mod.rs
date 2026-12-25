@@ -32,31 +32,42 @@ const RETRY_AFTER_ERROR: i64 = 3600;
 const INSTALL_TIMEOUT: i64 = 15 * 60;
 
 pub fn defaults() -> Value {
-    // check: daily, weekly, never; mode: install (when nothing plays), ask, notify; channel: prerelease, stable
-    json!({ "check": "daily", "mode": "install", "channel": "prerelease" })
+    // check: daily, weekly, never; mode: install (when nothing plays), ask, notify; channel: prerelease, stable (stable
+    // only takes releases without the mark "prerelease"; every copy has saved "prerelease", chosen or not); betas:
+    // also versions to try out, as "1.2.0-beta.1"
+    json!({ "check": "daily", "mode": "install", "channel": "prerelease", "betas": false })
 }
 
-/// None for anything but numbers and points: it becomes part of file names.
-fn parse_version(text: &str) -> Option<[u32; 4]> {
+/// In the order of releases: the last number is that of the beta, and the final version comes after all of them.
+type Version = ([u32; 4], u32);
+const FINAL: u32 = u32::MAX;
+
+/// "1.2.0" or "1.2.0-beta.3", and None for anything else: it becomes part of file names.
+fn parse_version(text: &str) -> Option<Version> {
+    let number = |part: &str| part.parse::<u32>().ok().filter(|_| part.bytes().all(|b| b.is_ascii_digit()));
+    let (numbers, beta) = match text.split_once("-beta.") {
+        Some((numbers, beta)) => (numbers, number(beta).filter(|beta| *beta < FINAL)?),
+        None => (text, FINAL),
+    };
     let mut version = [0; 4];
-    let parts: Vec<_> = text.split('.').collect();
+    let parts: Vec<_> = numbers.split('.').collect();
     if parts.len() > version.len() {
         return None;
     }
-    for (part, number) in parts.into_iter().zip(&mut version) {
-        *number = part.parse().ok().filter(|_| part.bytes().all(|b| b.is_ascii_digit()))?;
+    for (part, place) in parts.into_iter().zip(&mut version) {
+        *place = number(part)?;
     }
-    Some(version)
+    Some((version, beta))
 }
 
-/// `than`, the installed one, may be a version to try out, as "1.2.0-beta.1": 1.2.0 is newer. Such a version
-/// itself is no update for anybody.
+fn is_beta(version: &str) -> bool {
+    parse_version(version).is_some_and(|(_, beta)| beta != FINAL)
+}
+
 fn is_newer(version: &str, than: &str) -> bool {
-    let Some(version) = parse_version(version) else { return false };
-    match than.split_once('-') {
-        Some((final_version, _)) => Some(version) >= parse_version(final_version),
-        None => Some(version) > parse_version(than),
-    }
+    // (a test version with another name, as "1.2.0-test": 1.2.0 is newer)
+    let other = || Some((parse_version(than.split_once('-')?.0)?.0, 0));
+    parse_version(version).is_some_and(|version| Some(version) > parse_version(than).or_else(other))
 }
 
 /// The version of the installer in a folder.
@@ -203,6 +214,8 @@ struct State {
     check_asked: bool,
     install_asked: bool,
     rollback_asked: bool,
+    /// The setting, when it was last looked at.
+    betas: Option<bool>,
 }
 
 struct Shared {
@@ -214,14 +227,24 @@ struct Shared {
     jitter: i64,
 }
 
+/// The settings that say which releases are meant for this copy.
+#[derive(Clone, Copy)]
+struct Wanted {
+    prereleases: bool,
+    betas: bool,
+}
+
 /// The newest release that this version can be updated to.
-fn pick_release(releases: &Value, current: &str, skip: &str, with_prereleases: bool) -> Option<Release> {
+fn pick_release(releases: &Value, current: &str, skip: &str, wanted: Wanted) -> Option<Release> {
     let mut best: Option<Release> = None;
     for release in releases.as_array().into_iter().flatten() {
-        if release["draft"] == true || (release["prerelease"] == true && !with_prereleases) {
+        let version = release["tag_name"].as_str().unwrap_or_default().trim_start_matches(['v', 'V']);
+        // (the number makes it a beta: the mark alone was on every release before 0.4.0)
+        let is_wanted =
+            if is_beta(version) { wanted.betas } else { wanted.prereleases || release["prerelease"] != true };
+        if release["draft"] == true || !is_wanted {
             continue;
         }
-        let version = release["tag_name"].as_str().unwrap_or_default().trim_start_matches(['v', 'V']);
         let text = |key: &str| release[key].as_str().unwrap_or_default().to_owned();
         let assets: Map<_, _> = release["assets"]
             .as_array()
@@ -412,15 +435,29 @@ impl Shared {
             }
             return;
         }
+        let betas = settings["betas"] == true;
+        let (is_changed, is_unwanted) = {
+            let mut state = self.state();
+            let is_unwanted = !betas && state.latest.as_ref().is_some_and(|latest| is_beta(&latest.version));
+            if is_unwanted {
+                state.latest = None;
+                state.install_asked = false;
+            }
+            (state.betas.replace(betas).is_some_and(|before| before != betas), is_unwanted)
+        };
+        if is_unwanted {
+            self.set(Phase::Idle, "");
+        }
         let is_due = {
             let mut state = self.state();
             // (a time in the future: the clock was wrong)
             let is_old = !(0..=interval + self.jitter).contains(&(now - state.last_check));
             let is_retry = state.phase == Phase::Error && now >= state.retry_at;
-            std::mem::take(&mut state.check_asked) || check != Some("never") && (is_old || is_retry)
+            std::mem::take(&mut state.check_asked)
+                || check != Some("never") && (is_old || is_retry || is_changed)
         };
         if is_due {
-            self.check(settings["channel"] != "stable");
+            self.check(Wanted { prereleases: settings["channel"] != "stable", betas });
         }
         let (phase, latest, asked) = {
             let state = self.state();
@@ -466,7 +503,7 @@ impl Shared {
         }
     }
 
-    fn check(&self, with_prereleases: bool) {
+    fn check(&self, wanted: Wanted) {
         self.set(Phase::Checking, "");
         let mut body = Vec::new();
         let found = (self.world.get)(RELEASES_API, &mut body)
@@ -478,7 +515,7 @@ impl Shared {
             Err(e) => return self.fail(Phase::Error, &format!("The release page can't be read: {e}")),
         };
         let skip = self.state().skip.clone();
-        let latest = pick_release(&releases, &self.world.version, &skip, with_prereleases);
+        let latest = pick_release(&releases, &self.world.version, &skip, wanted);
         let version = latest.as_ref().map(|latest| latest.version.clone());
         self.state().latest = latest;
         match version {

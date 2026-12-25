@@ -47,7 +47,7 @@ fn look_of_the_mini_player() {
 
 #[test]
 fn updates_tell_what_happens() {
-    let settings = json!({ "check": "weekly", "mode": "ask", "channel": "stable" });
+    let settings = json!({ "check": "weekly", "mode": "ask", "channel": "stable", "betas": true });
     let none = updates(&json!({ "supported": false }), &settings);
     assert!(!none.supported && none.title.contains("test version") && none.install.is_empty());
     let mut status = json!({
@@ -58,7 +58,9 @@ fn updates_tell_what_happens() {
     let ready = updates(&status, &settings);
     assert_eq!(ready.title, "Tapline 0.3.0 is ready");
     assert_eq!(ready.detail, "You have 0.2.4 · signature verified · last install: Windows Installer failed");
-    assert!(ready.can_install && ready.can_check && ready.can_go_back);
+    assert!(ready.can_install && ready.can_check && ready.can_go_back && ready.betas);
+    // (settings saved by a version without it)
+    assert!(!updates(&status, &json!({ "channel": "prerelease" })).betas);
     assert_eq!((ready.install.as_str(), ready.check.as_str()), ("Install now", "weekly"));
     // (in the format of this PC's user)
     assert!(
