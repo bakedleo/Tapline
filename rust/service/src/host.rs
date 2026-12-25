@@ -17,8 +17,9 @@ pub struct Host {
     updater: Option<Updater>,
 }
 
-/// The settings of the receivers have methods of their own, which keep the keys and passwords back.
-const PRIVATE_SECTION: &str = "receivers";
+/// The settings of the receivers have methods of their own, which keep the keys and passwords back. ("speakers" is
+/// from a test version which could send: it isn't used, but there are keys in it.)
+const PRIVATE_SECTIONS: [&str; 2] = ["receivers", "speakers"];
 
 impl Host {
     pub fn start(console: bool) -> io::Result<Self> {
@@ -122,7 +123,7 @@ fn register(
     let this = settings.clone();
     rpc.register("settings.get", move |params| {
         let mut all = this.get_all();
-        all.remove(PRIVATE_SECTION);
+        PRIVATE_SECTIONS.iter().for_each(|section| drop(all.remove(*section)));
         match params["section"].as_str().unwrap_or("") {
             "" => Ok(all.into()),
             section => Ok(all.remove(section).unwrap_or_else(|| json!({}))),
@@ -133,7 +134,7 @@ fn register(
     rpc.register("settings.set", move |params| {
         let section = params["section"].as_str().unwrap_or("");
         let values = &params["values"];
-        if section.is_empty() || section == PRIVATE_SECTION || !values.is_object() {
+        if section.is_empty() || PRIVATE_SECTIONS.contains(&section) || !values.is_object() {
             return Err(RpcError::invalid("settings.set needs a section and values"));
         }
         let Some(values) = this.patch(section, values) else {

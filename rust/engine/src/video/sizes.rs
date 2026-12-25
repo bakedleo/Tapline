@@ -108,8 +108,10 @@ impl Sizes {
     /// After a part has come: why there is another size from now on. `ahead`: seconds loaded in advance.
     pub fn next(&mut self, speed: f64, ahead: f64) -> Option<&'static str> {
         let need = self.need(self.current);
-        let (size, why) = if self.fitting(speed, UP) > self.current {
-            (self.fitting(speed, UP), "it's fast enough")
+        // (with little in advance a larger part would be given up again)
+        let up = self.fitting(speed, if ahead < SHORT { HURRY } else { UP });
+        let (size, why) = if up > self.current {
+            (up, "it's fast enough")
         } else if need * STAY > speed && ahead < PLENTY {
             (self.fitting(speed, BEGIN), "it's too slow")
         } else if need * BEGIN > speed && ahead < SHORT {
@@ -197,6 +199,9 @@ mod tests {
         }
         assert!(sizes.next(1.5e6, 5.).is_some());
         assert_eq!(sizes.current(), 1);
+        // up again only when there is time for it
+        assert_eq!(sizes.next(2.2e6, 5.), None);
+        assert!(sizes.next(2.2e6, 9.).is_some());
         assert!(sizes.next(50e6, 5.).is_some());
         assert_eq!((sizes.current(), sizes.next(50e6, 5.)), (4, None));
     }
