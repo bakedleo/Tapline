@@ -479,14 +479,14 @@ fn play(
     // seconds of the video that were played, and where it was last
     let (mut played, mut last) = (0., None);
     let mut was_waiting = false;
+    let mut is_held = false;
     let mut to_stream = None;
     let end = loop {
         let seek = {
             let wishes = lock(&control.wishes);
             let is_idle = |wishes: &mut Wishes| {
                 !wishes.is_over
-                    && wishes.seek.is_none()
-                    && wishes.rate == rate
+                    && (is_held || wishes.seek.is_none() && wishes.rate == rate)
                     && wishes.volume * stage.window.gain() == volume
                     && !control.has_frame.load(Acquire)
             };
@@ -501,7 +501,12 @@ fn play(
                 volume = wanted;
                 player.SetVolume(volume.clamp(0., 1.))?;
             }
-            if rate != wishes.rate {
+            // A jump before there is anything would be lost, and one while it opens now and then stops the player of
+            // Windows for good. So it doesn't play before it's at its place.
+            let is_open = session.PlaybackState()? != MediaPlaybackState::Opening;
+            let can_jump = is_open && (picture.is_some() || session.NaturalDuration()?.duration > 0);
+            is_held = wishes.seek.is_some() && picture.is_none();
+            if rate != wishes.rate && !is_held {
                 let new = wishes.rate;
                 if new > 0. {
                     session.SetPlaybackRate(new.clamp(0.25, 4.))?;
@@ -513,8 +518,6 @@ fn play(
                 }
                 rate = new;
             }
-            // (a jump before there is anything would be lost)
-            let can_jump = picture.is_some() || session.NaturalDuration()?.duration > 0;
             wishes.seek.take_if(|_| can_jump)
         };
         if !stage.is_mine() {
@@ -596,7 +599,7 @@ fn play(
         // (a jump that isn't done yet is where it is already)
         let mut ahead = lock(&control.wishes).seek;
         let position = session.Position()?.duration as f64 / TICKS;
-        let is_stuck = rate > 0.
+        let is_stuck = (rate > 0. || is_held)
             && state != MediaPlaybackState::Playing
             && running.2.load(Acquire) == 0
             && !is_live
@@ -614,7 +617,10 @@ fn play(
             let place = if picture.is_some() { position } else { lock(&control.status).position };
             let place = *lock(&control.wishes).seek.get_or_insert(place);
             ahead = Some(place);
-            log(format!("the player of Windows doesn't go on: once more, from {place:.0} s (state {})", state.0));
+            log(format!(
+                "the player of Windows doesn't go on: once more, from {place:.0} s (state {})",
+                state.0
+            ));
             running = open(control, source, device, sound.clone(), log)?;
             (player, media) = (running.0.clone(), running.1.clone());
             session = player.PlaybackSession()?;
