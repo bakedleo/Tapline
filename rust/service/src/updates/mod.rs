@@ -49,8 +49,14 @@ fn parse_version(text: &str) -> Option<[u32; 4]> {
     Some(version)
 }
 
+/// `than`, the installed one, may be a version to try out, as "1.2.0-beta.1": 1.2.0 is newer. Such a version
+/// itself is no update for anybody.
 fn is_newer(version: &str, than: &str) -> bool {
-    parse_version(version) > parse_version(than)
+    let Some(version) = parse_version(version) else { return false };
+    match than.split_once('-') {
+        Some((final_version, _)) => Some(version) >= parse_version(final_version),
+        None => Some(version) > parse_version(than),
+    }
 }
 
 /// The version of the installer in a folder.

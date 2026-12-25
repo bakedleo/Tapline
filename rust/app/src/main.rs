@@ -72,8 +72,12 @@ fn start_log() {
 }
 
 fn main() {
-    start_log();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // (the installer: does this program start here?)
+    if args == ["--check"] {
+        return;
+    }
+    start_log();
     if let [option, action, ..] = args.as_slice()
         && option == "--obs-plugin"
     {

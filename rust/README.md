@@ -38,9 +38,16 @@ A release: `tools/package.sh OBS_PLUGIN_FOLDER updates`, then `tools/sign-releas
 Windows user, and refuses files that aren't signed as "Zehner Software"), then a release with the tag `v<version>` and the files in `target/release-<version>`:
 `Tapline-<version>-x64-setup.exe`, `Tapline-<version>-x64.msi`, `SHA256SUMS` and `SHA256SUMS.minisig`.
 
+A version to try out before that: its version in `Cargo.toml` ends with `-beta.1`, and the release has nothing but
+the Setup.exe, whose checksum is in the notes. No `SHA256SUMS`, no signature, no MSI: all installed copies follow
+the prereleases, and without those files none takes it. Only its copies count the final version as newer.
+
+The Setup.exe tries both programs before it changes anything, and again when they are installed. If an antivirus
+program blocks one of them, the version from before stays, or the updater puts it back.
+
 The MSI (`installer/Bridge.wxs`) is for the updater of 0.1.18 to 0.1.27, which takes nothing else. It is the same
 version as an ordinary MSI update; the Setup.exe of the next release then replaces it. That updater looks at the
-newest 20 releases, so one of them needs an MSI. Older versions have no updater: their users run the Setup.exe
+newest 20 releases, so one of them needs an MSI (0.3.1 has it; `tools/package.sh … updates msi` makes another). Older versions have no updater: their users run the Setup.exe
 once. The way back to 0.1.x: uninstall Tapline (the settings stay), then run its MSI.
 
 Unsafe code is limited to calls of Windows and to shared memory. Each block says why it is sound.

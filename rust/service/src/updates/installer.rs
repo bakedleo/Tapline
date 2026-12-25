@@ -490,6 +490,15 @@ fn run_installer(places: &Places, installer: &Path) -> Result<(), String> {
     if status.success() || is_msi && status.code() == Some(RESTART_NEEDED) {
         return Ok(());
     }
+    // (says Setup.exe before it has changed anything, and afterwards, see Tapline.iss)
+    const NOT_HERE: [i32; 2] = [7, 20];
+    if !is_msi && status.code().is_some_and(|code| NOT_HERE.contains(&code)) {
+        return Err(format!(
+            "this version doesn't work on this PC, so the one from before stays. Maybe an antivirus program has \
+             blocked it, see its history or {}",
+            log.display()
+        ));
+    }
     Err(format!("the installer failed ({}), see {}", status.code().unwrap_or(-1), log.display()))
 }
 
