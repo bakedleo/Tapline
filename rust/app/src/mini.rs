@@ -220,12 +220,12 @@ impl Mini {
     fn menu(&self, window: HWND) {
         const COMMANDS: [&str; 4] = ["", "pin", "settings", "hide"];
         let item = |number, text: &str, is_on| Entry::Item(number, text.into(), is_on);
-        let mut entries = vec![item(2, "Always on top", self.is_on_top.get())];
+        let mut entries = vec![item(2, "Always on Top", self.is_on_top.get())];
         if self.is_out() {
-            entries.push(item(1, "Back to stack", false));
+            entries.push(item(1, "Back to Stack", false));
         }
-        entries.extend([Entry::Line, item(3, "Player settings", false), Entry::Line]);
-        entries.push(item(4, "Hide the mini player", false));
+        entries.extend([Entry::Line, item(3, "Player Settings", false), Entry::Line]);
+        entries.push(item(4, "Hide the Mini Player", false));
         // SAFETY: a call without requirements
         let at = unsafe { GetMessagePos() };
         let at = (at as i16 as i32, (at >> 16) as i16 as i32);

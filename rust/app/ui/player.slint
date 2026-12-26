@@ -58,14 +58,14 @@ component HiddenVideo inherits Rectangle {
             VerticalLayout {
                 horizontal-stretch: 1;
                 alignment: center;
-                Text { text: root.kind == "screen" ? "Screen mirroring" : "Video"; font-weight: 600; color: Theme.text; overflow: elide; }
+                Text { text: root.kind == "screen" ? "Screen Mirroring" : "Video"; font-weight: 600; color: Theme.text; overflow: elide; }
                 SmallText { text: "Plays without a window"; }
             }
         }
         HorizontalLayout {
             spacing: 8px;
-            Btn { horizontal-stretch: 1; primary: true; text: "Show video"; clicked => { root.run("show-video"); } }
-            Btn { plain: true; font-size: 13px; text: "Stop video"; clicked => { root.run("stop-video"); } }
+            Btn { horizontal-stretch: 1; primary: true; text: "Show Video"; clicked => { root.run("show-video"); } }
+            Btn { plain: true; font-size: 13px; text: "Stop Video"; clicked => { root.run("stop-video"); } }
         }
     }
 }
@@ -172,13 +172,13 @@ export component Flyout inherits Window {
                     padding-top: 8px;
                     alignment: center;
                     spacing: 18px;
-                    Btn { plain: true; width: 32px; height: 36px; glyph: "\u{E892}"; label: "Previous track"; clicked => { root.run("previtem"); } }
-                    Btn { primary: true; width: 36px; height: 36px; border-radius: 18px; glyph: root.song.playing ? "\u{E769}" : "\u{E768}"; label: "Play or pause"; clicked => { root.run("playpause"); } }
-                    Btn { plain: true; width: 32px; height: 36px; glyph: "\u{E893}"; label: "Next track"; clicked => { root.run("nextitem"); } }
+                    Btn { plain: true; width: 32px; height: 36px; glyph: "\u{E892}"; label: "Previous Track"; clicked => { root.run("previtem"); } }
+                    Btn { primary: true; width: 36px; height: 36px; border-radius: 18px; glyph: root.song.playing ? "\u{E769}" : "\u{E768}"; label: "Play or Pause"; clicked => { root.run("playpause"); } }
+                    Btn { plain: true; width: 32px; height: 36px; glyph: "\u{E893}"; label: "Next Track"; clicked => { root.run("nextitem"); } }
                 }
                 if !root.running: VerticalLayout {
                     padding-top: 12px;
-                    Btn { primary: true; text: "Start service"; enabled: !root.starting; clicked => { root.run("start-service"); } }
+                    Btn { primary: true; text: "Start Service"; enabled: !root.starting; clicked => { root.run("start-service"); } }
                 }
             }
         }
@@ -192,7 +192,7 @@ export component Flyout inherits Window {
                 alignment: center;
                 Text { text: root.video == "screen" ? "Screen" : "Video"; color: Theme.text; }
             }
-            Btn { font-size: 13px; text: "Stop video"; clicked => { root.run("stop-video"); } }
+            Btn { font-size: 13px; text: "Stop Video"; clicked => { root.run("stop-video"); } }
         }
         if root.is-hidden-video && !root.is-only-video: VerticalLayout {
             padding-top: 8px;
@@ -223,10 +223,10 @@ export component Flyout inherits Window {
             height: 40px;
             spacing: 10px;
             Icon { width: 24px; glyph: "\u{E74F}"; }
-            Text { text: "Pause the stream feed"; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+            Text { text: "Pause the Stream Feed"; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
             VerticalLayout {
                 alignment: center;
-                Toggle { label: "Pause the stream feed"; enabled: root.running; checked: root.paused; toggled(on) => { root.set-paused(on); } }
+                Toggle { label: "Pause the Stream Feed"; enabled: root.running; checked: root.paused; toggled(on) => { root.set-paused(on); } }
             }
         }
         Rectangle { height: 8px; }
@@ -237,13 +237,13 @@ export component Flyout inherits Window {
         HorizontalLayout {
             padding-top: 6px;
             alignment: space-between;
-            Btn { plain: true; font-size: 13px; glyph: "\u{E8A7}"; text: root.mini-player ? "Hide player" : "Mini player"; clicked => { root.run("mini-player"); } }
+            Btn { plain: true; font-size: 13px; glyph: "\u{E8A7}"; text: root.mini-player ? "Hide Player" : "Mini Player"; clicked => { root.run("mini-player"); } }
             Btn { plain: true; font-size: 13px; glyph: "\u{E8CD}"; text: "Disconnect"; enabled: root.running && root.song.connected; clicked => { root.run("disconnect"); } }
         }
         HorizontalLayout {
             alignment: space-between;
-            Btn { plain: true; font-size: 13px; glyph: "\u{E711}"; text: "Close app"; clicked => { root.run("quit"); } }
-            Btn { plain: true; font-size: 13px; glyph: "\u{E7E8}"; text: root.stopping ? "Stopping…" : "Quit and stop AirPlay"; enabled: !root.stopping; clicked => { root.run("quit-all"); } }
+            Btn { plain: true; font-size: 13px; glyph: "\u{E711}"; text: "Close App"; clicked => { root.run("quit"); } }
+            Btn { plain: true; font-size: 13px; glyph: "\u{E7E8}"; text: root.stopping ? "Stopping…" : "Quit and Stop AirPlay"; enabled: !root.stopping; clicked => { root.run("quit-all"); } }
         }
     }
 }
@@ -344,9 +344,9 @@ export component MiniPlayer inherits Window {
                 VerticalLayout {
                     alignment: start;
                     HorizontalLayout {
-                        MiniButton { look: root.look; glyph: "\u{E718}"; label: "Always on top"; checked: root.on-top; clicked => { root.run("pin"); } }
+                        MiniButton { look: root.look; glyph: "\u{E718}"; label: "Always on Top"; checked: root.on-top; clicked => { root.run("pin"); } }
                         MiniButton { look: root.look; glyph: "\u{E712}"; label: "Settings"; clicked => { root.run("settings"); } }
-                        MiniButton { look: root.look; glyph: "\u{E711}"; size: 12px; label: "Hide the mini player"; clicked => { root.run("hide"); } }
+                        MiniButton { look: root.look; glyph: "\u{E711}"; size: 12px; label: "Hide the Mini Player"; clicked => { root.run("hide"); } }
                     }
                 }
             }
@@ -370,14 +370,14 @@ export component MiniPlayer inherits Window {
             }
             HorizontalLayout {
                 spacing: 2px;
-                MiniButton { look: root.look; glyph: "\u{E892}"; label: "Previous track"; enabled: root.song.can-control; clicked => { root.run("previtem"); } }
-                MiniButton { look: root.look; glyph: root.song.playing ? "\u{E769}" : "\u{E768}"; label: "Play or pause"; enabled: root.song.can-control; clicked => { root.run("playpause"); } }
-                MiniButton { look: root.look; glyph: "\u{E893}"; label: "Next track"; enabled: root.song.can-control; clicked => { root.run("nextitem"); } }
+                MiniButton { look: root.look; glyph: "\u{E892}"; label: "Previous Track"; enabled: root.song.can-control; clicked => { root.run("previtem"); } }
+                MiniButton { look: root.look; glyph: root.song.playing ? "\u{E769}" : "\u{E768}"; label: "Play or Pause"; enabled: root.song.can-control; clicked => { root.run("playpause"); } }
+                MiniButton { look: root.look; glyph: "\u{E893}"; label: "Next Track"; enabled: root.song.can-control; clicked => { root.run("nextitem"); } }
                 Rectangle { horizontal-stretch: 1; }
                 MiniButton { look: root.look; glyph: root.song.muted ? "\u{E74F}" : "\u{E767}"; label: "Mute"; enabled: root.has-volume; clicked => { root.run("mute"); } }
                 Slide {
                     width: 140px;
-                    label: "AirPlay volume";
+                    label: "AirPlay Volume";
                     enabled: root.has-volume;
                     value: root.volume;
                     accent: self.enabled ? root.look.accent : root.look.accent.with-alpha(0.6);

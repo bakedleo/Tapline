@@ -501,7 +501,7 @@ namespace
         case State::Other:
             return "Ready. Another receiver shows something now.";
         default:
-            return "Ready. Mirror a screen or send a video to a receiver of Tapline. For this, \"Receive video\" has to be on in the Tapline app, and its icon in the notification area.";
+            return "Ready. Mirror a screen or send a video to a receiver of Tapline. For this, \"Receive Video\" has to be on in the Tapline app, and its icon in the notification area.";
         }
     }
 
@@ -520,7 +520,7 @@ namespace
         case TAPLINE_SOUND_NO_PICTURE:
             return "The sound comes from this source as soon as it shows a picture.";
         case TAPLINE_SOUND_FEED_OFF:
-            return "No sound: \"Send audio to OBS\" is off in the Tapline app.";
+            return "No sound: \"Send Audio to OBS\" is off in the Tapline app.";
         default:
             return "No sound: the Tapline service isn't running.";
         }
@@ -530,8 +530,8 @@ namespace
     {
         auto* v = static_cast<Video*>(data);
         obs_properties_t* props = obs_properties_create();
-        obs_property_t* list = obs_properties_add_list(props, "receiver", "AirPlay receiver", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-        obs_property_list_add_string(list, "Any receiver", "");
+        obs_property_t* list = obs_properties_add_list(props, "receiver", "AirPlay Receiver", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+        obs_property_list_add_string(list, "Any Receiver", "");
         HANDLE mapping = nullptr;
         const tapline_directory* directory = open_directory(&mapping);
         tapline_dir_entry entries[TAPLINE_MAX_RECEIVERS];
@@ -552,10 +552,10 @@ namespace
         if (!isListed)
             obs_property_list_add_string(list, count ? "(removed receiver)" : "(Tapline isn't running)", wanted.c_str());
 
-        obs_property_t* size = obs_properties_add_list(props, "size", "Size of the source", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+        obs_property_t* size = obs_properties_add_list(props, "size", "Size of the Source", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
         for (const auto& [name, value] : { std::pair{ "1920 x 1080", "1920x1080" }, std::pair{ "1280 x 720", "1280x720" },
                  std::pair{ "2560 x 1440", "2560x1440" }, std::pair{ "3840 x 2160", "3840x2160" },
-                 std::pair{ "1080 x 1920 (upright)", "1080x1920" }, std::pair{ "1080 x 1080 (square)", "1080x1080" } })
+                 std::pair{ "1080 x 1920 (Upright)", "1080x1920" }, std::pair{ "1080 x 1080 (Square)", "1080x1080" } })
             obs_property_list_add_string(size, name, value);
         obs_property_set_long_description(size, "It stays the same, whatever plays: the picture is as large as possible in it, and what is left is transparent. So nothing jumps in the scene when a phone is turned.");
         obs_properties_add_text(props, "status", StateText(v), OBS_TEXT_INFO);

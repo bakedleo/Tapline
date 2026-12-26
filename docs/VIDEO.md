@@ -102,7 +102,7 @@ The mini player of the app stands in the same stack, on the screen and in the co
 right if that is the centre). It is another process and another kind of window, but the same code: `stacked.rs` has what a
 window in a stack does, `hold.rs` whether somebody holds it (from the press on: then nothing else moves it), and `app/src/mini.rs`
 joins both to the window of Slint. Dragged out, it stays there also the next time (`miniPlayerInStack`, `miniPlayerX`, `miniPlayerY`
-in `app.json`), until somebody drops it in the stack or takes "Back to stack" in its menu (right mouse button). A place that an
+in `app.json`), until somebody drops it in the stack or takes "Back to Stack" in its menu (right mouse button). A place that an
 earlier version saved stays, unless it is the one where that version put it by itself.
 
 The thread of the window only says what the controls look like (`controls.rs`, a list of shapes). Whoever draws
@@ -116,11 +116,11 @@ next window begins with the sound on. As with the volume of the phone, what OBS 
 **Closing it** (button, menu, Ctrl+W, Alt+F4) ends what is shown, unless a source in OBS takes the pictures: then the window
 only goes away, and the button says so. It stays away for this session, which is one mirrored screen or one play queue of an app with
 all its videos and changes of quality; the next one has its window again. Ten seconds after the last look
-of OBS a session without a window that somebody has closed ends. The popup of the tray icon has "Show video" and "Stop video" meanwhile
+of OBS a session without a window that somebody has closed ends. The popup of the tray icon has "Show Video" and "Stop Video" meanwhile
 (`video.show` and `video.stop` of the service): right under the song, or in its place if there is none, also with
 "OBS only".
 
-**The phone** has to notice it, too. A mirrored screen that somebody ends here (the window, "Stop video", or OBS as
+**The phone** has to notice it, too. A mirrored screen that somebody ends here (the window, "Stop Video", or OBS as
 above) ends with its whole connection: the receiver closes picture, sound, event channel and control connection, as
 if it had been switched off (`engine/src/video/ending.rs`). A video of an app is told as stopped, and its connection
 stays; but if the phone mirrors its screen as well, that ends, too: else it would go back to it, and the

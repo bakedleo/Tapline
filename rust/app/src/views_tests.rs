@@ -61,7 +61,7 @@ fn updates_tell_what_happens() {
     assert!(ready.can_install && ready.can_check && ready.can_go_back && ready.betas);
     // (settings saved by a version without it)
     assert!(!updates(&status, &json!({ "channel": "prerelease" })).betas);
-    assert_eq!((ready.install.as_str(), ready.check.as_str()), ("Install now", "weekly"));
+    assert_eq!((ready.install.as_str(), ready.check.as_str()), ("Install Now", "weekly"));
     // (in the format of this PC's user)
     assert!(
         ready.last_check.starts_with("Last checked ") && ready.last_check.contains("23"),

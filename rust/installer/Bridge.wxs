@@ -62,7 +62,7 @@
       <ComponentRef Id="Shortcut" />
       <ComponentRef Id="RunAtSignIn" />
     </Feature>
-    <Feature Id="ObsPlugin" Title="OBS Studio plugin" Description="Adds the Tapline AirPlay source to OBS Studio (also if OBS is installed later)." Level="1">
+    <Feature Id="ObsPlugin" Title="OBS Studio Plugin" Description="Adds the Tapline AirPlay source to OBS Studio (also if OBS is installed later)." Level="1">
       <Level Value="0" Condition="OBSPLUGIN = &quot;0&quot; OR (WIX_UPGRADE_DETECTED AND NOT HASPLUGIN)" />
       <ComponentGroupRef Id="ObsPluginFiles" />
     </Feature>

@@ -65,8 +65,8 @@ RestartIfNeededByRun=no
 SetupLogging=yes
 
 [Tasks]
-Name: "obsplugin"; Description: "OBS Studio plugin: adds the sources Tapline AirPlay and Tapline Video (also if OBS is installed later)"; Check: OffersPlugin
-Name: "signin"; Description: "Show Tapline in the notification area after signing in"
+Name: "obsplugin"; Description: "OBS Studio Plugin: adds the sources Tapline AirPlay and Tapline Video (also if OBS is installed later)"; Check: OffersPlugin
+Name: "signin"; Description: "Show Tapline in the Notification Area After Signing In"
 
 [Dirs]
 Name: "{code:DataDir}"; Flags: uninsneveruninstall

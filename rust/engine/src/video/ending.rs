@@ -21,7 +21,7 @@ pub enum By {
     Window,
     /// there was no window, and OBS doesn't take the pictures any more
     Obs,
-    /// "Stop video" in the popup of the tray icon
+    /// "Stop Video" in the popup of the tray icon
     App,
 }
 
@@ -30,7 +30,7 @@ impl By {
         match self {
             Self::Window => "the window was closed",
             Self::Obs => "there was no window, and OBS doesn't take it any more",
-            Self::App => "\"Stop video\" in the app",
+            Self::App => "\"Stop Video\" in the app",
         }
     }
 }
@@ -183,7 +183,7 @@ mod tests {
         assert_eq!(screen.by(), Some(By::App));
         screen.tell(&["picture", "sound"], &reporter);
         assert!(
-            written.text().contains("\"Stop video\" in the app. Closed: picture, sound"),
+            written.text().contains("\"Stop Video\" in the app. Closed: picture, sound"),
             "{}",
             written.text()
         );

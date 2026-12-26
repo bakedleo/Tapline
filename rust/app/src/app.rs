@@ -1533,7 +1533,7 @@ impl App {
         if playing.title.is_empty() {
             return;
         }
-        self.popup.set_caption("Now playing via AirPlay".into());
+        self.popup.set_caption("Now Playing via AirPlay".into());
         self.popup.set_text(playing.title.as_str().into());
         self.popup.set_detail(playing.artist.as_str().into());
         self.popup.set_has_cover(true);
@@ -1547,7 +1547,7 @@ impl App {
             self.popup_shows_song.set(false);
             let is_mute = playing.volume_db <= MUTE;
             let text = if is_mute { "Muted".into() } else { format!("{}%", percent(playing.volume_db)) };
-            self.popup.set_caption("AirPlay volume".into());
+            self.popup.set_caption("AirPlay Volume".into());
             self.popup.set_text(text.into());
             self.popup.set_detail(playing.receiver_name.as_str().into());
             self.popup.set_has_cover(false);

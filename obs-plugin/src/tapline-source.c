@@ -404,7 +404,7 @@ static DWORD WINAPI reader_thread(LPVOID param)
 			Sleep(100);
 			continue;
 		}
-		/* "Follow AirPlay volume": move this source's fader with the sender's volume while a sender is connected */
+		/* "Follow AirPlay Volume": move this source's fader with the sender's volume while a sender is connected */
 		if (ctx->follow_volume && (h->flags & TAPLINE_FLAG_SENDER_GAIN) && (h->flags & TAPLINE_FLAG_SESSION) &&
 		    now - ctx->user_move_ns > 1500000000LL) { /* not while the user drags the fader (late echoes) */
 			float gain = h->sender_gain;
@@ -591,7 +591,7 @@ static const char *state_text(LONG state)
 	case STATE_NO_RECEIVER:
 		return "This receiver was removed in the Tapline app. Pick another one.";
 	case STATE_FEED_OFF:
-		return "\"Send audio to OBS\" is off in the Tapline app.";
+		return "\"Send Audio to OBS\" is off in the Tapline app.";
 	case STATE_CONNECTING:
 		return "Connecting to the Tapline service...";
 	default:
@@ -606,7 +606,7 @@ static obs_properties_t *tapline_properties(void *data)
 	const LONG state = ctx ? ctx->state : STATE_CONNECTING;
 
 	/* the receivers, by name */
-	obs_property_t *list = obs_properties_add_list(props, "receiver", "AirPlay receiver", OBS_COMBO_TYPE_LIST,
+	obs_property_t *list = obs_properties_add_list(props, "receiver", "AirPlay Receiver", OBS_COMBO_TYPE_LIST,
 						       OBS_COMBO_FORMAT_STRING);
 	HANDLE mapping = NULL;
 	const tapline_directory *dir = open_directory(&mapping);
@@ -615,7 +615,7 @@ static obs_properties_t *tapline_properties(void *data)
 	close_directory(mapping, dir);
 
 	char first[TAPLINE_NAME_CHARS + 32];
-	snprintf(first, sizeof(first), count ? "First receiver (%s)" : "First receiver", count ? entries[0].name : "");
+	snprintf(first, sizeof(first), count ? "First Receiver (%s)" : "First Receiver", count ? entries[0].name : "");
 	obs_property_list_add_string(list, first, "");
 	bool wanted_listed = false;
 	char wanted[TAPLINE_ID_CHARS] = "";
@@ -637,7 +637,7 @@ static obs_properties_t *tapline_properties(void *data)
 	char text[256];
 	snprintf(text, sizeof(text), state_text(state), name);
 	obs_properties_add_text(props, "status", text, OBS_TEXT_INFO);
-	obs_property_t *p = obs_properties_add_bool(props, "follow_volume", "Follow AirPlay volume");
+	obs_property_t *p = obs_properties_add_bool(props, "follow_volume", "Follow AirPlay Volume");
 	obs_property_set_long_description(p, "Moves this source's volume fader with the volume set on the iPhone, iPad or "
 					     "Mac. Off: the sender's volume doesn't change what OBS gets.");
 	return props;

@@ -7,7 +7,7 @@
 //!   open W H       a new window with this normal size        close N        closes window N
 //!   size N W H     as if the user had resized it             full N         full screen on or off
 //!   out N X Y      dragged out of the stack, to X Y          drop N X Y     dropped there
-//!   back N         "Back to stack"                           corner C       1 to 4, see the spec
+//!   back N         "Back to Stack"                           corner C       1 to 4, see the spec
 //!   stats          messages received and posted, windows moved                quit
 //! The windows can also be dragged with the mouse.
 

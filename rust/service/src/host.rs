@@ -112,7 +112,7 @@ fn register(
         let mut list = this.upgrade().map(|this| this.health()).unwrap_or_default();
         list.extend(updates.as_ref().map(|health| health()));
         let detail = if has_feed { "Shared memory ready" } else { "Shared memory could not be created" };
-        list.push(json!({ "id": "obsfeed", "label": "OBS feed", "ok": has_feed, "detail": detail }));
+        list.push(json!({ "id": "obsfeed", "label": "OBS Feed", "ok": has_feed, "detail": detail }));
         Ok(list.into())
     });
     // "busy": something plays or OBS is live, not a good time to restart the service

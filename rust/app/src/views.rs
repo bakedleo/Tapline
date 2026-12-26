@@ -43,7 +43,7 @@ pub fn outputs(devices: &Value, speakers: &Value) -> Outputs {
     let chosen = found.unwrap_or_else(|| {
         let name = speakers["deviceName"].as_str().filter(|name| !name.is_empty());
         let at = list.len().min(1);
-        list.insert(at, (id.into(), format!("{} (not connected)", name.unwrap_or("Your chosen speaker"))));
+        list.insert(at, (id.into(), format!("{} (not connected)", name.unwrap_or("Your Chosen Speaker"))));
         at
     });
     Outputs { list, chosen, note }
@@ -225,9 +225,9 @@ fn choice(settings: &AppSettings, key: &str, default: &str) -> (Color, SharedStr
 }
 
 pub fn player_settings(settings: &AppSettings) -> ui::PlayerSettings {
-    let (background, background_text) = choice(settings, "miniBackground", "Blurred (default)");
-    let (text, text_text) = choice(settings, "miniText", "Theme (default)");
-    let (accent, accent_text) = choice(settings, "miniAccent", "App color (default)");
+    let (background, background_text) = choice(settings, "miniBackground", "Blurred (Default)");
+    let (text, text_text) = choice(settings, "miniText", "Theme (Default)");
+    let (accent, accent_text) = choice(settings, "miniAccent", "App Color (Default)");
     let number = |key| settings.number(key) as f32;
     ui::PlayerSettings {
         shown: settings.is_on("miniPlayer"),
@@ -280,13 +280,13 @@ pub fn schemes() -> Vec<SharedString> {
 
 pub fn outlines(settings: &AppSettings) -> Vec<ui::Outline> {
     let texts = [
-        ("\u{E8D2}", "Text outline", "Like subtitles: the title, artist and times"),
-        ("\u{E735}", "Icon outline", "The buttons and the volume icon"),
-        ("\u{E9E9}", "Line outline", "The seek and volume bars"),
-        ("\u{EB9F}", "Album art outline", "A frame around the cover"),
+        ("\u{E8D2}", "Text Outline", "Like subtitles: the title, artist and times"),
+        ("\u{E735}", "Icon Outline", "The buttons and the volume icon"),
+        ("\u{E9E9}", "Line Outline", "The seek and volume bars"),
+        ("\u{EB9F}", "Album Art Outline", "A frame around the cover"),
     ];
     let row = |(kind, (glyph, title, description)): (&str, (&str, &str, &str))| {
-        let (color, color_text) = choice(settings, &format!("outline_{kind}_color"), "Black (default)");
+        let (color, color_text) = choice(settings, &format!("outline_{kind}_color"), "Black (Default)");
         ui::Outline {
             kind: kind.into(),
             glyph: glyph.into(),
@@ -442,7 +442,7 @@ pub fn obs() -> ui::ObsState {
         },
         pill: pill.into(),
         pill_kind: pill_kind.into(),
-        plugin: format!("Tapline AirPlay plugin {}", plugin.as_deref().unwrap_or_default()).trim_end().into(),
+        plugin: format!("Tapline AirPlay Plugin {}", plugin.as_deref().unwrap_or_default()).trim_end().into(),
         plugin_note: match (&plugin, is_tested) {
             (None, _) => format!("Not installed · goes to {place}"),
             _ if is_old => {
@@ -510,7 +510,7 @@ pub fn obs_health() -> ui::Health {
     let plugin = Plugin::new().version();
     let obs = desktop::find_obs().and_then(|dir| obs::obs_version(&dir));
     ui::Health {
-        label: "OBS plugin".into(),
+        label: "OBS Plugin".into(),
         ok: plugin.is_some(),
         detail: match (plugin, obs) {
             (None, _) => "Not installed (see OBS Studio)".into(),
@@ -570,8 +570,8 @@ pub fn updates(status: &Value, settings: &Value) -> ui::Updates {
         detail: detail.join(" · ").into(),
         page: if text("latest").is_empty() { "" } else { text("page") }.into(),
         install: match state {
-            "waiting" => "Waiting for playback to stop",
-            "ready" | "available" => "Install now",
+            "waiting" => "Waiting for Playback to Stop",
+            "ready" | "available" => "Install Now",
             _ => "",
         }
         .into(),

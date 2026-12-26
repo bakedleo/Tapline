@@ -965,7 +965,7 @@ impl Receiver {
         let error = self.error();
         json!({
             "id": format!("receiver:{}", self.id),
-            "label": format!("AirPlay receiver \"{}\"", self.name()),
+            "label": format!("AirPlay Receiver \"{}\"", self.name()),
             "ok": error.is_none(),
             "detail": error.unwrap_or_else(|| "Advertised".into()),
         })

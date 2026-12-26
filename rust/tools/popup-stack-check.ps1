@@ -517,9 +517,9 @@ if ($App) {
         $w = Win $mini; [T]::Resize($mini, $w.W, $w.Ht + 18); [void](Settled "higher" 3 0 4)
         $n = Win $mini; Expect ($n.Ht -eq $w.Ht + 18 -and ($n.Size -band [uint32]::MaxValue) -eq $n.Ht) "it is $($n.Ht) high, and says $($n.Size -band [uint32]::MaxValue)"
         [T]::Resize($mini, $w.W, $w.Ht); [void](Settled "lower" 3 0 4); Expect ((Win $mini).Rect -eq $r) "not back"
-        # out, and "Back to stack": to its end
+        # out, and "Back to Stack": to its end
         Drag-Mini 60 300 $null; [void](Settled "out" 3 0 3); Expect ((Win $mini).Ver -eq 0) "it is still in the stack"
-        Menu-Mini 0x28, 0x28; [void](Settled "Back to stack" 3 0 4); Order-Is "Back to stack" $a.H, $b.H, $video, $mini
+        Menu-Mini 0x28, 0x28; [void](Settled "Back to Stack" 3 0 4); Order-Is "Back to Stack" $a.H, $b.H, $video, $mini
         Start-Sleep 1; Expect ((Saved).miniPlayerInStack -eq $true) "not saved that it's in"
         # the video in full screen and back
         $r = (Win $mini).Rect; $script:h = $video; Key 0x7A; [void](Wait-For { (Win $video).W -ge 1920 } 3); [void](Settled "full screen" 3 $video 4)

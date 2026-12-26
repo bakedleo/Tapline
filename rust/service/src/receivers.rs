@@ -538,7 +538,7 @@ impl Receivers {
         }
 
         register("audio.devices", |_, _| {
-            let mut list = vec![json!({ "id": "default", "name": "Windows default" })];
+            let mut list = vec![json!({ "id": "default", "name": "Windows Default" })];
             list.extend(list_devices().into_iter().map(|(id, name)| json!({ "id": id, "name": name })));
             list.push(json!({ "id": "off", "name": "Off" }));
             Ok(list.into())

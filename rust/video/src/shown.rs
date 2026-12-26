@@ -168,7 +168,7 @@ impl Windows {
     pub fn show(&self, reporter: &Reporter, name: &str, receiver: &str, session: u32) -> Option<Shown> {
         Screen::open(
             &self.stage,
-            &or(name, "Screen mirroring"),
+            &or(name, "Screen Mirroring"),
             receiver,
             session,
             log_to(reporter, "PICTURE"),

@@ -216,7 +216,7 @@ pub struct Screens {
 impl Screens {
     fn new(monitors: &[Monitor], id: &str, name: &str) -> Self {
         let mut list =
-            vec![Screen { id: String::new(), name: String::new(), label: "Primary monitor".into() }];
+            vec![Screen { id: String::new(), name: String::new(), label: "Primary Monitor".into() }];
         let known = monitors.iter().enumerate().filter(|(_, monitor)| !monitor.id.is_empty());
         list.extend(known.map(|(index, monitor)| Screen::new(index, monitor)));
         let found = if id.is_empty() {
@@ -227,7 +227,7 @@ impl Screens {
         };
         // (it stays chosen while it's off, until somebody takes another one)
         let chosen = found.unwrap_or_else(|| {
-            let name = if name.is_empty() { "Your chosen monitor" } else { name };
+            let name = if name.is_empty() { "Your Chosen Monitor" } else { name };
             let label = format!("{name} (not connected)");
             list.push(Screen { id: id.into(), name: name.into(), label });
             list.len() - 1
@@ -325,7 +325,7 @@ mod tests {
         let list = [monitor("a", "Dell"), monitor("b", ""), monitor("", "?")];
         let screens = Screens::new(&list, "b", "old");
         assert_eq!((screens.list.len(), screens.chosen, screens.is_missing), (3, 2, false));
-        assert_eq!(screens.get(0).unwrap().label, "Primary monitor");
+        assert_eq!(screens.get(0).unwrap().label, "Primary Monitor");
         assert_eq!(screens.get(1).unwrap().label, "1 - Dell, 1920 × 1080 (primary)");
         assert_eq!(screens.get(2).unwrap().label, "2 - 1920 × 1080");
         let screens = Screens::new(&list, "c", "TV");

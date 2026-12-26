@@ -750,7 +750,7 @@ namespace
     {
         obs_property_list_add_string(list, "None", "none");
         obs_property_list_add_string(list, "Fade", "fade");
-        obs_property_list_add_string(list, in ? "Slide in from the bottom" : "Slide out at the top", "slide_up");
+        obs_property_list_add_string(list, in ? "Slide In from the Bottom" : "Slide Out at the Top", "slide_up");
         obs_property_list_add_string(list, in ? "Slide in from the top" : "Slide out at the bottom", "slide_down");
         obs_property_list_add_string(list, in ? "Slide in from the right" : "Slide out to the left", "slide_left");
         obs_property_list_add_string(list, in ? "Slide in from the left" : "Slide out to the right", "slide_right");
@@ -764,13 +764,13 @@ namespace
         obs_properties_t* props = obs_properties_create();
 
         // the receivers, by name (as in the Tapline AirPlay source)
-        obs_property_t* list = obs_properties_add_list(props, "receiver", "AirPlay receiver", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+        obs_property_t* list = obs_properties_add_list(props, "receiver", "AirPlay Receiver", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
         HANDLE mapping = nullptr;
         const tapline_directory* dir = open_directory(&mapping);
         tapline_dir_entry entries[TAPLINE_MAX_RECEIVERS];
         const uint32_t count = dir ? read_directory(dir, entries, nullptr) : 0;
         close_directory(mapping, dir);
-        std::string first = count ? std::string("First receiver (") + entries[0].name + ")" : "First receiver";
+        std::string first = count ? std::string("First Receiver (") + entries[0].name + ")" : "First Receiver";
         obs_property_list_add_string(list, first.c_str(), "");
         std::string wanted;
 
@@ -790,72 +790,72 @@ namespace
             obs_property_list_add_string(list, "(removed receiver)", wanted.c_str());
 
         obs_property_t* show = obs_properties_add_list(props, "show", "Show", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-        obs_property_list_add_string(show, "While playing", "playing");
-        obs_property_list_add_string(show, "When the track changes (for a few seconds)", "track");
-        obs_property_list_add_string(show, "When a chat bot asks, !song (for a few seconds)", "request");
-        obs_property_list_add_string(show, "When the track changes or a chat bot asks (for a few seconds)", "track_request");
+        obs_property_list_add_string(show, "While Playing", "playing");
+        obs_property_list_add_string(show, "When the Track Changes (for a Few Seconds)", "track");
+        obs_property_list_add_string(show, "When a Chat Bot Asks, !song (for a Few Seconds)", "request");
+        obs_property_list_add_string(show, "When the Track Changes or a Chat Bot Asks (for a Few Seconds)", "track_request");
         obs_property_list_add_string(show, "Always", "always");
         obs_property_set_modified_callback(show, ShowModified);
-        obs_property_t* hold = obs_properties_add_int_slider(props, "hold_seconds", "Seconds shown", 2, 60, 1);
+        obs_property_t* hold = obs_properties_add_int_slider(props, "hold_seconds", "Seconds Shown", 2, 60, 1);
         obs_property_int_set_suffix(hold, " s");
 
-        obs_properties_add_bool(props, "show_art", "Album art");
-        obs_property_t* side = obs_properties_add_list(props, "art_side", "Album art side", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+        obs_properties_add_bool(props, "show_art", "Album Art");
+        obs_property_t* side = obs_properties_add_list(props, "art_side", "Album Art Side", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
         obs_property_list_add_string(side, "Left", "left");
         obs_property_list_add_string(side, "Right", "right");
-        obs_properties_add_bool(props, "show_album", "Album name");
-        obs_properties_add_bool(props, "show_progress", "Progress line (when the app sends the position)");
+        obs_properties_add_bool(props, "show_album", "Album Name");
+        obs_properties_add_bool(props, "show_progress", "Progress Line (When the App Sends the Position)");
 
         obs_property_t* in = obs_properties_add_list(props, "anim_in", "Appear", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
         AddAnimations(in, true);
         obs_property_t* out = obs_properties_add_list(props, "anim_out", "Disappear", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
         AddAnimations(out, false);
-        obs_properties_add_bool(props, "slide_fade", "Fade while sliding");
-        obs_property_t* ms = obs_properties_add_int_slider(props, "anim_ms", "Animation length", 100, 2000, 50);
+        obs_properties_add_bool(props, "slide_fade", "Fade While Sliding");
+        obs_property_t* ms = obs_properties_add_int_slider(props, "anim_ms", "Animation Length", 100, 2000, 50);
         obs_property_int_set_suffix(ms, " ms");
 
         obs_property_t* width = obs_properties_add_int_slider(props, "width", "Width", 240, 1400, 10);
         obs_property_int_set_suffix(width, " px");
-        for (const auto& [key, label] : { std::pair{ "margin_top", "Space above" }, std::pair{ "margin_bottom", "Space below" },
-                 std::pair{ "margin_left", "Space on the left" }, std::pair{ "margin_right", "Space on the right" } })
+        for (const auto& [key, label] : { std::pair{ "margin_top", "Space Above" }, std::pair{ "margin_bottom", "Space Below" },
+                 std::pair{ "margin_left", "Space on the Left" }, std::pair{ "margin_right", "Space on the Right" } })
         {
             obs_property_t* margin = obs_properties_add_int(props, key, label, 0, 2000, 1);
             obs_property_int_set_suffix(margin, " px");
             obs_property_set_long_description(margin, "Room between the card and the source's edge: the source grows by it, the card rests this far in, and slides still start beyond the edge");
         }
-        obs_properties_add_font(props, "font", "Title font (its size sets the height)");
-        obs_property_t* radius = obs_properties_add_int_slider(props, "radius", "Corner radius", 0, 60, 1);
+        obs_properties_add_font(props, "font", "Title Font (Its Size Sets the Height)");
+        obs_property_t* radius = obs_properties_add_int_slider(props, "radius", "Corner Radius", 0, 60, 1);
         obs_property_int_set_suffix(radius, " px");
-        obs_property_t* opacity = obs_properties_add_int_slider(props, "opacity", "Opacity (whole card)", 0, 100, 1);
+        obs_property_t* opacity = obs_properties_add_int_slider(props, "opacity", "Opacity (Whole Card)", 0, 100, 1);
         obs_property_int_set_suffix(opacity, "%");
-        obs_property_t* bgOpacity = obs_properties_add_int_slider(props, "bg_opacity", "Background opacity", 0, 100, 1);
+        obs_property_t* bgOpacity = obs_properties_add_int_slider(props, "bg_opacity", "Background Opacity", 0, 100, 1);
         obs_property_int_set_suffix(bgOpacity, "%");
-        obs_property_t* contentOpacity = obs_properties_add_int_slider(props, "content_opacity", "Text and album art opacity", 0, 100, 1);
+        obs_property_t* contentOpacity = obs_properties_add_int_slider(props, "content_opacity", "Text and Album Art Opacity", 0, 100, 1);
         obs_property_int_set_suffix(contentOpacity, "%");
         const auto borderWidth = [&](const char* key, const char* label) {
             obs_property_t* p = obs_properties_add_int_slider(props, key, label, 0, 10, 1);
             obs_property_int_set_suffix(p, " px");
         };
         obs_properties_add_color(props, "bg_color", "Background");
-        obs_properties_add_color_alpha(props, "border_color", "Background border");
-        borderWidth("border_width", "Background border width");
+        obs_properties_add_color_alpha(props, "border_color", "Background Border");
+        borderWidth("border_width", "Background Border Width");
 
-        obs_properties_add_color_alpha(props, "text_color", "Title colour");
-        obs_properties_add_color_alpha(props, "title_outline_color", "Title outline");
-        borderWidth("title_outline_width", "Title outline width");
+        obs_properties_add_color_alpha(props, "text_color", "Title Colour");
+        obs_properties_add_color_alpha(props, "title_outline_color", "Title Outline");
+        borderWidth("title_outline_width", "Title Outline Width");
 
-        obs_properties_add_font(props, "sub_font", "Artist / album font");
-        obs_properties_add_color_alpha(props, "sub_color", "Artist / album colour");
-        obs_properties_add_color_alpha(props, "sub_outline_color", "Artist / album outline");
-        borderWidth("sub_outline_width", "Artist / album outline width");
+        obs_properties_add_font(props, "sub_font", "Artist / Album Font");
+        obs_properties_add_color_alpha(props, "sub_color", "Artist / Album Colour");
+        obs_properties_add_color_alpha(props, "sub_outline_color", "Artist / Album Outline");
+        borderWidth("sub_outline_width", "Artist / Album Outline Width");
 
-        obs_properties_add_color_alpha(props, "art_border_color", "Album art border");
-        borderWidth("art_border_width", "Album art border width");
+        obs_properties_add_color_alpha(props, "art_border_color", "Album Art Border");
+        borderWidth("art_border_width", "Album Art Border Width");
 
-        obs_properties_add_color_alpha(props, "accent_color", "Progress line");
-        obs_properties_add_color_alpha(props, "bar_track_color", "Progress line background");
-        obs_properties_add_color_alpha(props, "bar_border_color", "Progress line border");
-        borderWidth("bar_border_width", "Progress line border width");
+        obs_properties_add_color_alpha(props, "accent_color", "Progress Line");
+        obs_properties_add_color_alpha(props, "bar_track_color", "Progress Line Background");
+        obs_properties_add_color_alpha(props, "bar_border_color", "Progress Line Border");
+        borderWidth("bar_border_width", "Progress Line Border Width");
         return props;
     }
 }

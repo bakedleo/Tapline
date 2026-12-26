@@ -62,7 +62,7 @@ Every stacked window carries these window properties (`SetProp`), as 64-bit valu
   48 x dpi / 96 pixels, counting the windows of all apps. Its order is halfway between its
   neighbours, or 2^20 below the first. Dropped last, or into an empty stack: the joining rule.
   If no number is free there, it takes the next place that has one.
-- "Back to stack" puts a window at the end.
+- "Back to Stack" puts a window at the end.
 - A window that changes corner or monitor keeps its order.
 - When displays change, each app publishes the monitor now in use.
 - While an app has a stacked window, it does the whole layout again every 2 seconds, with the

@@ -644,7 +644,7 @@ impl Inner {
 
     /// What the button does.
     fn closing(&self) -> &'static str {
-        if self.shared.is_taken.load(Acquire) { "Close window, OBS keeps the video" } else { "Stop video" }
+        if self.shared.is_taken.load(Acquire) { "Close Window, OBS Keeps the Video" } else { "Stop Video" }
     }
 
     fn show_controls(&self, window: HWND, is_shown: bool) {
@@ -775,14 +775,14 @@ impl Inner {
     fn menu(&self, window: HWND, place: (i32, i32)) {
         const SETTINGS: u32 = 10;
         let is_full = self.full.get().is_some();
-        let sound = if self.shared.is_muted.load(Acquire) { "Sound on" } else { "Sound off" };
-        let size = if is_full { "Leave full screen" } else { "Full screen" };
+        let sound = if self.shared.is_muted.load(Acquire) { "Sound On" } else { "Sound Off" };
+        let size = if is_full { "Leave Full Screen" } else { "Full Screen" };
         let mut buttons = vec![(Button::Sound, sound, false)];
         if !is_full {
-            buttons.push((Button::OnTop, "Always on top", self.is_on_top()));
+            buttons.push((Button::OnTop, "Always on Top", self.is_on_top()));
             if self.stacked.is_out() {
                 let is_stack = stack::Corner::of(self.look.borrow().corner).is_some();
-                let text = if is_stack { "Back to stack" } else { "Back to its place" };
+                let text = if is_stack { "Back to Stack" } else { "Back to Its Place" };
                 buttons.push((Button::BackToCorner, text, false));
             }
         }
@@ -792,7 +792,7 @@ impl Inner {
         for (number, (button, text, is_on)) in (1..).zip(&buttons) {
             if *button == Button::Close {
                 entries.push(Entry::Line);
-                entries.push(Entry::Item(SETTINGS, "Video settings".into(), false));
+                entries.push(Entry::Item(SETTINGS, "Video Settings".into(), false));
                 entries.push(Entry::Line);
             }
             entries.push(Entry::Item(number, (*text).into(), *is_on));
