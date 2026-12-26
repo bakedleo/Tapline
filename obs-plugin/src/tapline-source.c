@@ -1,6 +1,7 @@
 /*
  * The Tapline AirPlay source: reads the service's shared-memory ring and hands the audio to OBS with the
  * timestamps the service gave it, so it lines up with the PC's speakers and with the rest of the scene.
+ * The same reader gives "Tapline Video" its sound, if no active source of this kind has it already.
  * Copyright (C) 2026 Tapline contributors. GPL-2.0-or-later.
  */
 #include <obs-module.h>
@@ -20,11 +21,19 @@
 #define HEARTBEAT_TIMEOUT_NS 3000000000LL
 #define EARLY_NS 5000000LL       /* hand a block to OBS up to 5 ms before it is due */
 #define LATE_LIMIT_NS 500000000LL /* blocks more than 0.5 s late are skipped */
+#define AHEAD_LIMIT_NS 2000000000LL /* so are those further ahead than this: the time is wrong, and the rest would wait */
 
 enum tapline_state { STATE_CONNECTING, STATE_NO_SERVICE, STATE_IDLE, STATE_PLAYING, STATE_FEED_OFF, STATE_NO_RECEIVER };
 
 struct tapline_source {
 	obs_source_t *source;
+	bool is_video;               /* it belongs to a "Tapline Video" source */
+	volatile LONG mode;          /* of a video: enum tapline_sound_mode */
+	volatile LONG has_picture;   /* of a video */
+	volatile LONG from;          /* of a video: enum tapline_sound_from */
+	volatile LONG active;        /* in a scene that is on air: OBS mixes it */
+	struct tapline_source *next; /* the list below */
+	char heard_id[TAPLINE_ID_CHARS]; /* with its lock: the receiver it reads */
 	HANDLE thread;
 	volatile LONG stop;
 
@@ -55,6 +64,83 @@ struct tapline_source {
 	float buffer[TAPLINE_BLOCK_FRAMES * TAPLINE_MAX_CHANNELS];
 };
 
+/* the sources there are, those of "Tapline Video", too; the newest first */
+static SRWLOCK sources_lock = SRWLOCK_INIT;
+static struct tapline_source *sources;
+
+static void add_source(struct tapline_source *ctx)
+{
+	AcquireSRWLockExclusive(&sources_lock);
+	ctx->next = sources;
+	sources = ctx;
+	ReleaseSRWLockExclusive(&sources_lock);
+}
+
+static void remove_source(struct tapline_source *ctx)
+{
+	AcquireSRWLockExclusive(&sources_lock);
+	for (struct tapline_source **at = &sources; *at; at = &(*at)->next) {
+		if (*at == ctx) {
+			*at = ctx->next;
+			break;
+		}
+	}
+	ReleaseSRWLockExclusive(&sources_lock);
+}
+
+static void set_heard(struct tapline_source *ctx, const char *id)
+{
+	if (strcmp(ctx->heard_id, id) == 0)
+		return; /* (only its own thread writes it) */
+	AcquireSRWLockExclusive(&sources_lock);
+	snprintf(ctx->heard_id, sizeof(ctx->heard_id), "%s", id);
+	ReleaseSRWLockExclusive(&sources_lock);
+}
+
+/* of a video whose sound is "Automatic": who else gives the sound, or nobody: "here" */
+static enum tapline_sound_from heard_elsewhere(const struct tapline_source *ctx)
+{
+	enum tapline_sound_from from = TAPLINE_SOUND_HERE;
+	bool is_older = false;
+	AcquireSRWLockShared(&sources_lock);
+	for (const struct tapline_source *s = sources; s && from != TAPLINE_SOUND_THERE; s = s->next) {
+		if (s == ctx) {
+			is_older = true; /* those that follow */
+			continue;
+		}
+		if (!s->active || strcmp(s->heard_id, ctx->ring_id) != 0)
+			continue;
+		/* (of two videos the older one has it) */
+		if (!s->is_video)
+			from = TAPLINE_SOUND_THERE;
+		else if (s->mode == TAPLINE_SOUND_ALWAYS ||
+			 (is_older && s->mode == TAPLINE_SOUND_AUTOMATIC && s->has_picture))
+			from = TAPLINE_SOUND_TWIN;
+	}
+	ReleaseSRWLockShared(&sources_lock);
+	return from;
+}
+
+/* of a video: whether the sound is its own now. Asked for each block, so that a change is never heard twice
+   and leaves no gap. */
+static bool gives_sound(struct tapline_source *ctx)
+{
+	if (!ctx->is_video)
+		return true;
+	enum tapline_sound_from from = TAPLINE_SOUND_HERE;
+	if (ctx->mode == TAPLINE_SOUND_NEVER || !ctx->header)
+		from = TAPLINE_SOUND_NOBODY;
+	else if (!(ctx->header->flags & TAPLINE_FLAG_FEED_ENABLED))
+		from = TAPLINE_SOUND_FEED_OFF;
+	else if (ctx->mode == TAPLINE_SOUND_AUTOMATIC) {
+		from = heard_elsewhere(ctx);
+		if (from != TAPLINE_SOUND_THERE && !ctx->has_picture)
+			from = TAPLINE_SOUND_NO_PICTURE;
+	}
+	InterlockedExchange(&ctx->from, from);
+	return from == TAPLINE_SOUND_HERE;
+}
+
 static void close_ring(struct tapline_source *ctx)
 {
 	if (ctx->header) {
@@ -67,6 +153,23 @@ static void close_ring(struct tapline_source *ctx)
 	ctx->header = NULL;
 	ctx->mapping = NULL;
 	ctx->counted = false;
+	set_heard(ctx, "");
+}
+
+/* the first block which is still to be heard: it was written ahead of its time */
+static int64_t first_due(tapline_ring_header *h)
+{
+	const int64_t end = h->write_seq, now = (int64_t)os_gettime_ns();
+	int64_t from = end;
+
+	while (from > 0 && end - from < (int64_t)h->block_count - 8) {
+		const tapline_block *block = tapline_ring_block(h, from - 1);
+		if (block->seq != from - 1 || block->flush_epoch != h->flush_epoch || block->due_ns < now ||
+		    block->due_ns - now > AHEAD_LIMIT_NS)
+			break;
+		from--;
+	}
+	return from;
 }
 
 static bool open_ring(struct tapline_source *ctx, const char *id)
@@ -104,11 +207,12 @@ static bool open_ring(struct tapline_source *ctx, const char *id)
 		ctx->header = header;
 		ctx->writable = writable;
 		ctx->service_pid = header->service_pid;
-		ctx->read_seq = header->write_seq;
+		ctx->read_seq = first_due(header);
 		if (writable) {
 			InterlockedIncrement((volatile LONG *)&header->readers);
 			ctx->counted = true;
 		}
+		set_heard(ctx, id);
 		blog(LOG_INFO, LOG_PREFIX "connected to receiver %s (%s)", id, i == 0 ? "global" : "console");
 		return true;
 	}
@@ -153,6 +257,11 @@ static bool read_one(struct tapline_source *ctx, int64_t now)
 	}
 	const int64_t due = block->due_ns;
 
+	if (block->flush_epoch != h->flush_epoch || due - now > AHEAD_LIMIT_NS) {
+		/* not to be heard any more, or never: what comes after it must not wait for its time */
+		ctx->read_seq++;
+		return true;
+	}
 	if (due - now > EARLY_NS && !(h->flags & TAPLINE_FLAG_LOW_LATENCY))
 		return false; /* not due yet: the speakers play it later */
 
@@ -183,6 +292,9 @@ static bool read_one(struct tapline_source *ctx, int64_t now)
 	if (now - due > LATE_LIMIT_NS)
 		return true; /* too late to be useful */
 
+	if (!gives_sound(ctx))
+		return true;
+
 	const uint64_t timestamp = (h->flags & TAPLINE_FLAG_LOW_LATENCY) ? (uint64_t)now : (uint64_t)due;
 	output_block(ctx, &copy, timestamp);
 
@@ -196,7 +308,7 @@ static DWORD WINAPI reader_thread(LPVOID param)
 	struct tapline_source *ctx = param;
 	int64_t next_open_try = 0;
 
-	LONG shown_state = STATE_CONNECTING;
+	LONG shown_state = STATE_CONNECTING, shown_from = -1;
 
 	while (!ctx->stop) {
 		/* the properties window shows the state as text: refresh it when the state changes */
@@ -204,6 +316,15 @@ static DWORD WINAPI reader_thread(LPVOID param)
 		if (state_now != shown_state) {
 			shown_state = state_now;
 			obs_source_update_properties(ctx->source);
+		} else if (ctx->is_video) {
+			if (!ctx->header)
+				InterlockedExchange(&ctx->from, TAPLINE_SOUND_NOBODY);
+			else
+				gives_sound(ctx);
+			if (ctx->from != shown_from) {
+				shown_from = ctx->from;
+				obs_source_update_properties(ctx->source);
+			}
 		}
 		const int64_t now = (int64_t)os_gettime_ns();
 
@@ -283,7 +404,7 @@ static DWORD WINAPI reader_thread(LPVOID param)
 			Sleep(100);
 			continue;
 		}
-		/* "Follow AirPlay volume": move this source's fader with the sender's volume while a sender is connected */
+		/* "Follow AirPlay Volume": move this source's fader with the sender's volume while a sender is connected */
 		if (ctx->follow_volume && (h->flags & TAPLINE_FLAG_SENDER_GAIN) && (h->flags & TAPLINE_FLAG_SESSION) &&
 		    now - ctx->user_move_ns > 1500000000LL) { /* not while the user drags the fader (late echoes) */
 			float gain = h->sender_gain;
@@ -309,7 +430,7 @@ static DWORD WINAPI reader_thread(LPVOID param)
 		}
 		/* the user moved the fader (not this source following the sender): tell the service, which can pass it
 		   on to the sender ("OBS fader sets the AirPlay volume" in the app) */
-		{
+		if (!ctx->is_video) {
 			const float fader = obs_source_get_volume(ctx->source);
 			if (ctx->seen_fader < 0.f) {
 				ctx->seen_fader = fader;
@@ -370,7 +491,17 @@ static void tapline_defaults(obs_data_t *settings)
 	obs_data_set_default_string(settings, "receiver", "");
 }
 
-static void *tapline_create(obs_data_t *settings, obs_source_t *source)
+static void tapline_activate(void *data)
+{
+	InterlockedExchange(&((struct tapline_source *)data)->active, 1);
+}
+
+static void tapline_deactivate(void *data)
+{
+	InterlockedExchange(&((struct tapline_source *)data)->active, 0);
+}
+
+static struct tapline_source *new_source(obs_source_t *source)
 {
 	struct tapline_source *ctx = bzalloc(sizeof(struct tapline_source));
 	ctx->source = source;
@@ -378,16 +509,64 @@ static void *tapline_create(obs_data_t *settings, obs_source_t *source)
 	ctx->applied_gain = -1.f;
 	ctx->seen_fader = -1.f;
 	InitializeCriticalSection(&ctx->lock);
-	tapline_update(ctx, settings);
-	ctx->thread = CreateThread(NULL, 0, reader_thread, ctx, 0, NULL);
-	if (ctx->thread)
-		SetThreadPriority(ctx->thread, THREAD_PRIORITY_TIME_CRITICAL);
 	return ctx;
 }
 
-static void tapline_destroy(void *data)
+static void start(struct tapline_source *ctx)
 {
-	struct tapline_source *ctx = data;
+	ctx->thread = CreateThread(NULL, 0, reader_thread, ctx, 0, NULL);
+	if (ctx->thread)
+		SetThreadPriority(ctx->thread, THREAD_PRIORITY_TIME_CRITICAL);
+}
+
+static void *tapline_create(obs_data_t *settings, obs_source_t *source)
+{
+	struct tapline_source *ctx = new_source(source);
+	tapline_update(ctx, settings);
+	add_source(ctx);
+	start(ctx);
+	return ctx;
+}
+
+struct tapline_source *tapline_sound_create(obs_source_t *source)
+{
+	struct tapline_source *ctx = new_source(source);
+	ctx->is_video = true;
+	ctx->from = TAPLINE_SOUND_NOBODY;
+	add_source(ctx);
+	start(ctx);
+	return ctx;
+}
+
+void tapline_sound_set(struct tapline_source *ctx, const char *id, bool has_picture)
+{
+	EnterCriticalSection(&ctx->lock);
+	if (strcmp(ctx->wanted_id, id) != 0) {
+		snprintf(ctx->wanted_id, sizeof(ctx->wanted_id), "%s", id);
+		InterlockedExchange(&ctx->reselect, 1);
+	}
+	LeaveCriticalSection(&ctx->lock);
+	InterlockedExchange(&ctx->has_picture, has_picture);
+}
+
+void tapline_sound_set_active(struct tapline_source *ctx, bool active)
+{
+	InterlockedExchange(&ctx->active, active);
+}
+
+void tapline_sound_set_mode(struct tapline_source *ctx, enum tapline_sound_mode mode)
+{
+	InterlockedExchange(&ctx->mode, mode);
+}
+
+enum tapline_sound_from tapline_sound_from(const struct tapline_source *ctx)
+{
+	return (enum tapline_sound_from)ctx->from;
+}
+
+void tapline_sound_destroy(struct tapline_source *ctx)
+{
+	remove_source(ctx); /* (another one goes on with the sound from here) */
 	InterlockedExchange(&ctx->stop, 1);
 	if (ctx->thread) {
 		WaitForSingleObject(ctx->thread, 5000);
@@ -395,6 +574,11 @@ static void tapline_destroy(void *data)
 	}
 	DeleteCriticalSection(&ctx->lock);
 	bfree(ctx);
+}
+
+static void tapline_destroy(void *data)
+{
+	tapline_sound_destroy(data);
 }
 
 static const char *state_text(LONG state)
@@ -407,7 +591,7 @@ static const char *state_text(LONG state)
 	case STATE_NO_RECEIVER:
 		return "This receiver was removed in the Tapline app. Pick another one.";
 	case STATE_FEED_OFF:
-		return "\"Send audio to OBS\" is off in the Tapline app.";
+		return "\"Send Audio to OBS\" is off in the Tapline app.";
 	case STATE_CONNECTING:
 		return "Connecting to the Tapline service...";
 	default:
@@ -422,7 +606,7 @@ static obs_properties_t *tapline_properties(void *data)
 	const LONG state = ctx ? ctx->state : STATE_CONNECTING;
 
 	/* the receivers, by name */
-	obs_property_t *list = obs_properties_add_list(props, "receiver", "AirPlay receiver", OBS_COMBO_TYPE_LIST,
+	obs_property_t *list = obs_properties_add_list(props, "receiver", "AirPlay Receiver", OBS_COMBO_TYPE_LIST,
 						       OBS_COMBO_FORMAT_STRING);
 	HANDLE mapping = NULL;
 	const tapline_directory *dir = open_directory(&mapping);
@@ -431,7 +615,7 @@ static obs_properties_t *tapline_properties(void *data)
 	close_directory(mapping, dir);
 
 	char first[TAPLINE_NAME_CHARS + 32];
-	snprintf(first, sizeof(first), count ? "First receiver (%s)" : "First receiver", count ? entries[0].name : "");
+	snprintf(first, sizeof(first), count ? "First Receiver (%s)" : "First Receiver", count ? entries[0].name : "");
 	obs_property_list_add_string(list, first, "");
 	bool wanted_listed = false;
 	char wanted[TAPLINE_ID_CHARS] = "";
@@ -453,7 +637,7 @@ static obs_properties_t *tapline_properties(void *data)
 	char text[256];
 	snprintf(text, sizeof(text), state_text(state), name);
 	obs_properties_add_text(props, "status", text, OBS_TEXT_INFO);
-	obs_property_t *p = obs_properties_add_bool(props, "follow_volume", "Follow AirPlay volume");
+	obs_property_t *p = obs_properties_add_bool(props, "follow_volume", "Follow AirPlay Volume");
 	obs_property_set_long_description(p, "Moves this source's volume fader with the volume set on the iPhone, iPad or "
 					     "Mac. Off: the sender's volume doesn't change what OBS gets.");
 	return props;
@@ -469,5 +653,7 @@ struct obs_source_info tapline_source_info = {
 	.get_properties = tapline_properties,
 	.get_defaults = tapline_defaults,
 	.update = tapline_update,
+	.activate = tapline_activate,
+	.deactivate = tapline_deactivate,
 	.icon_type = OBS_ICON_TYPE_AUDIO_INPUT,
 };

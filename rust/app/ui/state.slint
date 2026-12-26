@@ -1,0 +1,222 @@
+// What the settings window shows, and what it asks for. The program fills in the state; a control
+// never changes it itself.
+
+export struct ReceiverSettings {
+    name: string,
+    appear-as: string,
+    airplay1: bool,
+    airplay2: bool,
+    has-password: bool,
+    apple-home: bool,
+    relay: bool,
+    in-home: bool,
+    devices: [string],
+    device: int,
+    device-note: string,
+    follow-volume: bool,
+    latency: string,
+    exclusive: bool,
+    obs-enabled: bool,
+    obs-gain: float,
+    obs-fader: bool,
+    obs-mute: bool,
+    obs-limiter: bool,
+    obs-timing: string,
+}
+
+export struct ShareSettings {
+    lookup: bool,
+    country: string,
+    text: string,
+    text-no-link: string,
+    not-playing: string,
+    http: bool,
+    http-port: int,
+    udp: bool,
+    udp-port: int,
+    lan: bool,
+    announce: bool,
+    announce-action: string,
+    announce-host: string,
+    announce-port: int,
+    text-url: string,
+    json-url: string,
+}
+
+/// What the selected receiver does now.
+export struct Status {
+    state: string,
+    state-kind: string,
+    track: string,
+    artist: string,
+    connection: string,
+    cover: image,
+    speakers: string,
+    obs: string,
+    obs-sources: string,
+    sender-volume: string,
+    service: string,
+    link: string,
+    link-note: string,
+    chat: string,
+    hidden: bool,
+}
+
+export struct Outline {
+    kind: string,
+    glyph: string,
+    title: string,
+    description: string,
+    width: float,
+    color: color,
+    color-text: string,
+}
+
+/// The app's own settings.
+export struct PlayerSettings {
+    shown: bool,
+    on-top: bool,
+    theme: string,
+    background: color,
+    background-text: string,
+    background-opacity: float,
+    text: color,
+    text-text: string,
+    accent: color,
+    accent-text: string,
+    corners: float,
+    opacity: float,
+    popup: string,
+    popup-position: string,
+    popup-seconds: int,
+    popup-hide-full-screen: bool,
+    popup-hide-with-player: bool,
+    media-keys: bool,
+    hotkeys: bool,
+    volume-keys: bool,
+}
+
+/// Screens and videos of phones: `enabled` is a setting of the service.
+export struct VideoSettings {
+    enabled: bool,
+    screens: [string],
+    screen: int,
+    screen-missing: bool,
+    /// Bottom right, bottom left, top right, top left, centre
+    corner: int,
+    size: float,
+    on-top: bool,
+    full-screen: bool,
+    obs-only: bool,
+}
+
+/// Theme, colours and icon.
+export struct AppearanceSettings {
+    theme: string,
+    match-icon: bool,
+    /// Index in `schemes`; the first is the default.
+    scheme: int,
+    /// Index in `icons`
+    icon: int,
+    large: image,
+    small: image,
+}
+
+export struct IconChoice {
+    name: string,
+    picture: image,
+}
+
+export struct Health {
+    label: string,
+    ok: bool,
+    detail: string,
+    can-make-private: bool,
+}
+
+export struct PortableObs {
+    folder: string,
+    note: string,
+}
+
+export struct ObsState {
+    title: string,
+    description: string,
+    pill: string,
+    pill-kind: string,
+    plugin: string,
+    plugin-note: string,
+    can-install: bool,
+    /// Install, Update or Repair
+    install: string,
+    can-remove: bool,
+    portable: [PortableObs],
+}
+
+/// What came of something the user has asked for: "good", "neutral" or "caution".
+export struct Outcome {
+    kind: string,
+    title: string,
+    text: string,
+}
+
+export struct Updates {
+    /// This build looks for updates.
+    supported: bool,
+    title: string,
+    detail: string,
+    /// The release's page, if there is an update.
+    page: string,
+    /// Empty without an update to install.
+    install: string,
+    can-install: bool,
+    can-check: bool,
+    last-check: string,
+    check: string,
+    mode: string,
+    betas: bool,
+    previous: string,
+    can-go-back: bool,
+}
+
+export global State {
+    in property <bool> connected;
+    in property <string> service-note;
+    /// As the dot in the tray.
+    in property <string> app-state;
+    in property <color> app-state-color;
+    in property <[string]> receivers;
+    in property <int> selected;
+    in property <bool> can-add;
+    in property <bool> can-remove;
+    in property <ReceiverSettings> receiver;
+    in property <ShareSettings> share;
+    in property <Status> status;
+    in property <float> speaker-level;
+    in property <float> obs-level;
+    in property <PlayerSettings> player;
+    in property <VideoSettings> video;
+    in property <[Outline]> outlines;
+    in property <AppearanceSettings> appearance;
+    in property <[IconChoice]> icons;
+    in property <[string]> schemes;
+    in property <[Health]> health;
+    in property <ObsState> obs;
+    in-out property <Outcome> obs-result;
+    in property <Updates> updates;
+    in property <string> log-dir;
+    in-out property <string> page: "overview";
+    /// A question or a message over the window: "", "add", "remove", "go-back" or "message".
+    in-out property <string> dialog;
+    in-out property <string> dialog-text;
+}
+
+/// A setting's path starts with where it is: "receiver", "share", "video", "updates" or "app".
+export global Do {
+    callback set-bool(path: string, value: bool);
+    callback set-number(path: string, value: float);
+    callback set-text(path: string, value: string);
+    callback set-color(path: string, value: color);
+    callback select-receiver(int);
+    callback run(command: string, argument: string);
+}

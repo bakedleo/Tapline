@@ -134,6 +134,10 @@ for OBS 30-32; OBS 33 loads the new copy first and skips that one. Portable OBS 
 `<OBS>\plugins\tapline-airplay\`, older portable OBS the legacy `obs-plugins\64bit` + `data\obs-plugins`.
 `Tapline.exe --page obs` / `--flyout` / `--tray` open a page, the tray flyout, or the tray only.
 
+## Video (experiment)
+
+Screen mirroring and the videos of apps, the window, and the design for video in OBS: see [VIDEO.md](VIDEO.md).
+
 ## RPC methods
 
 `service.info`, `service.status`, `service.health`, `settings.get {section?}`, `settings.set {section, values}`,

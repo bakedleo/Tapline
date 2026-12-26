@@ -1,0 +1,4 @@
+# Microsoft's C runtime inside the programs. As files next to them (vcruntime140.dll, msvcp140.dll) the installer
+# would ask to close every program that uses files of the same names, as 0.2.0 to 0.2.2 did.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

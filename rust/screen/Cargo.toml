@@ -1,0 +1,35 @@
+[package]
+name = "tapline-screen"
+description = "A window which shows the screen a phone sends (H.264 with Media Foundation, Direct3D 11)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# pictures and tones for the tests
+test-media = []
+
+[[example]]
+name = "test-stream"
+required-features = ["test-media"]
+
+[dependencies]
+tapline-ipc = { path = "../ipc" }
+windows-core = "0.101"
+
+[dependencies.windows]
+version = "0.101"
+features = [
+    "Devices_Enumeration", "Foundation", "Graphics_DirectX_Direct3D11", "Media_Core", "Media_Playback", "Media_Streaming_Adaptive",
+    "Storage_Streams", "Web_Http", "Web_Http_Filters", "Web_Http_Headers", "Win32_System_WinRT_Direct3D11",
+    "Win32_Devices_Display", "Win32_Foundation", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dwm", "Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D_Fxc",
+    "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Media",
+    "Win32_Media_MediaFoundation", "Win32_Security",
+    "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_SystemInformation", "Win32_System_Power",
+    "Win32_System_Variant",
+    "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
+]

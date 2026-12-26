@@ -1,0 +1,16 @@
+[package]
+name = "tapline-video"
+description = "The video program: shows the screen of a phone and plays the videos of apps, with the rights of the user"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+log = "0.4"
+tapline-engine = { path = "../engine" }
+tapline-ipc = { path = "../ipc" }
+tapline-screen = { path = "../screen" }

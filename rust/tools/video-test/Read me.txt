@@ -1,0 +1,28 @@
+Tapline video test 3
+====================
+
+An experiment, not a new version. Your installed Tapline stays as it is: its service is stopped while the
+test runs and started again at the end.
+
+Extract the whole zip into a new folder and open "Start test.cmd". Windows asks for administrator rights.
+There is ONE receiver now: "Tapline Video". Its window opens and closes by itself.
+
+1. Screen with sound: Control Center, Screen Mirroring, choose "Tapline Video". Open a video in Photos and
+   SWITCH ITS SOUND ON there (it plays muted at first). Do you hear it on the PC, in step with the
+   picture? Does the picture follow your finger faster than last time? Turn the phone once, then stop.
+   Please don't mirror anything private.
+2. YouTube: play a video, tap the AirPlay button in the video, choose "Tapline Video". Picture and sound
+   should come from the PC. Pause and go on, jump to another place, change the volume, start another video,
+   then disconnect.
+3. Music afterwards: play a song to "Tapline Video". Does it still work?
+4. Press Enter in the black window. A folder with the log opens. Send the log and your notes.
+
+If the window was closed some other way, open "Back to normal.cmd".
+To remove the test, delete the folder.
+
+The log has no names, addresses, ids or keys in it, and nothing you mirror or play is saved. It does
+say which app sent a video. For YouTube the PC loads the video from Google, as the YouTube app would.
+
+Tapline is free software under the GPL 3 (LICENSE.txt). Source of this test: branch "video-experiment" of
+https://git.szehner.com/claude/tapline. Parts come from UxPlay, playfair and RustPlay (GPL 3) and
+doubletake (LGPL 3).
