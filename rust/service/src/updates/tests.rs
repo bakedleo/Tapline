@@ -174,6 +174,54 @@ fn installs_when_nothing_plays() {
 }
 
 #[test]
+fn waits_for_a_click_after_check_now() {
+    let check_now = |bench: &Bench| {
+        bench.shared.ask(|state| state.check_asked = true);
+        bench.phase()
+    };
+    let bench = bench("held");
+    // downloaded, but not installed, though nothing plays
+    assert_eq!(check_now(&bench), Phase::Ready);
+    assert_eq!(bench.phase(), Phase::Ready);
+    // also after a restart
+    bench.shared.state().is_held = false;
+    bench.shared.load();
+    bench.now.fetch_add(DAY / 2, Relaxed);
+    assert_eq!(bench.phase(), Phase::Ready);
+    assert!(bench.request().is_null());
+    // the next check by itself does as always
+    bench.now.fetch_add(DAY, Relaxed);
+    assert_eq!(bench.phase(), Phase::Installing);
+}
+
+#[test]
+fn check_now_holds_what_was_found_before() {
+    let bench = bench("held-before");
+    bench.busy.store(true, Relaxed);
+    assert_eq!(bench.phase(), Phase::Waiting);
+    bench.shared.ask(|state| state.check_asked = true);
+    assert_eq!(bench.phase(), Phase::Ready);
+    bench.busy.store(false, Relaxed);
+    assert_eq!(bench.phase(), Phase::Ready);
+    // and a click installs it
+    bench.shared.ask(|state| state.install_asked = true);
+    assert_eq!(bench.phase(), Phase::Installing);
+}
+
+#[test]
+fn a_check_now_that_failed_still_waits_for_a_click() {
+    let bench = bench("held-error");
+    bench.offline.store(true, Relaxed);
+    bench.shared.ask(|state| state.check_asked = true);
+    assert_eq!(bench.phase(), Phase::Error);
+    bench.offline.store(false, Relaxed);
+    bench.now.fetch_add(RETRY_AFTER_ERROR, Relaxed);
+    assert_eq!(bench.phase(), Phase::Ready);
+    assert_eq!(bench.phase(), Phase::Ready);
+    assert!(bench.request().is_null());
+}
+
+#[test]
 fn asks_or_tells_first() {
     let bench = bench("ask");
     bench.settings.lock().unwrap()["mode"] = "notify".into();
@@ -307,6 +355,8 @@ fn a_beta_goes_when_the_setting_does() {
     bench.settings.lock().unwrap()["betas"] = true.into();
     assert_eq!((bench.phase(), bench.requests()), (Phase::Idle, 6));
     bench.shared.ask(|state| state.check_asked = true);
+    assert_eq!(bench.phase(), Phase::Ready);
+    bench.shared.ask(|state| state.install_asked = true);
     assert_eq!(bench.phase(), Phase::Installing);
     assert_eq!(bench.request(), json!({ "action": "install", "version": "1.2.0-beta.1" }));
 }

@@ -6,6 +6,9 @@ its own level, independent of the sender's volume; pictures come in a window and
 
 Design: see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
+**Since 0.3.0 Tapline is written in Rust: see [rust/README.md](rust/README.md).** Only the OBS plugin (`obs-plugin`, `shared`)
+is still C++. Everything below describes the C++ version up to 0.1.27, which stays here to look things up.
+
 ## Layout
 
 | Folder | What it is |

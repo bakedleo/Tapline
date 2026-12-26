@@ -212,6 +212,9 @@ struct State {
     installing_since: i64,
     retry_at: i64,
     check_asked: bool,
+    /// Somebody has looked for the update themselves ("Check Now"), and decides when it's installed. Until the
+    /// next check that is due by itself.
+    is_held: bool,
     install_asked: bool,
     rollback_asked: bool,
     /// The setting, when it was last looked at.
@@ -326,7 +329,7 @@ impl Shared {
             let (failed, time) = state.unfinished.clone().unwrap_or_default();
             json!({
                 "lastCheck": state.last_check, "latest": latest.version, "notes": latest.notes, "page": latest.page,
-                "assets": latest.assets, "skip": state.skip, "unfinished": failed, "unfinishedTime": time,
+                "assets": latest.assets, "held": state.is_held, "skip": state.skip, "unfinished": failed, "unfinishedTime": time,
             })
         };
         if let Err(e) = write_json(&self.world.places.state(), &text) {
@@ -349,6 +352,7 @@ impl Shared {
         let mut state = self.state();
         state.last_check = saved["lastCheck"].as_i64().unwrap_or(0);
         state.skip = text("skip");
+        state.is_held = saved["held"] == true;
         state.unfinished = Some((text("unfinished"), saved["unfinishedTime"].as_i64().unwrap_or(0)))
             .filter(|(v, _)| !v.is_empty());
         state.latest = latest;
@@ -453,8 +457,15 @@ impl Shared {
             // (a time in the future: the clock was wrong)
             let is_old = !(0..=interval + self.jitter).contains(&(now - state.last_check));
             let is_retry = state.phase == Phase::Error && now >= state.retry_at;
-            std::mem::take(&mut state.check_asked)
-                || check != Some("never") && (is_old || is_retry || is_changed)
+            let is_asked = std::mem::take(&mut state.check_asked);
+            let is_due = check != Some("never") && (is_old || is_retry || is_changed);
+            // (trying again what somebody has asked for doesn't make it ours)
+            if is_asked {
+                state.is_held = true;
+            } else if is_due && is_old {
+                state.is_held = false;
+            }
+            is_asked || is_due
         };
         if is_due {
             self.check(Wanted { prereleases: settings["channel"] != "stable", betas });
@@ -488,7 +499,12 @@ impl Shared {
                 .unfinished
                 .as_ref()
                 .is_some_and(|(failed, time)| failed == version && (0..DAY).contains(&(now - time)));
-        if !asked && (mode != Some("install") || has_failed) {
+        let is_held = {
+            let state = self.state();
+            // (or "Check Now" just now, during the check or the download)
+            state.is_held || state.check_asked
+        };
+        if !asked && (mode != Some("install") || has_failed || is_held) {
             // (it may have been waiting for a setting that was changed)
             if self.state().phase == Phase::Waiting {
                 self.set(Phase::Ready, "");
@@ -521,6 +537,7 @@ impl Shared {
         match version {
             None => {
                 log::info!("updates: up to date");
+                self.state().is_held = false;
                 self.set(Phase::Idle, "");
             }
             Some(version) => {
