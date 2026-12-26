@@ -53,7 +53,9 @@ program blocks one of them, the version from before stays, or the updater puts i
 
 The MSI (`installer/Bridge.wxs`) is for the updater of 0.1.18 to 0.1.27, which takes nothing else. It is the same
 version as an ordinary MSI update; the Setup.exe of the next release then replaces it. That updater looks at the
-newest 20 releases, so one of them needs an MSI (0.3.1 has it; `tools/package.sh … updates msi` makes another). Older versions have no updater: their users run the Setup.exe
+newest 20 releases, so one of them needs an MSI. Only 0.3.1 has the one that
+leads here: **it has to stay among the newest 20 releases** (betas count, too). 0.4.0 has none; when 0.3.1 comes near the
+end of the 20, the next release needs its own (`tools/package.sh … updates msi`), or betas have to go. Older versions have no updater: their users run the Setup.exe
 once. The way back to 0.1.x: uninstall Tapline (the settings stay), then run its MSI.
 
 Unsafe code is limited to calls of Windows and to shared memory. Each block says why it is sound.

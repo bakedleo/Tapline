@@ -4614,7 +4614,7 @@ dependencies = [
 
 [[package]]
 name = "tapline-app"
-version = "0.4.0-beta.3"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "log",
@@ -4631,7 +4631,7 @@ dependencies = [
 
 [[package]]
 name = "tapline-engine"
-version = "0.4.0-beta.3"
+version = "0.4.0"
 dependencies = [
  "aes",
  "base64 0.23.1",
@@ -4655,7 +4655,7 @@ dependencies = [
 
 [[package]]
 name = "tapline-ipc"
-version = "0.4.0-beta.3"
+version = "0.4.0"
 dependencies = [
  "log",
  "serde_json",
@@ -4664,7 +4664,7 @@ dependencies = [
 
 [[package]]
 name = "tapline-screen"
-version = "0.4.0-beta.3"
+version = "0.4.0"
 dependencies = [
  "tapline-ipc",
  "windows 0.101.0",
@@ -4673,7 +4673,7 @@ dependencies = [
 
 [[package]]
 name = "tapline-service"
-version = "0.4.0-beta.3"
+version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "blake2",
@@ -4694,7 +4694,7 @@ dependencies = [
 
 [[package]]
 name = "tapline-video"
-version = "0.4.0-beta.3"
+version = "0.4.0"
 dependencies = [
  "log",
  "tapline-engine",
