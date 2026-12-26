@@ -13,4 +13,4 @@ lib /nologo /machine:x64 /def:"%here%\obs.def" /out:obs.lib || exit /b 1
 cl %options% /std:c11 %inc% /DTAPLINE_PLUGIN_VERSION=\"%3\" "%here%\src\plugin.c" "%here%\src\tapline-source.c" "%here%\src\tapline-common.c" || exit /b 1
 cl %options% /std:c++20 /EHsc %inc% "%here%\src\tapline-overlay.cpp" "%here%\src\overlay-card.cpp" "%here%\src\tapline-video.cpp" || exit /b 1
 rc /nologo /fo plugin.res "%here%\src\tapline-airplay.rc" || exit /b 1
-link /nologo /dll /debug /opt:ref /opt:icf /out:tapline-airplay.dll plugin.obj tapline-source.obj tapline-common.obj tapline-overlay.obj overlay-card.obj tapline-video.obj plugin.res obs.lib gdiplus.lib shlwapi.lib dxguid.lib user32.lib gdi32.lib ole32.lib || exit /b 1
+link /nologo /dll /debug /pdbaltpath:%%_PDB%% /opt:ref /opt:icf /out:tapline-airplay.dll plugin.obj tapline-source.obj tapline-common.obj tapline-overlay.obj overlay-card.obj tapline-video.obj plugin.res obs.lib gdiplus.lib shlwapi.lib dxguid.lib user32.lib gdi32.lib ole32.lib || exit /b 1

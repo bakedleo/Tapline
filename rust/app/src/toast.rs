@@ -37,7 +37,7 @@ pub fn show(title: &str, artist: &str, picture: Option<&[u8]>) -> Result<()> {
     register();
     let file = std::env::temp_dir().join("Tapline-artwork.jpg");
     let image = picture.filter(|picture| std::fs::write(&file, picture).is_ok()).map(|_| image(&file));
-    let artist = if artist.is_empty() { "Now playing via AirPlay" } else { artist };
+    let artist = if artist.is_empty() { "Now Playing via AirPlay" } else { artist };
     let xml = format!(
         r#"<toast><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text>{}</binding></visual><audio silent="true"/></toast>"#,
         escape(title),

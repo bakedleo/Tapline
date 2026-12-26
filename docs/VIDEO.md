@@ -95,7 +95,7 @@ In its corner it stands in one stack with Porchlight's camera windows, or those 
 [popup-stack.md](popup-stack.md) (`stack.rs`): nobody covers anybody, and when one closes, the others move up. There is
 no connection between the apps: each window carries its place in properties of its own, and each app moves only its own windows.
 Dragged out, the window stays where it is dropped; near the stack an outline (`mark.rs`) shows where it would go
-in. In the centre, in full screen and with "OBS only" it takes no part in the layout. `tools/popup-stack-check.ps1` tries all that
+in. In the centre, in full screen and with "OBS Only" it takes no part in the layout. `tools/popup-stack-check.ps1` tries all that
 with a second program in the part of Porchlight.
 
 The mini player of the app stands in the same stack, on the screen and in the corner of the video window (at the bottom
@@ -118,7 +118,7 @@ only goes away, and the button says so. It stays away for this session, which is
 all its videos and changes of quality; the next one has its window again. Ten seconds after the last look
 of OBS a session without a window that somebody has closed ends. The popup of the tray icon has "Show Video" and "Stop Video" meanwhile
 (`video.show` and `video.stop` of the service): right under the song, or in its place if there is none, also with
-"OBS only".
+"OBS Only".
 
 **The phone** has to notice it, too. A mirrored screen that somebody ends here (the window, "Stop Video", or OBS as
 above) ends with its whole connection: the receiver closes picture, sound, event channel and control connection, as
@@ -155,7 +155,7 @@ phone ends its video and begins another one to change the quality.
 
 ### Without a window
 
-"OBS only" on the page "Video" (`videoObsOnly`): the window stays hidden and nothing is drawn into it. The video is
+"OBS Only" on the page "Video" (`videoObsOnly`): the window stays hidden and nothing is drawn into it. The video is
 accepted and played as always, whether OBS looks or not. It can be switched while something plays.
 
 ### Sound
@@ -177,7 +177,7 @@ change what OBS gets, as with music, and it needs no output device to work.
 
 The performance counter of the PC, as in the ring of the sound and in OBS. Each picture has the time at which it is
 due, and the source draws the newest one that is due at the time of OBS's frame. For a mirrored screen that is the time
-the ring has for the sound of the same moment; with "Low latency" in the settings for OBS both go at once.
+the ring has for the sound of the same moment; with "Low Latency" in the settings for OBS both go at once.
 
 ### How it's tested
 
