@@ -1,4 +1,4 @@
-/* The fake obs.dll of tests/obs-harness, which also keeps the audio it gets, with the graphics of gfx.cpp. */
+/* The fake obs.dll of obs-plugin/tests, which also keeps the audio it gets, with the graphics of gfx.cpp. */
 #define obs_source_output_audio fake_output_audio
 #define obs_get_video_frame_time fake_obs_get_video_frame_time
 #define gs_get_device_type fake_gs_get_device_type
@@ -12,7 +12,7 @@
 #define gs_matrix_translate3f fake_gs_matrix_translate3f
 #define gs_matrix_scale3f fake_gs_matrix_scale3f
 #define gs_draw_sprite fake_gs_draw_sprite
-#include "../../../tests/obs-harness/fakeobs.c"
+#include "../../../obs-plugin/tests/fakeobs.c"
 #undef obs_source_output_audio
 #undef obs_get_video_frame_time
 #undef gs_get_device_type

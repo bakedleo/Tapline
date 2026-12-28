@@ -1,5 +1,5 @@
 // Makes the reference audio for the decoder tests: frames from FFmpeg's encoders and what
-// FFmpeg's decoders (used by the C++ engine) make of them. Only needed to regenerate the files in
+// FFmpeg's decoders make of them. Only needed to regenerate the files in
 // engine/tests/data; see build.ps1 next to this file.
 //
 // File layout (little endian): rate, bits, frames per packet, packet count, then for each packet

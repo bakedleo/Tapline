@@ -1,0 +1,14 @@
+{
+  "display_name": "Tapline AirPlay",
+  "id": "tapline-airplay",
+  "name": "tapline-airplay",
+  "version": "0.1.30",
+  "description": "AirPlay audio and video from Tapline as OBS sources, the audio independent of the sender's volume.",
+  "urls": {
+    "repository": "https://git.szehner.com/claude/tapline",
+    "website": "",
+    "support": ""
+  },
+  "has_banner": false,
+  "has_icon": false
+}

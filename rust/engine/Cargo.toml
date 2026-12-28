@@ -1,6 +1,6 @@
 [package]
 name = "tapline-engine"
-description = "AirPlay 1 and 2 receiver engine (port of the C++ engine in engine/sonoraplay)"
+description = "AirPlay 1 and 2 receiver engine (port of SonoraPlay)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

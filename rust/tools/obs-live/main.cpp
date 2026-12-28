@@ -1,10 +1,10 @@
-// The released OBS plugin, in a fake OBS, on a service that really runs (the Rust or the C++ one):
+// The released OBS plugin, in a fake OBS, on a service that really runs:
 //   obs-live RECEIVER-ID SECONDS
 // Tells what the source gets: how much, how loud, which tone, and jumps in the sound or its times.
 extern "C" {
 #include <obs-module.h>
 }
-#include "../../../tests/obs-harness/fakeobs.h"
+#include "../../../obs-plugin/tests/fakeobs.h"
 #include "live.h"
 #include <windows.h>
 #include <algorithm>

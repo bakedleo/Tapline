@@ -1,4 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <!-- Tapline tray glyph (mono): currentColor, white on a dark taskbar, near-black on a light one -->
-  <path d="M4 34h14l7-22 12 40 7-18h16" fill="none" stroke="currentColor" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
-</svg>

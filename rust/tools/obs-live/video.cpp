@@ -7,7 +7,7 @@
 extern "C" {
 #include <obs-module.h>
 }
-#include "../../../tests/obs-harness/fakeobs.h"
+#include "../../../obs-plugin/tests/fakeobs.h"
 #include "gfx.h"
 #include "live.h"
 #include <windows.h>

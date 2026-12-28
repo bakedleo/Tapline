@@ -29,7 +29,7 @@ for name in "${names[@]}"; do
     cp "target/$name" "$dir/"
     (cd "$dir" && printf '%s  %s\n' "$(sha256sum "$name" | cut -d' ' -f1)" "$name" >> SHA256SUMS)
 done
-export SIGN_ARGS="\"$(cygpath -w "$PWD/../tools/sign-release.mjs")\" \"$(cygpath -w "$PWD/$dir/SHA256SUMS")\" $version"
+export SIGN_ARGS="\"$(cygpath -w "$PWD/tools/sign-release.mjs")\" \"$(cygpath -w "$PWD/$dir/SHA256SUMS")\" $version"
 powershell.exe -NoProfile -Command '
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Security

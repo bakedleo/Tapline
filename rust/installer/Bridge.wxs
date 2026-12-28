@@ -3,7 +3,7 @@
   The Rust version as an MSI (WiX v5), for the updater of 0.1.x alone: that one takes nothing but an MSI. Built by
   tools/package.sh for a release, and published next to the Setup.exe (Tapline.iss), which is for everybody else.
   A copy installed by it updates with the Setup.exe of the next release, which removes the MSI version.
-  It has the identity of ../../installer/Tapline.wxs (upgrade code, folders, service, OBS plugin), so that it is an
+  It has the identity of installer/Tapline.wxs of 0.1.x (tag v0.1.27; upgrade code, folders, service, OBS plugin), so that it is an
   ordinary update for Windows Installer: if it fails, Windows puts 0.1.x back.
   - REINSTALLMODE: this version's files replace those of 0.1.x whatever their versions are;
   - the programs have a file version below 0.1.x (see app/build.rs), and the OBS plugin is the released one:
@@ -31,7 +31,7 @@
         <FileSearch Id="FindPluginManifest" Name="manifest.json" />
       </DirectorySearch>
     </Property>
-    <WixVariable Id="WixUILicenseRtf" Value="$(sys.SOURCEFILEDIR)..\..\installer\License.rtf" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(sys.SOURCEFILEDIR)License.rtf" />
 
     <Launch Condition="VersionNT64" Message="Tapline needs 64-bit Windows 10 or 11." />
 
