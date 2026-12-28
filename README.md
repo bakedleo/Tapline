@@ -95,7 +95,7 @@ versions, or go back to the previous version.
 
 ## Reporting problems
 
-Open an issue on this project's GitHub page, under **Issues**. Say which version of Tapline and Windows you use,
+Open an issue on [GitHub](https://github.com/bakedleo/Tapline/issues). Say which version of Tapline and Windows you use,
 which Apple device and app, and what happened. The log folder can be opened from **Advanced → Logs**; look through a
 log before you attach it, as it can contain names from your network.
 
