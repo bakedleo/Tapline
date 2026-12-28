@@ -47,6 +47,14 @@ controls, and a plugin for OBS Studio.
 - Answers chat bots over HTTP or UDP, for a `!song` command, and can start a Streamer.bot action on each new
   track. See [docs/SONG-API.md](docs/SONG-API.md).
 
+## Screenshots
+
+### In OBS Studio
+
+| Tapline AirPlay | Tapline Video | Tapline Now Playing |
+|---|---|---|
+| ![Settings of the Tapline AirPlay source](docs/screenshots/obs-airplay.png) | ![Settings of the Tapline Video source, showing a mirrored phone](docs/screenshots/obs-video.png) | ![Settings of the Tapline Now Playing source](docs/screenshots/obs-now-playing.png) |
+
 ## Requirements
 
 - Windows 10 version 1809 or later, 64-bit.
