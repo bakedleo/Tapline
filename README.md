@@ -1,42 +1,121 @@
 # Tapline
 
-AirPlay into Windows: music (AirPlay 1 and 2), mirrored screens and the videos of apps such as YouTube. A
-background service plays the sound on the PC's speakers and feeds a **Tapline AirPlay** source in OBS Studio at
-its own level, independent of the sender's volume; pictures come in a window and in the source **Tapline Video**.
+**AirPlay into Windows.** Play music from an iPhone, iPad or Mac on your PC, mirror the screen of a phone, or send
+it the video of an app such as YouTube. Everything can also go to OBS Studio as sources of its own, for streaming
+and recording.
 
-Design: see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Tapline is a Windows service that does the receiving, with an app in the notification area for settings and
+controls, and a plugin for OBS Studio.
 
-**Since 0.3.0 Tapline is written in Rust: see [rust/README.md](rust/README.md).** Only the OBS plugin (`obs-plugin`, `shared`)
-is still C++. Everything below describes the C++ version up to 0.1.27, which stays here to look things up.
+![The "Now Playing" card that Tapline can show in OBS](docs/images/overlay-dark.png)
 
-## Layout
+## What it does
+
+**Music**
+
+- Receives AirPlay 1 and AirPlay 2 and plays on any output device of the PC, or on none.
+- Runs up to 10 receivers at once, each with its own name, output device and OBS feed.
+- Each receiver can require a password, and can be added to Apple Home as a speaker.
+- Optional exclusive (bit-perfect) speaker mode and adjustable buffering.
+
+**Screen mirroring and video**
+
+- Shows a mirrored screen, or the video of an app, in a window without borders. It can open on a chosen monitor and
+  corner, stay on top, or go full screen.
+- "OBS Only" keeps the window hidden and sends the picture to OBS alone.
+- Can be switched off, so that Tapline is a speaker only.
+
+**OBS Studio**
+
+- **Tapline AirPlay**: the sound, with its own level, independent of the volume on the phone. A limiter, following
+  mute and pause, and letting the OBS fader move the phone's volume can each be switched on or off.
+- **Tapline Video**: mirrored screens and app videos, with their sound.
+- **Tapline Now Playing**: a card with cover art, title, artist and progress, with adjustable colours, fonts and
+  animations.
+
+**Controls**
+
+- Tray popup with the song, playback controls, the speaker and stream volume, and a pause for the stream feed.
+- Mini player that stays on screen, with its own colours and transparency.
+- Media keys, the Windows media controls and headset buttons reach the phone. Ctrl+Alt+M shows the mini player,
+  Ctrl+Alt+Up and Down change the AirPlay volume.
+- An optional popup or Windows notification when the song changes.
+
+**Song sharing**
+
+- Looks up the Apple Music link of the current track.
+- Answers chat bots over HTTP or UDP, for a `!song` command, and can start a Streamer.bot action on each new
+  track. See [docs/SONG-API.md](docs/SONG-API.md).
+
+## Requirements
+
+- Windows 10 version 1809 or later, 64-bit.
+- The PC and the Apple device on the same network, which Windows must treat as **private**. Tapline's Overview page
+  says so and offers a button if it doesn't.
+- For the sources in OBS: OBS Studio 30 or later. A portable OBS can be added in the app.
+
+## Install
+
+1. Download `Tapline-<version>-x64-setup.exe` from the releases page of this project.
+2. Run it (it needs administrator rights). Leave "OBS Studio Plugin" ticked if you use OBS.
+3. On the phone, open the AirPlay list and pick the PC. In OBS: **Sources → + → Tapline AirPlay**.
+
+The installer is not signed with a publicly trusted certificate, so Windows may warn before it runs. It sets up the
+service and a firewall rule for private networks. Uninstalling asks whether to keep your settings.
+
+## Updates
+
+Installed copies check `git.szehner.com/claude/tapline` once a day. Each update is verified against Tapline's release
+signature and installed only while nothing is playing and OBS isn't streaming or recording. An update you find with
+"Check Now" waits for your click. On the Updates page you can check weekly or never, be asked first, get beta
+versions, or go back to the previous version.
+
+## Privacy
+
+- To find the Apple Music link, the track's title and artist and a country code are sent to Apple's catalogue
+  search. This can be switched off.
+- The song API answers only this PC unless you allow other computers.
+- The update check asks the server above for the list of releases.
+- Videos of apps are fetched from the internet by your PC, as the phone asks for them.
+
+## Limits
+
+- Videos with copy protection are not played, and neither are videos that come as a single MP4 file.
+- Tapline only receives. It does not send the PC's sound or screen to other devices.
+- Tapline is not made or endorsed by Apple. AirPlay, Apple Music, iPhone and the other Apple names are trademarks of
+  Apple Inc.
+
+## How it is built
 
 | Folder | What it is |
 |---|---|
-| `engine/sonoraplay` | Fork of [SonoraPlay](https://github.com/nrksu1tan/SonoraPlay) (git subtree, GPL-3.0): the AirPlay 1/2 receiver. Tapline's changes are marked `Tapline` (the PCM tap in `lib/tap`). |
-| `engine/CMakeLists.txt` | Builds **AppleCore** (mDNS, pairing, crypto, plists, PTP) and **SonoraEngine** (receiver) from the fork. |
-| `core` | **TaplineCore**: settings, logging, the app pipe (JSON-RPC), the OBS feed ring, the feature-module interface. |
-| `modules/airplay-receiver` | The AirPlay receive feature (engine + OBS feed). Future features (AirDrop, AirPlay sending) go next to it. |
-| `service` | `TaplineService.exe`, the Windows service hosting the modules. |
-| `obs-plugin` | `tapline-airplay.dll`, the OBS source (C, GPL-2.0-or-later). |
-| `shared` | The shared-memory layout used by the service and the plugin. |
-| `app` | `Tapline.exe`, the WinUI 3 tray and settings app. |
-| `installer` | WiX setup. |
+| `rust` | The AirPlay engine, the service, the app and the video window. See [rust/README.md](rust/README.md). |
+| `obs-plugin` | The OBS plugin (C and C++). |
+| `shared` | The shared-memory layouts between the service and the plugin. |
+| `docs` | [Video](docs/VIDEO.md), [song API](docs/SONG-API.md), [popup stack](docs/popup-stack.md), [architecture of the C++ version](docs/ARCHITECTURE.md). |
+| `app`, `core`, `engine`, `modules`, `service`, `installer`, `tools` | The earlier C++ version (up to 0.1.27), kept for reference. |
 
-## Building
+### Building from source
 
-Needs Visual Studio 2022 Build Tools (C++ and .NET desktop), .NET SDK 10 or later, and vcpkg cloned next to the repo
-(`..\vcpkg`, bootstrapped).
+You need Windows, [Rust](https://rustup.rs) with the MSVC toolchain, and the Visual Studio 2022 Build Tools (C++).
 
 ```powershell
-tools/build.ps1 -Test          # engine, core, service, OBS plugin, tests
-dotnet build app/Tapline.App -p:Platform=x64
+cd rust
+cargo test
+cargo build --release
 ```
 
-Run the service in a console for development: `out\build\x64-release\service\TaplineService.exe --console`.
-Query it: `TaplineService.exe --call service.status`.
+The OBS plugin is built by `rust\tools\build-plugin.cmd` against the libobs headers that `tools\fetch-obs.ps1`
+downloads. The installer is made by `rust/tools/package.sh` (Git Bash, Inno Setup 6). Both scripts describe their
+arguments at the top; [rust/README.md](rust/README.md) has more on testing and releases.
 
 ## Licence
 
-GPL-3.0 (the engine fork is GPL-3.0). The OBS plugin and `shared/` are GPL-2.0-or-later so they suit OBS.
-The key of old mirroring (`rust/engine/src/video/fairplay`) comes from RustPlay and UxPlay (GPL-3.0), parts of the video window from Porchlight (MIT, `rust/screen/LICENSE-Porchlight.txt`).
+GPL-3.0 (see [LICENSE](LICENSE)). The OBS plugin and `shared/` are GPL-2.0-or-later so they suit OBS.
+
+Thanks to these projects:
+
+- [SonoraPlay](https://github.com/nrksu1tan/SonoraPlay) (GPL-3.0), the engine of the C++ version.
+- RustPlay and UxPlay (GPL-3.0), where the key of the older screen mirroring comes from
+  (`rust/engine/src/video/fairplay`).
+- Porchlight (MIT, [licence](rust/screen/LICENSE-Porchlight.txt)), parts of the video window.
