@@ -1,75 +1,59 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-Copies releases (notes, installers, SHA256SUMS and its signature) from Forgejo to GitHub.
+Puts releases (notes, installers, SHA256SUMS and its signature) from git.szehner.com on GitHub too.
 
 .DESCRIPTION
-Forgejo's mirror brings the code and the tags to GitHub, but not the releases. This script adds them. The files stay
-byte for byte the same, so the signatures stay valid.
+The mirror of Forgejo brings the commits and the tags to GitHub, but not the releases. This script adds them. The
+files stay byte for byte the same, so the signatures stay valid.
 
-Without -Upload it only shows what it would do. With -Upload it makes each release as a draft, uploads the files,
-compares their checksums, and only then publishes it. It never replaces a file that is already on GitHub, and a
-second run picks up where a failed one stopped.
+-SetToken asks for the address of the GitHub repository and for a token, and keeps them. The token is a fine-grained
+one for this repository, with "Contents: Read and write". It is kept outside the repository, encrypted by Windows for
+this user on this PC, and is never printed.
 
-The tag has to be on GitHub already (the mirror does that) and has to be the same commit as on Forgejo.
-
-The token needs "Contents: Read and write" for the GitHub repository. It is taken from the environment variable
-GITHUB_TOKEN, else from the file that -SaveToken wrote, else the script asks for it. It is never shown.
-
-.EXAMPLE
-./publish-github.ps1 OWNER/tapline
-Shows what would happen for the newest full release.
+-Tag waits for the mirror, makes the release as a draft, uploads the files, compares their checksums, and only then
+publishes it. It never replaces a file that is already on GitHub, and a second run picks up where a failed one
+stopped. With -Show nothing changes on GitHub.
 
 .EXAMPLE
-./publish-github.ps1 OWNER/tapline -Upload
+github.ps1 -SetToken
 
 .EXAMPLE
-./publish-github.ps1 OWNER/tapline -Tag v0.3.1, v0.4.0 -Upload
+github.ps1 -Tag v1.0.0
+
+.EXAMPLE
+github.ps1 -Tag v1.0.0 -Show
+Only shows what would happen.
 #>
-[CmdletBinding(DefaultParameterSetName = 'Newest')]
 param(
-    # The repository on GitHub, as OWNER/NAME
-    [Parameter(Mandatory, Position = 0)][ValidatePattern('^[\w.-]+/[\w.-]+$')][string]$Repository,
-    # These releases instead of the newest full one
-    [Parameter(Mandatory, ParameterSetName = 'Tags')][string[]]$Tag,
-    # Every release, betas and old test builds included
-    [Parameter(Mandatory, ParameterSetName = 'All')][switch]$All,
-    # Really do it
-    [switch]$Upload,
-    # Leave new releases as drafts, which only you see on GitHub
-    [switch]$Draft,
-    # Ask for the token and keep it for the next time, readable only for this Windows user on this PC
-    [switch]$SaveToken,
-    [string]$ForgejoApi = 'https://git.szehner.com/api/v1/repos/claude/tapline',
-    [string]$GitHubApi = 'https://api.github.com'
+    # Ask for the address of the GitHub repository and for the token, and keep them
+    [Parameter(Mandatory, ParameterSetName = 'SetToken')][switch]$SetToken,
+    # The releases to put on GitHub
+    [Parameter(Mandatory, ParameterSetName = 'Tag')][ValidatePattern('^v\d+\.\d+\.\d+(-[\w.]+)?$')][string[]]$Tag,
+    # Only show what would happen
+    [Parameter(ParameterSetName = 'Tag')][switch]$Show,
+    # Leave a new release as a draft, which only you see on GitHub
+    [Parameter(ParameterSetName = 'Tag')][switch]$Draft,
+    # How long to wait for the mirror to bring the tag
+    [Parameter(ParameterSetName = 'Tag')][int]$WaitSeconds = 300,
+    # Another address is for tests with a stand-in on this PC
+    [ValidatePattern('^(https://api\.github\.com|http://127\.0\.0\.1:\d+)$')][string]$GitHubApi = 'https://api.github.com'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
 $ProgressPreference = 'SilentlyContinue'
 
-$tokenFile = Join-Path $HOME '.tapline\github-token.xml'
-$token = $null
-if ($SaveToken) {
-    $token = Read-Host 'GitHub token' -AsSecureString
-    if (-not $token.Length) { throw 'No token given.' }
-    New-Item -ItemType Directory -Force (Split-Path $tokenFile) | Out-Null
-    $token | Export-Clixml $tokenFile # encrypted by Windows (DPAPI)
-}
-elseif ($env:GITHUB_TOKEN) { $token = ConvertTo-SecureString $env:GITHUB_TOKEN -AsPlainText -Force }
-elseif (Test-Path $tokenFile) { $token = Import-Clixml $tokenFile }
-elseif ($Upload) {
-    $token = Read-Host 'GitHub token' -AsSecureString
-    if (-not $token.Length) { throw 'No token given.' }
-}
+$ForgejoApi = 'https://git.szehner.com/api/v1/repos/claude/tapline'
+$preset = 'https://github.com/bakedleo/Tapline'
+$kept = Join-Path $HOME '.tapline\github.json'
 
-$github = @{ Headers = @{ Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2026-03-10' } }
-if ($token) {
-    $github.Authentication = 'Bearer'
-    $github.Token = $token
-    # only for a test server on this PC
-    if ($GitHubApi -match '^http://127\.0\.0\.1:\d+$') { $github.AllowUnencryptedAuthentication = $true }
+function Get-GitHubOptions([securestring]$Token) {
+    @{
+        Headers = @{ Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2026-03-10' }
+        UserAgent = 'tapline-release'; Authentication = 'Bearer'; Token = $Token
+        AllowUnencryptedAuthentication = $GitHubApi -ne 'https://api.github.com' # (the stand-in)
+    }
 }
-$repo = "$GitHubApi/repos/$Repository"
 
 function Invoke-GitHub([string]$Method, [string]$Uri, $Body) {
     $more = @{}
@@ -77,17 +61,46 @@ function Invoke-GitHub([string]$Method, [string]$Uri, $Body) {
         $more.Body = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json $Body))
         $more.ContentType = 'application/json; charset=utf-8'
     }
-    Invoke-RestMethod @github -Method $Method -Uri $Uri @more
+    try { Invoke-RestMethod @github -Method $Method -Uri $Uri @more }
+    catch {
+        $code = if ($_.Exception.PSObject.Properties['Response'] -and $_.Exception.Response) { [int]$_.Exception.Response.StatusCode }
+        if ($code -eq 401) { throw 'GitHub: the token is wrong or has expired. Set a new one with -SetToken.' }
+        if ($code -eq 403) { throw "GitHub: the token may not do this ($Method $Uri)." }
+        throw
+    }
 }
 
 # Nothing for "404 Not Found"; every other error stops the script
 function Get-GitHub([string]$Uri) {
     try { Invoke-GitHub GET $Uri }
     catch {
-        if ($_.Exception.PSObject.Properties['Response'] -and $_.Exception.Response.StatusCode -eq 404) { return }
+        if ($_.Exception.PSObject.Properties['Response'] -and $_.Exception.Response -and $_.Exception.Response.StatusCode -eq 404) { return }
         throw
     }
 }
+
+if ($SetToken) {
+    $where = "$(Read-Host "Address of the GitHub repository (Enter for $preset)")".Trim()
+    if (-not $where) { $where = $preset }
+    if ($where -notmatch '^(?:https://github\.com/)?([\w.-]+/[\w.-]+?)(?:\.git)?/?$') { throw 'That is no address of a GitHub repository.' }
+    $name = $Matches[1]
+    $token = Read-Host "Token (it does not show while you paste it)" -AsSecureString
+    if (-not $token -or -not $token.Length) { throw 'No token entered.' }
+    $github = Get-GitHubOptions $token
+    $found = Get-GitHub "$GitHubApi/repos/$name"
+    if (-not $found) { throw "This token does not reach $name." }
+    if (-not ($found.PSObject.Properties['permissions'] -and $found.permissions.push)) { throw "This token cannot write to $name." }
+    New-Item -ItemType Directory -Force (Split-Path $kept) | Out-Null
+    @{ repo = $found.full_name; token = ($token | ConvertFrom-SecureString) } | ConvertTo-Json | Set-Content $kept -Encoding utf8
+    Write-Host "Saved. Releases go to https://github.com/$($found.full_name) from now on."
+    return
+}
+
+if (-not (Test-Path $kept)) { throw "No GitHub token yet: run pwsh -File $PSCommandPath -SetToken" }
+$set = Get-Content $kept -Raw | ConvertFrom-Json
+$Repository = $set.repo
+$github = Get-GitHubOptions ($set.token | ConvertTo-SecureString)
+$repo = "$GitHubApi/repos/$Repository"
 
 function Get-Pages([string]$Uri, [int]$Size, [string]$SizeName, [hashtable]$Options) {
     for ($page = 1; ; $page++) {
@@ -116,18 +129,11 @@ function Get-AssetSha256($Asset, [string]$Folder) {
 # Forgejo: which releases
 $forgejo = @(Get-Pages "$ForgejoApi/releases" 50 'limit' @{} | Where-Object { -not $_.draft })
 $newest = $forgejo | Where-Object { -not $_.prerelease } | Select-Object -First 1
-$releases = @(switch ($PSCmdlet.ParameterSetName) {
-    'All' { $forgejo[($forgejo.Count - 1)..0] } # oldest first
-    'Tags' {
-        foreach ($name in $Tag) {
-            $found = $forgejo | Where-Object tag_name -CEQ $name
-            if (-not $found) { throw "Forgejo has no release $name." }
-            $found
-        }
-    }
-    default { $newest }
+$releases = @(foreach ($name in $Tag) {
+    $found = $forgejo | Where-Object tag_name -CEQ $name
+    if (-not $found) { throw "Forgejo has no release $name." }
+    $found
 })
-if (-not $releases) { throw 'Forgejo has no full release yet. Name one with -Tag.' }
 
 # GitHub: what is there
 if (-not (Get-GitHub $repo)) {
@@ -144,11 +150,15 @@ try {
 
         # GitHub would make a missing tag itself, on whatever main is now
         $commit = (Invoke-RestMethod "$ForgejoApi/tags/$name").commit.sha
-        $ref = Get-GitHub "$repo/git/ref/tags/$name"
+        $until = (Get-Date).AddSeconds($Show ? 0 : $WaitSeconds)
+        while (-not ($ref = Get-GitHub "$repo/git/ref/tags/$name") -and (Get-Date) -lt $until) {
+            Write-Host '  waiting for the mirror to bring the tag'
+            Start-Sleep 15
+        }
         $target = if ($ref) { $ref.object }
         while ($target -and $target.type -eq 'tag') { $target = (Invoke-GitHub GET "$repo/git/tags/$($target.sha)").object }
         if (-not $target) {
-            if ($Upload) { throw "The tag $name isn't on GitHub yet. Let the Forgejo mirror run first." }
+            if (-not $Show) { throw "The tag $name isn't on GitHub yet: the mirror has not run." }
             Write-Host "  tag: not on GitHub yet, the Forgejo mirror has to run first"
         }
         elseif ($target.sha -ne $commit) { throw "The tag $name is commit $($target.sha) on GitHub, but $commit on Forgejo." }
@@ -159,10 +169,10 @@ try {
         $assets = if ($there) { @($there.assets) } else { @() }
         Write-Host "  release: $(if (-not $there) { 'new' } elseif ($there.draft) { 'a draft on GitHub' } else { 'already on GitHub' })"
 
-        if (-not $Upload) {
+        if ($Show) {
             foreach ($file in $release.assets) {
                 $old = $assets | Where-Object name -CEQ $file.name
-                $state = if ($old -and $old.state -eq 'uploaded') { 'there (compared with -Upload)' } else { 'to upload' }
+                $state = if ($old -and $old.state -eq 'uploaded') { 'there (compared when uploading)' } else { 'to upload' }
                 Write-Host ('  {0}: {1}, {2:N1} MB' -f $file.name, $state, ($file.size / 1MB))
             }
             continue
@@ -230,4 +240,4 @@ try {
     }
 }
 finally { Remove-Item -Recurse -Force -LiteralPath $work }
-if (-not $Upload) { Write-Host "`nNothing was changed. Add -Upload to do it." }
+if ($Show) { Write-Host "`nNothing was changed. Leave -Show out to do it." }
