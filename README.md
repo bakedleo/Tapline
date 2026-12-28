@@ -88,7 +88,8 @@ service and a firewall rule for private networks. Uninstalling asks whether to k
 
 ## Updates
 
-Installed copies check `git.szehner.com/claude/tapline` once a day. Each update is verified against Tapline's release
+Installed copies check the [releases on GitHub](https://github.com/bakedleo/Tapline/releases) once a day. Each update is
+verified against Tapline's release
 signature and installed only while nothing is playing and OBS isn't streaming or recording. An update you find with
 "Check Now" waits for your click. On the Updates page you can check weekly or never, be asked first, get beta
 versions, or go back to the previous version.
