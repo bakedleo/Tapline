@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-const PAGES: [&str; 10] = [
+const PAGES: [&str; 11] = [
     "overview", "routing", "video", "obs", "receiver", "share", "player", "appearance", "updates", "advanced",
+    "about",
 ];
 
 fn save(window: &slint::Window, file: &Path) {
@@ -74,19 +75,19 @@ impl App {
                 self.example(true);
                 self.main.global::<ui::State>().set_page(PAGES[0].into());
             }
-            1..=10 => {
+            1..=11 => {
                 save(self.main.window(), &name(PAGES[step - 1]));
-                if step < 10 {
+                if step < 11 {
                     self.main.global::<ui::State>().set_page(PAGES[step].into());
                 }
                 self.example(true);
             }
-            11 => {
+            12 => {
                 self.show_look();
                 self.fill_popup();
                 self.flyout.set_video("screen".into());
             }
-            12 => {
+            13 => {
                 // (here: the service may have told otherwise meanwhile, or none runs)
                 self.flyout.set_running(true);
                 self.flyout.set_video("screen".into());
@@ -112,7 +113,7 @@ impl App {
                 let (look, _) = views::look(&settings, &self.main.global::<ui::Theme>().get_colors());
                 self.mini.set_look(look);
             }
-            13 => {
+            14 => {
                 save(self.flyout.window(), &name("flyout-stopped"));
                 save(self.mini.window(), &name("mini-own"));
                 self.settings.borrow_mut().reset_look();

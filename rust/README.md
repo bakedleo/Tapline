@@ -58,9 +58,16 @@ leads here: **it has to stay among the newest 20 releases** (betas count, too). 
 end of the 20, the next release needs its own (`tools/package.sh … updates msi`), or betas have to go. Older versions have no updater: their users run the Setup.exe
 once. The way back to 0.1.x: uninstall Tapline (the settings stay), then run its MSI.
 
-GitHub: Forgejo's mirror brings the code and the tags there, but not the releases. After the mirror has run,
+GitHub: from 1.0.0 on the installed copies look for updates **only on GitHub** (github.com/bakedleo/Tapline), and
+0.1.18 to 0.4.1 only on Forgejo. So a release goes to both: 1.0.0 or a later one has to be on Forgejo for the older
+copies, and what isn't on GitHub reaches nobody who has 1.0.0. A release needs the Setup.exe, `SHA256SUMS` and
+`SHA256SUMS.minisig` there, under exactly these names.
+Forgejo's mirror brings the code and the tags to GitHub, but not the releases. After the mirror has run,
 `pwsh tools/publish-github.ps1 OWNER/NAME` shows what is missing for the newest full release, and with `-Upload` it
-puts the notes and the unchanged files there (`-Tag v0.4.0` for another one). The installed copies keep looking on
-Forgejo only.
+puts the notes and the unchanged files there (`-Tag v0.4.0` for another one).
+
+Notices: `tools/licenses.mjs` (run by `tools/package.sh`) writes the copyright notices and licences of everything in
+the programs next to them; the page "About" opens them. It stops if a package has no licence text. Code that is
+taken over from elsewhere goes into its list, and into the credits of that page.
 
 Unsafe code is limited to calls of Windows and to shared memory. Each block says why it is sound.

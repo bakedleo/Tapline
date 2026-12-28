@@ -20,9 +20,10 @@ use std::time::Duration;
 use tapline_ipc::edition::{UPDATES, VERSION};
 use tapline_ipc::{FAILED, RpcError, RpcServer};
 
-const SERVER: &str = "https://git.szehner.com/";
-const RELEASES: &str = "https://git.szehner.com/claude/tapline/releases";
-const RELEASES_API: &str = "https://git.szehner.com/api/v1/repos/claude/tapline/releases?limit=20";
+// (up to 0.4.1 it was git.szehner.com/claude/tapline: those copies find their way here from there)
+const SERVER: &str = "https://github.com/";
+const RELEASES: &str = "https://github.com/bakedleo/Tapline/releases";
+const RELEASES_API: &str = "https://api.github.com/repos/bakedleo/Tapline/releases?per_page=20";
 const NOT_SUPPORTED: &str =
     "This test version doesn't update itself. To go back, uninstall Tapline (the settings stay) and run the old installer";
 
@@ -526,7 +527,10 @@ impl Shared {
             .and_then(|()| serde_json::from_slice::<Value>(&body).map_err(io::Error::from));
         self.state().last_check = (self.world.now)();
         let releases = match found {
-            Ok(releases) if releases.is_array() => releases,
+            Ok(releases) if releases.as_array().is_some_and(|list| !list.is_empty()) => releases,
+            Ok(releases) if releases.is_array() => {
+                return self.fail(Phase::Error, "There are no releases on the release page");
+            }
             Ok(_) => return self.fail(Phase::Error, "The release page gave no list of releases"),
             Err(e) => return self.fail(Phase::Error, &format!("The release page can't be read: {e}")),
         };

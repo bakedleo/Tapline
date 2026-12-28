@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use tapline_ipc::edition::{IS_TEST, PRODUCT};
+use tapline_ipc::edition::{IS_TEST, PRODUCT, VERSION};
 use ui::{Do, State, Theme};
 use winit::platform::windows::WindowAttributesExtWindows;
 
@@ -143,6 +143,13 @@ fn merge(into: &mut Value, patch: Value) {
     }
 }
 
+/// A text that the installer puts next to the app. Without one (a build that isn't installed) it's the page with the
+/// source code, which has them, too.
+fn installed_file(name: &str) -> String {
+    let file = std::env::current_exe().ok().map(|app| app.with_file_name(name)).filter(|file| file.is_file());
+    file.map_or("https://github.com/bakedleo/Tapline".into(), |file| file.to_string_lossy().into_owned())
+}
+
 fn is_visible(window: &slint::Window) -> bool {
     window.is_visible()
 }
@@ -227,6 +234,7 @@ impl App {
         state.set_icons(ModelRc::new(VecModel::from(views::icons())));
         state.set_schemes(ModelRc::new(VecModel::from(views::schemes())));
         state.set_log_dir(Self::log_dir().into());
+        state.set_version(VERSION.into());
         self.show_updates();
         let act = self.main.global::<Do>();
         act.on_set_bool(|path, value| with(|app| app.set(&path, value.into(), false)));
@@ -812,6 +820,7 @@ impl App {
             "copy" => desktop::copy_text(argument),
             "open" if argument.starts_with("https://") => desktop::open(argument),
             "logs" => desktop::open(&Self::log_dir()),
+            "installed-file" => desktop::open(&installed_file(argument)),
             "restart" => self.call("airplay.restart", receiver, true, |_, _| {}),
             "chime" => self.call("obs.testChime", receiver, true, |_, _| {}),
             "test-announce" => self.call("share.testAnnounce", receiver, true, |_, _| {}),

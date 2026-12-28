@@ -33,9 +33,9 @@ AppName={#Product}
 AppVersion={#AppVer}
 AppVerName={#Product} {#AppVer}
 AppPublisher=Zehner Software
-AppPublisherURL=https://git.szehner.com/claude/tapline
-AppSupportURL=https://git.szehner.com/claude/tapline
-AppUpdatesURL=https://git.szehner.com/claude/tapline/releases
+AppPublisherURL=https://github.com/bakedleo/Tapline
+AppSupportURL=https://github.com/bakedleo/Tapline/issues
+AppUpdatesURL=https://github.com/bakedleo/Tapline/releases
 ; (without "-beta.1")
 #define Dash Pos("-", AppVer)
 VersionInfoVersion={#Dash ? Copy(AppVer, 1, Dash - 1) : AppVer}

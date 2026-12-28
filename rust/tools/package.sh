@@ -33,6 +33,8 @@ mkdir -p "$stage/obs-plugin"
 cp target/release/TaplineService.exe target/release/Tapline.exe "$stage/"
 cp ../LICENSE "$stage/LICENSE.txt"
 cp screen/LICENSE-Porchlight.txt "$stage/"
+# the notices of everything that is in the programs; the app opens them from its page "About"
+node tools/licenses.mjs "$(cygpath -w "$PWD/$stage")"
 cp -r "$plugin" "$stage/obs-plugin/tapline-airplay"
 # (the programs run on every PC as they are, see .cargo/config.toml)
 if grep -qiaE "vcruntime140|msvcp140" "$stage"/*.exe; then

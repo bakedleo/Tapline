@@ -145,6 +145,38 @@ fn picks_the_newest_signed_release() {
 }
 
 #[test]
+fn reads_the_list_of_github() {
+    // (as GitHub writes it, with what tools/publish-github.ps1 uploads)
+    let asset = |name: &str| {
+        json!({
+            "url": "https://api.github.com/repos/bakedleo/Tapline/releases/assets/1", "id": 1, "name": name, "label": "",
+            "content_type": "application/octet-stream", "state": "uploaded", "size": 94, "digest": "sha256:00",
+            "browser_download_url": format!("https://github.com/bakedleo/Tapline/releases/download/v1.1.0/{name}"),
+        })
+    };
+    let list = json!([{
+        "html_url": "https://github.com/bakedleo/Tapline/releases/tag/v1.1.0", "id": 1, "tag_name": "v1.1.0",
+        "target_commitish": "main", "name": "Tapline 1.1.0", "draft": false, "immutable": false, "prerelease": false,
+        "assets": [asset(SUMS), asset(SIGNATURE), asset("Tapline-1.1.0-x64-setup.exe")], "body": "notes",
+    }]);
+    let found = pick_release(&list, "1.0.0", "", wanted(false, false)).unwrap();
+    assert_eq!((found.version.as_str(), found.notes.as_str()), ("1.1.0", "notes"));
+    assert!(found.page.starts_with(SERVER));
+    for name in [&installer_name("1.1.0"), SUMS, SIGNATURE] {
+        assert!(found.assets[name].as_str().unwrap().starts_with(SERVER), "{name}");
+    }
+}
+
+#[test]
+fn a_page_without_releases_is_an_error() {
+    let mut bench = bench("empty");
+    let world = &mut Arc::get_mut(&mut bench.shared).unwrap().world;
+    world.get = Box::new(|_, sink| sink.write_all(b"[]"));
+    assert_eq!(bench.phase(), Phase::Error);
+    assert_eq!(bench.shared.status()["text"], "The update check failed");
+}
+
+#[test]
 fn installs_when_nothing_plays() {
     let bench = bench("install");
     bench.busy.store(true, Relaxed);

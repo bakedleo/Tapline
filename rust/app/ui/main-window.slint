@@ -964,7 +964,7 @@ component Updates inherits Page {
         }
     }
     if State.updates.supported: Text {
-        text: "Updates come from git.szehner.com/claude/tapline. Each one is checked against Tapline's release signature before the Tapline Updater service installs it, and only while nothing is playing and OBS isn't streaming or recording.";
+        text: "Updates come from github.com/bakedleo/Tapline. Each one is checked against Tapline's release signature before the Tapline Updater service installs it, and only while nothing is playing and OBS isn't streaming or recording.";
         font-size: 12.5px;
         color: Theme.dim;
         wrap: word-wrap;
@@ -1027,6 +1027,96 @@ component Advanced inherits Page {
             description: State.log-dir;
             Btn { text: "Open Folder"; clicked => { Do.run("logs", ""); } }
         }
+    }
+}
+
+component Credit inherits Row {
+    in property <string> link;
+    Btn { text: "Website"; label: "Website of " + root.title; clicked => { Do.run("open", root.link); } }
+}
+
+component About inherits Page {
+    title: "About";
+    Card {
+        Row {
+            first: true;
+            glyph: "\u{E946}";
+            title: "Tapline " + State.version;
+            description: "AirPlay receiver for Windows and OBS Studio. Copyright © 2026 Zehner Software and contributors";
+            Btn { text: "Source Code"; clicked => { Do.run("open", "https://github.com/bakedleo/Tapline"); } }
+        }
+        Row {
+            glyph: "\u{EBE8}";
+            title: "Report a Problem";
+            description: "Opens the list of known problems on GitHub, where you can add yours";
+            Btn { text: "Report a Problem"; clicked => { Do.run("open", "https://github.com/bakedleo/Tapline/issues"); } }
+        }
+        Row {
+            glyph: "\u{E8A5}";
+            title: "License";
+            description: "Tapline is free software: you may use, share and change it under the GNU General Public License, version 3. It comes with absolutely no warranty";
+            Btn { text: "Open License"; clicked => { Do.run("installed-file", "LICENSE.txt"); } }
+        }
+        Row {
+            glyph: "\u{E8FD}";
+            title: "Third-Party Notices";
+            description: "The copyright notices and licenses of all the open-source software in Tapline";
+            Btn { text: "Open Notices"; clicked => { Do.run("installed-file", "Third-Party Notices.txt"); } }
+        }
+    }
+    Section { title: "Credits"; }
+    Card {
+        Credit {
+            first: true;
+            title: "SonoraPlay";
+            description: "By Nursultan. Tapline's AirPlay engine is a Rust port of it. It continues ShairportQt by Frank Friemel, based on Shairport by James Laird, with the AirPlay 2 receiver by Adrien Toubiana";
+            link: "https://github.com/nrksu1tan/SonoraPlay";
+        }
+        Credit {
+            title: "Shairport Sync";
+            description: "By Mike Brady and contributors. The replies of the FairPlay setup";
+            link: "https://github.com/mikebrady/shairport-sync";
+        }
+        Credit {
+            title: "UxPlay";
+            description: "By its contributors. The key of the older screen mirroring, and how videos of apps are requested";
+            link: "https://github.com/FDH2/UxPlay";
+        }
+        Credit {
+            title: "RustPlay";
+            description: "By its contributors. The Rust version of that key, and how videos of apps are requested";
+            link: "https://github.com/alvarilloo/rustplay";
+        }
+        Credit {
+            title: "doubletake";
+            description: "By its contributors. The format of the mirrored screen";
+            link: "https://github.com/omarroth/doubletake";
+        }
+        Row {
+            title: "Porchlight";
+            description: "By its contributors. Parts of the video window and of the popup stack";
+        }
+        Credit {
+            title: "Slint";
+            description: "By its developers. Draws the windows of this app";
+            link: "https://slint.dev";
+        }
+        Credit {
+            title: "Symphonia";
+            description: "By Philip Deljanov and contributors. Decodes the sound";
+            link: "https://github.com/pdeljanov/Symphonia";
+        }
+        Credit {
+            title: "OBS Studio";
+            description: "By its contributors. The OBS plugin uses its interface";
+            link: "https://obsproject.com";
+        }
+    }
+    Text {
+        text: "AirPlay, iPhone, iPad and Mac are trademarks of Apple Inc. Tapline is not affiliated with or endorsed by Apple.";
+        font-size: 12.5px;
+        color: Theme.dim;
+        wrap: word-wrap;
     }
 }
 
@@ -1133,7 +1223,7 @@ export component MainWindow inherits Window {
     preferred-width: 1040px;
     preferred-height: 760px;
     min-width: 760px;
-    min-height: 480px;
+    min-height: 510px;
     // behind everything: what is empty at the top moves the window, as the title bar does
     WindowMoveArea {
         y: 0;
@@ -1178,6 +1268,7 @@ export component MainWindow inherits Window {
             NavItem { glyph: "\u{E790}"; text: "Appearance"; page: "appearance"; }
             NavItem { glyph: "\u{E895}"; text: "Updates"; page: "updates"; }
             NavItem { glyph: "\u{E713}"; text: "Advanced"; page: "advanced"; }
+            NavItem { glyph: "\u{E946}"; text: "About"; page: "about"; }
         }
         Rectangle {
             horizontal-stretch: 1;
@@ -1216,8 +1307,9 @@ export component MainWindow inherits Window {
                         if State.page == "appearance": Appearance { }
                         if State.page == "updates": Updates { }
                         if State.page == "advanced": Advanced { }
+                        if State.page == "about": About { }
                         // the receiver the page shows, on the line of its title
-                        if State.page != "video" && State.page != "obs" && State.page != "player" && State.page != "appearance" && State.page != "updates": Rectangle {
+                        if State.page != "video" && State.page != "obs" && State.page != "player" && State.page != "appearance" && State.page != "updates" && State.page != "about": Rectangle {
                             width: 0px;
                             HorizontalLayout {
                                 x: -self.width;
