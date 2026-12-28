@@ -127,9 +127,18 @@ arguments at the top; [rust/README.md](rust/README.md) has more on testing and r
 
 GPL-3.0 (see [LICENSE](LICENSE)). The OBS plugin and `shared/` are GPL-2.0-or-later so they suit OBS.
 
-Thanks to these projects:
+Tapline builds on the work of others:
 
-- [SonoraPlay](https://github.com/nrksu1tan/SonoraPlay) (GPL-3.0), the engine of the C++ version.
-- RustPlay and UxPlay (GPL-3.0), where the key of the older screen mirroring comes from
-  (`rust/engine/src/video/fairplay`).
-- Porchlight (MIT, [licence](rust/screen/LICENSE-Porchlight.txt)), parts of the video window.
+- [SonoraPlay](https://github.com/nrksu1tan/SonoraPlay) by Nursultan (GPL-3.0): Tapline's AirPlay engine is a Rust port
+  of it. It continues [ShairportQt](https://github.com/Frank-Friemel/ShairportQt) by Frank Friemel, based on
+  [Shairport](https://github.com/abrasive/shairport) by James Laird, with the AirPlay 2 receiver by Adrien Toubiana.
+- [Shairport Sync](https://github.com/mikebrady/shairport-sync) by Mike Brady and contributors: the FairPlay setup
+  replies (MIT).
+- [RustPlay](https://github.com/alvarilloo/rustplay) and [UxPlay](https://github.com/FDH2/UxPlay) (GPL-3.0): the key of
+  the older screen mirroring, and how app videos are requested.
+- [doubletake](https://github.com/omarroth/doubletake) (LGPL-3.0-or-later): the format of the mirrored screen.
+- Porchlight (MIT, [licence](rust/screen/LICENSE-Porchlight.txt)): parts of the video window and the popup stack.
+- [Slint](https://slint.dev) (used under GPL-3.0) for the app's windows,
+  [Symphonia](https://github.com/pdeljanov/Symphonia) (MPL-2.0) for decoding AAC and ALAC, and the other Rust crates
+  listed in `rust/Cargo.lock`.
+- [OBS Studio](https://obsproject.com) (GPL-2.0-or-later), whose plugin interface the OBS plugin uses.
