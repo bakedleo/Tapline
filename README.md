@@ -49,6 +49,21 @@ controls, and a plugin for OBS Studio.
 
 ## Screenshots
 
+### The app
+
+<img src="docs/screenshots/app-overview-dark.png" width="760" alt="Overview page: the song that is playing, the speaker and OBS levels and the service">
+
+<p>
+<img src="docs/screenshots/app-flyout-dark.png" width="360" alt="Tray popup with playback controls and volumes">
+<img src="docs/screenshots/app-mini-dark.png" width="380" alt="Mini player">
+</p>
+
+<img src="docs/screenshots/app-routing-dark.png" width="760" alt="Audio Routing page">
+
+<img src="docs/screenshots/app-video-dark.png" width="760" alt="Video page">
+
+<img src="docs/screenshots/app-obs-dark.png" width="760" alt="OBS Studio page">
+
 ### In OBS Studio
 
 | Tapline AirPlay | Tapline Video | Tapline Now Playing |
