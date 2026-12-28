@@ -93,6 +93,12 @@ versions, or go back to the previous version.
 - Tapline is not made or endorsed by Apple. AirPlay, Apple Music, iPhone and the other Apple names are trademarks of
   Apple Inc.
 
+## Reporting problems
+
+Open an issue on this project's GitHub page, under **Issues**. Say which version of Tapline and Windows you use,
+which Apple device and app, and what happened. The log folder can be opened from **Advanced → Logs**; look through a
+log before you attach it, as it can contain names from your network.
+
 ## How it is built
 
 | Folder | What it is |
