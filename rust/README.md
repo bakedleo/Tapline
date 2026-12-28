@@ -62,9 +62,11 @@ GitHub: from 1.0.0 on the installed copies look for updates **only on GitHub** (
 0.1.18 to 0.4.1 only on Forgejo. So a release goes to both: 1.0.0 or a later one has to be on Forgejo for the older
 copies, and what isn't on GitHub reaches nobody who has 1.0.0. A release needs the Setup.exe, `SHA256SUMS` and
 `SHA256SUMS.minisig` there, under exactly these names.
-Forgejo's mirror brings the code and the tags to GitHub, but not the releases. After the mirror has run,
-`pwsh tools/publish-github.ps1 OWNER/NAME` shows what is missing for the newest full release, and with `-Upload` it
-puts the notes and the unchanged files there (`-Tag v0.4.0` for another one).
+
+Forgejo's mirror brings the code and the tags to GitHub, but not the releases. `pwsh tools/github.ps1 -SetToken`
+asks once for the address and the token. After a release, `pwsh tools/github.ps1 -Tag v1.0.0` waits for the mirror and
+puts the notes and the unchanged files there (`-Show` only shows what it would do). On the dev PC a copy is kept at
+`C:\dev\Tapline\github.ps1`, whichever branch the clones are on: after a change here, copy it there again.
 
 Notices: `tools/licenses.mjs` (run by `tools/package.sh`) writes the copyright notices and licences of everything in
 the programs next to them; the page "About" opens them. It stops if a package has no licence text. Code that is

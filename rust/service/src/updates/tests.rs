@@ -146,7 +146,7 @@ fn picks_the_newest_signed_release() {
 
 #[test]
 fn reads_the_list_of_github() {
-    // (as GitHub writes it, with what tools/publish-github.ps1 uploads)
+    // (as GitHub writes it, with what tools/github.ps1 uploads)
     let asset = |name: &str| {
         json!({
             "url": "https://api.github.com/repos/bakedleo/Tapline/releases/assets/1", "id": 1, "name": name, "label": "",
