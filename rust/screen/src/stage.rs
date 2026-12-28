@@ -52,6 +52,8 @@ pub struct Tools {
     log: Log,
     /// the last picture is of the one that has the window now
     is_fresh: bool,
+    /// see [`Self::keep`]
+    is_kept: bool,
 }
 
 // SAFETY: one thread has them at a time; the threads are in the same apartment of COM (the thread of the stage
@@ -77,6 +79,7 @@ impl Tools {
             told: (false, false),
             log: log.clone(),
             is_fresh: false,
+            is_kept: false,
         };
         tools.make_decoder(log);
         let place = if tools.decoder.as_ref().is_some_and(Decoder::is_on_card) {
@@ -92,8 +95,17 @@ impl Tools {
         Ok(tools)
     }
 
+    /// From now on the window and OBS keep the picture they have, whatever is loaded, until this is taken back.
+    /// (OBS still hears that there is one.)
+    pub fn keep(&mut self, is_kept: bool) {
+        self.is_kept = is_kept;
+    }
+
     /// Shows the last picture and the controls, as the window is now.
     pub fn draw(&mut self) -> Result<()> {
+        if self.is_kept {
+            return Ok(());
+        }
         // (what changes from now on is for the next time)
         self.window.take_dirty();
         if self.window.is_hidden() {
@@ -112,7 +124,9 @@ impl Tools {
 
     fn give_again(&mut self, due: i64) {
         // (that of the one before stays in the window until there is another one, but isn't for OBS)
-        let Self { share: Some(share), renderer, is_fresh: true, log, .. } = self else { return };
+        let Self { share: Some(share), renderer, is_fresh: true, is_kept: false, log, .. } = self else {
+            return;
+        };
         let Some(size) = renderer.picture_size() else { return };
         if let Err(e) = share.write(size, due, |target| renderer.draw_picture(target, size))
             && share.has_failed()
@@ -362,8 +376,13 @@ impl Drop for Taken {
     fn drop(&mut self) {
         if let Some(mut tools) = self.tools.take() {
             // (if somebody else wants it, it stays where it is, with this picture until there is another one)
-            if self.turn.is_mine() {
+            let is_mine = self.turn.is_mine();
+            if is_mine || std::mem::take(&mut tools.is_kept) {
+                // (what was loaded last was never shown)
                 tools.renderer.forget();
+            }
+            if is_mine {
+                tools.is_kept = false;
                 tools.window.hide();
                 if let Some(share) = &mut tools.share {
                     share.end();

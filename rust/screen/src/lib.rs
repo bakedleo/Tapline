@@ -48,6 +48,8 @@ const MAX_BYTES: usize = 48 * 1024 * 1024;
 const MAX_SKIPPED: Duration = Duration::from_millis(100);
 /// Between two looks for black bars.
 const BARS_INTERVAL: Duration = Duration::from_millis(80);
+/// The same while nothing is shown until they are found.
+const OPENING_INTERVAL: Duration = Duration::from_millis(25);
 const FIRST_REPORT: Duration = Duration::from_secs(10);
 const NEXT_REPORTS: Duration = Duration::from_secs(60);
 /// So long the decoder is asked for a picture that isn't there yet, and so often.
@@ -378,7 +380,14 @@ fn show(queue: &Queue, start: Instant, turn: Turn, log: &Log) -> Result<()> {
     let mut pictures: Vec<Picture> = Vec::new();
     let mut given: Option<Given> = None;
     let mut part = [0; 4];
-    let mut bars = Bars::new(size, part);
+    let mut bars = Bars::new(size, part, start);
+    // (pictures that weren't shown as their shape wasn't known, since when, and when the last one is due)
+    let (mut kept, mut kept_since, mut kept_due) = (0, start, 0);
+    let mut has_shown = false;
+    let first_shown = |time: Instant| {
+        let since = time.saturating_duration_since(start).as_millis();
+        log(format!("the first picture, {since} ms after the beginning of the stream"));
+    };
     // (since the last look for bars there was another picture)
     let (mut is_unseen, mut last_look) = (false, start);
     let _timer = ShortWaits::start();
@@ -459,9 +468,14 @@ fn show(queue: &Queue, start: Instant, turn: Turn, log: &Log) -> Result<()> {
                     let new_size = picture.layout.size();
                     if new_size != size {
                         size = new_size;
-                        bars = Bars::new(size, part);
-                        stage.renderer.cut(None);
-                        stage.window.set_picture_size(size);
+                        bars = Bars::new(size, part, decoded);
+                        stage.renderer.forget_profile();
+                        stage.keep(bars.is_open());
+                        (kept, kept_since) = (0, decoded);
+                        if !bars.is_open() {
+                            stage.renderer.cut(None);
+                            stage.window.set_picture_size(size);
+                        }
                         let Layout { width, height, visible, .. } = picture.layout;
                         log(format!(
                             "the picture has {} x {} pixels ({width} x {height} with what isn't to be seen, from {}, {})",
@@ -472,28 +486,33 @@ fn show(queue: &Queue, start: Instant, turn: Turn, log: &Log) -> Result<()> {
                     stage.window.set_moving();
                     is_new = true;
                     is_unseen = true;
-                    stage.draw()?;
-                    last_shown = Instant::now();
                     // (without a time: at once)
-                    stage.give(if given.due == 0 { now_ns() } else { given.due });
-                    let arrived = start + Duration::from_nanos(picture.time.max(0) as u64 * 100);
-                    // (the frame it belongs to may have been given to the decoder long ago)
-                    let is_held = !given.is_done;
-                    let before = given.begin.saturating_duration_since(arrived);
-                    let newest = given.begin.saturating_duration_since(given.arrived);
-                    let times = Times {
-                        waiting: if is_held { newest } else { before },
-                        held: if is_held { before.saturating_sub(newest) } else { Duration::ZERO },
-                        decoding: decoded.saturating_duration_since(given.begin),
-                        drawing: last_shown.saturating_duration_since(decoded),
-                    };
-                    if statistics.shown == 0 {
-                        let since = last_shown.saturating_duration_since(start).as_millis();
-                        log(format!("the first picture, {since} ms after the beginning of the stream"));
-                    }
-                    statistics.add(times);
-                    if let Some(first) = &mut beginning {
-                        first.add(times);
+                    let due = if given.due == 0 { now_ns() } else { given.due };
+                    if bars.is_open() {
+                        (kept, kept_due) = (kept + 1, due);
+                        last_shown = Instant::now();
+                    } else {
+                        stage.draw()?;
+                        last_shown = Instant::now();
+                        stage.give(due);
+                        let arrived = start + Duration::from_nanos(picture.time.max(0) as u64 * 100);
+                        // (the frame it belongs to may have been given to the decoder long ago)
+                        let is_held = !given.is_done;
+                        let before = given.begin.saturating_duration_since(arrived);
+                        let newest = given.begin.saturating_duration_since(given.arrived);
+                        let times = Times {
+                            waiting: if is_held { newest } else { before },
+                            held: if is_held { before.saturating_sub(newest) } else { Duration::ZERO },
+                            decoding: decoded.saturating_duration_since(given.begin),
+                            drawing: last_shown.saturating_duration_since(decoded),
+                        };
+                        if !std::mem::replace(&mut has_shown, true) {
+                            first_shown(last_shown);
+                        }
+                        statistics.add(times);
+                        if let Some(first) = &mut beginning {
+                            first.add(times);
+                        }
                     }
                 }
             }
@@ -502,23 +521,32 @@ fn show(queue: &Queue, start: Instant, turn: Turn, log: &Log) -> Result<()> {
             stage.draw()?;
         }
         stage.look_after();
-        if let Some(profile) = stage.renderer.take_profile()?
-            && let Some(visible) = bars.look(&profile, Instant::now())
-        {
+        let was_open = bars.is_open();
+        let change = stage.renderer.take_profile()?.and_then(|profile| bars.look(&profile, Instant::now()));
+        if let Some(visible) = change.or_else(|| bars.limit(Instant::now())) {
             let shown = visible
                 .map_or(size, |part| ((part.right - part.left) as u32, (part.bottom - part.top) as u32));
             log(match visible {
                 Some(_) => format!("black bars around {} x {} pixels: they aren't shown", shown.0, shown.1),
+                None if was_open => "no black bars: all is shown".into(),
                 None => "there is something in the black bars: all is shown".into(),
             });
+            if was_open {
+                let time = kept_since.elapsed().as_millis();
+                log(format!("the shape was known after {time} ms, {kept} pictures weren't shown until then"));
+                stage.keep(false);
+            }
             stage.renderer.cut(visible);
             stage.window.set_picture_size(shown);
             stage.draw()?;
-            stage.give(now_ns());
+            stage.give(if was_open { kept_due } else { now_ns() });
+            if !std::mem::replace(&mut has_shown, true) {
+                first_shown(Instant::now());
+            }
         }
         if is_unseen
             && bars.is_possible()
-            && last_look.elapsed() >= BARS_INTERVAL
+            && last_look.elapsed() >= if bars.is_open() { OPENING_INTERVAL } else { BARS_INTERVAL }
             && stage.renderer.start_profile()?
         {
             (is_unseen, last_look) = (false, Instant::now());

@@ -16,6 +16,8 @@
 // `--screen`: mirrors a screen the AirPlay 2 way: a stream of type 110 with encrypted frames, and its sound.
 // The picture is a real one: coloured bars and a white square which moves; it's turned after half of the time.
 // `--shapes`: instead of that the pictures of a phone which plays an upright video, each for some seconds: see SHAPES.
+// `--opening`: a phone which opens photos and videos, one after the other: see OPENING.
+//   `--steps 1,3`: only the entries from 1 on and before 3 of that list, or of SHAPES.
 // `--told`: the headers say where in the picture the video is.
 // `--flash`: with `--stream`, the picture is white while there is a tone (the first tenth of each second).
 // `--wrong-time MS`: every 10th signal for the time of the sound is off by this much; `--time-jump MS`: all of
@@ -23,7 +25,7 @@
 // `--until-ended`, with `--screen` or `--queue --stream`: somebody at the PC has to end it, within `--seconds` (close the
 // window, or "Stop video"). With a screen the receiver has to hang up in order, and to take a new screen at once; a
 // video alone is told as stopped, and its connection stays. `--with-video`: the video of an app begins out of the
-// mirroring after 3 seconds, on the same connection (`--stream`). `--stop-after N`: the phone stops it N seconds after
+// mirroring after 3 seconds (`--video-at`), on the same connection (`--stream`). `--stop-after N`: the phone stops it N seconds after
 // it has begun, and sends no pictures of its screen after that.
 // `--broken`: every 10th frame is damaged. `--burst`: all frames of a second at once.
 // `--old-screen`: the same as to an old Apple TV: the old pairing, NTP, AES. (The receiver can't be checked
@@ -796,6 +798,20 @@ const SHAPES = [
     [2, 640, 320],
 ];
 
+/** The same, each with the phone's own screen before it: the window must never be wide while something upright opens. */
+const PHONE = [1.5, 320, 640];
+const OPENING = [
+    // an upright video after two black pictures, a wide video, and one that is black for longer than the receiver waits
+    PHONE, [2 / 30, 1280, 720], [2, 1280, 720, VIDEO],
+    PHONE, [2, 1280, 720, [0, 0, 80, 45]],
+    PHONE, [1.5, 1280, 720], [1.5, 1280, 720, VIDEO],
+    // an upright photo: one black picture and one with it, then nothing
+    PHONE, [1 / 30, 1280, 720], [2, 1280, 720, "still", VIDEO],
+    // an upright one that grows
+    PHONE, ...[3, 6, 9].map((n) => [2 / 30, 1280, 720, [40 - n, 0, 40 + n, 45]]), [2, 1280, 720, VIDEO],
+    PHONE,
+];
+
 function screenHeader(size, kind, flags, option, part) {
     const header = Buffer.alloc(128);
     header.writeUInt32LE(size, 0);
@@ -945,10 +961,13 @@ async function sendScreen(port, size, encrypt, length = SECONDS) {
     const data = await connect(port);
     data.on("error", () => {});
     const send = (header, payload) => data.write(Buffer.concat([header, payload]));
-    const isShapes = has("--shapes");
-    const count = (isShapes ? SHAPES.reduce((sum, [seconds]) => sum + seconds, 0) : length) * 30;
+    const list = (has("--opening") ? OPENING : SHAPES).slice(...option("--steps", "0").split(",").map(Number));
+    const isShapes = has("--shapes") || has("--opening");
     let next = 0;
-    const shapes = SHAPES.map(([seconds, ...rest]) => ({ at: (next += seconds * 30) - seconds * 30, rest }));
+    const shapes = list.map(([seconds, ...rest]) => ({ at: (next += Math.round(seconds * 30)) - Math.round(seconds * 30), rest }));
+    const count = isShapes ? next : length * 30;
+    let isStill = false;
+    let sent = 0;
     const begin = performance.now();
     let picture;
     data.on("close", () => (data.closedAt = performance.now()));
@@ -957,14 +976,20 @@ async function sendScreen(port, size, encrypt, length = SECONDS) {
         let part;
         const shape = isShapes && shapes.find(({ at }) => at === n)?.rest;
         if (shape) {
-            const [width, height, ...areas] = shape;
+            const [width, height, ...rest] = shape;
+            const areas = rest.filter((area) => area !== "still");
             isNew = picture?.width !== width;
             if (isNew) picture = new Picture(width, height);
             picture.areas = width === 1280 ? areas : undefined;
             if (width === 1280 && has("--told")) part = [27 * 16, 0, 26 * 16, 720];
-            print(`  ${n / 30} s: ${width} x ${height}, ${JSON.stringify(areas)}`);
+            isStill = areas.length < rest.length;
+            print(`  ${(n / 30).toFixed(2)} s: ${width} x ${height}, ${JSON.stringify(rest)} (${Date.now()})`);
         } else if (isNew) picture = n ? new Picture(640, 320) : new Picture(320, 640);
         if (isNew) send(screenHeader(picture.avcc.length, 1, 0, 0x16, part), picture.avcc);
+        if (isStill && !shape) {
+            await sleep(Math.max(0, (n * 1000) / 30 - (performance.now() - begin)));
+            continue;
+        }
         const isKey = isNew || n % 60 === 0;
         // (the sound is sent 7497 samples ahead of its time)
         const inSound = (performance.now() - soundBegin) / 1000 - 7497 / RATE;
@@ -972,7 +997,7 @@ async function sendScreen(port, size, encrypt, length = SECONDS) {
         const frame = picture.frame(isKey);
         if (has("--broken") && n % 10 === 9) randomBytes(3000).copy(frame, 5);
         const header = screenHeader(frame.length + size, 0, isKey ? 0x10 : 0, 0);
-        send(header, encrypt(header, frame, n));
+        send(header, encrypt(header, frame, sent++));
         if (n % 30 === 0) send(screenHeader(0, 2, 0, 0x1e), Buffer.alloc(0));
         if (!has("--burst") || n % 30 === 29) await sleep(Math.max(0, (n * 1000) / 30 - (performance.now() - begin)));
     }
@@ -1028,7 +1053,7 @@ async function screen(isAgain) {
     const isWatched = has("--until-ended") && !isAgain;
     const flushed = isWatched ? undefined : sleep((isAgain ? 2 : SECONDS) * 500).then(() => rtsp.request("FLUSH", "rtsp://127.0.0.1/1", { headers: { "RTP-Info": "seq=1;rtptime=1" } }));
     // the video of an app, out of the mirroring
-    const video = has("--with-video") && !isAgain && sleep(3000).then(async () => {
+    const video = has("--with-video") && !isAgain && sleep(Number(option("--video-at", 3)) * 1000).then(async () => {
         const queue = await openQueue(rtsp, events);
         await playStream(queue);
     });

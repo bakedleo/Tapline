@@ -533,6 +533,11 @@ impl Renderer {
         Ok(true)
     }
 
+    /// What the graphics card has found so far doesn't count any more.
+    pub fn forget_profile(&mut self) {
+        self.asked = None;
+    }
+
     /// The result, once: None if it isn't there yet.
     pub fn take_profile(&mut self) -> Result<Option<Profile>> {
         let Some(asked) = self.asked.as_mut().filter(|asked| asked.is_pending) else { return Ok(None) };
