@@ -1,11 +1,2 @@
-/out/
 /third_party/obs-studio/
-/vcpkg_installed/
-/app/**/bin/
-/app/**/obj/
-/installer/**/bin/
-/installer/**/obj/
-/dist/
-*.user
 .vs/
-/previews/

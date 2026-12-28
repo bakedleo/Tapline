@@ -122,8 +122,11 @@ log before you attach it, as it can contain names from your network.
 | `rust` | The AirPlay engine, the service, the app and the video window. See [rust/README.md](rust/README.md). |
 | `obs-plugin` | The OBS plugin (C and C++). |
 | `shared` | The shared-memory layouts between the service and the plugin. |
-| `docs` | [Video](docs/VIDEO.md), [song API](docs/SONG-API.md), [popup stack](docs/popup-stack.md), [architecture of the C++ version](docs/ARCHITECTURE.md). |
-| `app`, `core`, `engine`, `modules`, `service`, `installer`, `tools` | The earlier C++ version (up to 0.1.27), kept for reference. |
+| `docs` | [Video](docs/VIDEO.md), [song API](docs/SONG-API.md), [popup stack](docs/popup-stack.md), [architecture](docs/ARCHITECTURE.md). |
+| `assets` | The drawing of the icon. |
+
+Up to 0.1.27 Tapline was written in C++ and C#. That version is under the tag
+[`v0.1.27`](https://github.com/bakedleo/Tapline/tree/v0.1.27).
 
 ### Building from source
 
@@ -135,9 +138,10 @@ cargo test
 cargo build --release
 ```
 
-The OBS plugin is built by `rust\tools\build-plugin.cmd` against the libobs headers that `tools\fetch-obs.ps1`
-downloads. The installer is made by `rust/tools/package.sh` (Git Bash, Inno Setup 6). Both scripts describe their
-arguments at the top; [rust/README.md](rust/README.md) has more on testing and releases.
+The OBS plugin is built by `rust\tools\build-plugin.cmd` against the libobs headers that `rust\tools\fetch-obs.ps1`
+downloads, and tested by `obs-plugin\tests\run.cmd`. The installer is made by `rust/tools/package.sh` (Git Bash, Inno
+Setup 6). The scripts describe their arguments at the top; [rust/README.md](rust/README.md) has more on testing and
+releases.
 
 ## Licence
 

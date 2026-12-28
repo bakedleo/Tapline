@@ -107,8 +107,8 @@ pub mod tests {
 
     // made by tests/data/make-test-signature.mjs, like tools/sign-release.mjs does it, with a key for tests
     const TEST_KEY: &str = "RWQBAgMEBQYHCOpKbGPinFIKvvVQexMuxfmVR3auvr57kkIe6mkURtIs";
-    const TEST_SUMS: &[u8] = include_bytes!("../../../../tests/data/SHA256SUMS");
-    const TEST_SIGNATURE: &str = include_str!("../../../../tests/data/SHA256SUMS.minisig");
+    const TEST_SUMS: &[u8] = include_bytes!("../../tests/data/SHA256SUMS");
+    const TEST_SIGNATURE: &str = include_str!("../../tests/data/SHA256SUMS.minisig");
 
     /// Puts a signed release into a folder; returns the public key.
     pub fn make_release(folder: &Path, version: &str) -> String {

@@ -2,7 +2,9 @@
 
 Tapline knows what each AirPlay receiver is playing. It can look up the track's Apple Music link and answer chat bots such as Streamer.bot, so a `!song` command can post the title, artist and link.
 
-All of this is under **Song sharing** in the Tapl## The Apple Music link
+All of this is under **Song sharing** in the Tapline app.
+
+## The Apple Music link
 
 When a track with a title starts, Tapline looks it up in **Apple's catalogue** (iTunes Search API). It only accepts a result whose title and artist match. Remaster, live and "feat." tags are ignored, and "&" matches "and". If the normal search misses the track, Tapline searches by the title alone, then through the artist's whole catalogue.
 
@@ -11,8 +13,6 @@ The link is the short song address, `https://music.apple.com/song/<id>`. Apple s
 Results are cached for the last 500 tracks. Failed lookups are retried after two minutes. Tracks Apple doesn't know (DJ mixes, podcasts, local files) get no `link`, and the chat text switches to the "without a link" version.
 
 Turn **Look up the Apple Music link** off to keep everything local. Only the title, artist and country are sent, never anything about you or your PC.
-
-your PC.
 
 ## Asking for the song
 

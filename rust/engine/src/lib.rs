@@ -1,4 +1,5 @@
-//! AirPlay 1 and 2 receiver engine: a Rust port of the C++ engine in `engine/sonoraplay`.
+//! AirPlay 1 and 2 receiver engine: a Rust port of SonoraPlay (https://github.com/nrksu1tan/SonoraPlay, GPL-3.0). The
+//! C++ code it was ported from, with Tapline's changes, is in `engine/sonoraplay` under the tag `v0.1.27`.
 
 pub mod airplay1;
 pub mod airplay2;

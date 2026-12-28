@@ -1,6 +1,8 @@
-@rem Builds the OBS plugin by itself, without the C++ version of Tapline:
+@rem Builds the OBS plugin (obs-plugin\tests\run.cmd tests it):
 @rem   build-plugin.cmd OUTPUT-FOLDER LIBOBS-FOLDER VERSION
-@rem LIBOBS-FOLDER: "libobs" of the sources of OBS (tools\fetch-obs.ps1). The options are those of CMakeLists.txt.
+@rem OUTPUT-FOLDER gets the DLL and "tapline-airplay", the folder for tools\package.sh: OBS 33 takes the DLL at its top,
+@rem OBS 30 to 32 the one in bin\64bit. VERSION as in src\tapline-airplay.rc and data\manifest.json.
+@rem LIBOBS-FOLDER: "libobs" of the sources of OBS (tools\fetch-obs.ps1 gets them).
 @call "%ProgramFiles(x86)%\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul
 @setlocal
 @set here=%~dp0..\..\obs-plugin
@@ -14,3 +16,8 @@ cl %options% /std:c11 %inc% /DTAPLINE_PLUGIN_VERSION=\"%3\" "%here%\src\plugin.c
 cl %options% /std:c++20 /EHsc %inc% "%here%\src\tapline-overlay.cpp" "%here%\src\overlay-card.cpp" "%here%\src\tapline-video.cpp" || exit /b 1
 rc /nologo /fo plugin.res "%here%\src\tapline-airplay.rc" || exit /b 1
 link /nologo /dll /debug /pdbaltpath:%%_PDB%% /opt:ref /opt:icf /out:tapline-airplay.dll plugin.obj tapline-source.obj tapline-common.obj tapline-overlay.obj overlay-card.obj tapline-video.obj plugin.res obs.lib gdiplus.lib shlwapi.lib dxguid.lib user32.lib gdi32.lib ole32.lib || exit /b 1
+@if exist tapline-airplay rmdir /s /q tapline-airplay
+@xcopy /q /e /i "%here%\data" tapline-airplay\data >nul || exit /b 1
+@mkdir tapline-airplay\bin\64bit || exit /b 1
+@copy /y tapline-airplay.dll tapline-airplay\ >nul || exit /b 1
+@copy /y tapline-airplay.dll tapline-airplay\bin\64bit\ >nul || exit /b 1

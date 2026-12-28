@@ -1,9 +1,8 @@
 #!/bin/bash
 # Makes the installer of the Rust version (Git Bash):
 #   tools/package.sh OBS_PLUGIN_FOLDER [updates [msi]]
-# Needs Inno Setup 6, and for a release WiX 5 (`wix`, with its extensions Firewall, UI and Util). OBS_PLUGIN_FOLDER: "tapline-airplay" with a DLL of
-#   tools/build-plugin.cmd (the source "Tapline Video" needs it), or that of the released 0.1.27, e.g. unpacked with
-#   msiexec /a Tapline-0.1.27-x64.msi /qn TARGETDIR=...   (PFiles64\Tapline\obs-plugin\tapline-airplay)
+# Needs Inno Setup 6, and for a release WiX 5 (`wix`, with its extensions Firewall, UI and Util). OBS_PLUGIN_FOLDER: "tapline-airplay" in the output of
+#   tools/build-plugin.cmd.
 # Without "updates" it is a test build: not for the releases page, the installed copies would take it as an update.
 # With "msi" it also makes the MSI that brings 0.1.x here (installer/Bridge.wxs). 0.3.1 has one, so the others don't
 # need it. After "updates" comes tools/sign-release.sh, but not for a version to try out ("0.4.0-beta.1"), see README.md.

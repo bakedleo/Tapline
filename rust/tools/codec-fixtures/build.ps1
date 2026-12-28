@@ -1,4 +1,6 @@
-# Regenerates engine/tests/data with the FFmpeg libraries of the C++ build.
+# Regenerates engine/tests/data with FFmpeg from vcpkg:
+#   vcpkg install ffmpeg[core,avcodec,swresample]:x64-windows-static
+# VcpkgInstalled: the folder "installed" of vcpkg.
 param([Parameter(Mandatory)][string]$VcpkgInstalled, [string]$Out = "$PSScriptRoot\..\..\engine\tests\data")
 $ErrorActionPreference = 'Stop'
 $tmp = Join-Path ([IO.Path]::GetTempPath()) 'tapline-codec-fixtures'

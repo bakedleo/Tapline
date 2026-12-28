@@ -1,7 +1,7 @@
 # Tapline in Rust
 
-The AirPlay engine, the Windows service and the app, rewritten in Rust: Tapline since 0.3.0. 0.1.x is the
-C++ version in the rest of this repository. The OBS plugin stays in C++.
+The AirPlay engine, the Windows service and the app: Tapline since 0.3.0. The OBS plugin is in C and C++
+(`../obs-plugin`). 0.1.x was the C++ version; its code is under the tag `v0.1.27`.
 
 | Crate | What it is |
 | --- | --- |
@@ -26,6 +26,8 @@ never change their meaning or type: uninstalling and the installer of 0.1.x are 
   another folder first to keep away from the settings of an installed Tapline.
 - `node tools/sender.mjs --port …` plays to it like an iPhone; its first lines list the options.
 - `Tapline.exe --pictures FOLDER` (debug builds) saves pictures of all windows, light and dark.
+- `tools\fetch-obs.ps1` gets the headers for the OBS plugin, `tools\build-plugin.cmd` builds it,
+  `..\obs-plugin\tests\run.cmd` tests it.
 - `tools/package.sh OBS_PLUGIN_FOLDER` makes the installer (Inno Setup 6; `installer/Tapline.iss` says how to try it
   without administrator rights). It signs Tapline's programs and the installers as "Zehner Software"
   (`tools/codesign.sh`); on a PC without that certificate they stay unsigned, and it says so.
@@ -37,7 +39,7 @@ Test builds are built without the updater. The feature `updates` (of `tapline-se
 it as an update.
 
 A release: `tools/package.sh OBS_PLUGIN_FOLDER updates`, then `tools/sign-release.sh` (needs the release key of this
-Windows user, and refuses files that aren't signed as "Zehner Software"), then a release with the tag `v<version>` and the files in `target/release-<version>`:
+Windows user, of which `tools/export-release-key.ps1` makes a backup, and refuses files that aren't signed as "Zehner Software"), then a release with the tag `v<version>` and the files in `target/release-<version>`:
 `Tapline-<version>-x64-setup.exe`, `Tapline-<version>-x64.msi`, `SHA256SUMS` and `SHA256SUMS.minisig`.
 
 From 0.4.0 on a release isn't marked as a prerelease on the page, else copies with the old channel "stable" don't get
