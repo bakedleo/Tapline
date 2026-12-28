@@ -58,4 +58,9 @@ leads here: **it has to stay among the newest 20 releases** (betas count, too). 
 end of the 20, the next release needs its own (`tools/package.sh … updates msi`), or betas have to go. Older versions have no updater: their users run the Setup.exe
 once. The way back to 0.1.x: uninstall Tapline (the settings stay), then run its MSI.
 
+GitHub: Forgejo's mirror brings the code and the tags there, but not the releases. After the mirror has run,
+`pwsh tools/publish-github.ps1 OWNER/NAME` shows what is missing for the newest full release, and with `-Upload` it
+puts the notes and the unchanged files there (`-Tag v0.4.0` for another one). The installed copies keep looking on
+Forgejo only.
+
 Unsafe code is limited to calls of Windows and to shared memory. Each block says why it is sound.
