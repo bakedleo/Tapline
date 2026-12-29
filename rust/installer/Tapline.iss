@@ -51,7 +51,8 @@ OutputBaseFilename={#OutName}
 SetupIconFile=..\app\ui\assets\Tapline.ico
 UninstallDisplayIcon={app}\Tapline.exe
 UninstallDisplayName={#Product}
-LicenseFile={#StageDir}\LICENSE.txt
+; (the one in the app has those of everything else, too)
+LicenseFile=..\..\LICENSE
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern dynamic
@@ -64,9 +65,20 @@ RestartApplications=no
 RestartIfNeededByRun=no
 SetupLogging=yes
 
+[Messages]
+; Inno Setup's own choices and headings, in title case like the app.
+LicenseAccepted=I &Accept the Agreement
+LicenseNotAccepted=I &Do Not Accept the Agreement
+ReadyMemoDir=Destination Location:
+ReadyMemoTasks=Additional Tasks:
+CloseApplications=&Automatically Close the Applications
+DontCloseApplications=&Do Not Close the Applications
+YesRadio=&Yes, Restart the Computer Now
+NoRadio=&No, I Will Restart the Computer Later
+
 [Tasks]
 Name: "obsplugin"; Description: "OBS Studio Plugin: adds the sources Tapline AirPlay and Tapline Video (also if OBS is installed later)"; Check: OffersPlugin
-Name: "signin"; Description: "Show Tapline in the Notification Area After Signing In"
+Name: "signin"; Description: "Start with Windows"
 
 [Dirs]
 Name: "{code:DataDir}"; Flags: uninsneveruninstall
@@ -75,19 +87,30 @@ Name: "{code:DataDir}"; Flags: uninsneveruninstall
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 Source: "{#StageDir}\obs-plugin\tapline-airplay\*"; DestDir: "{code:PluginDir}"; Flags: ignoreversion recursesubdirs; Tasks: obsplugin
 
+[InstallDelete]
+; now in LICENSE.txt
+Type: files; Name: "{app}\Third-Party Notices.txt"
+Type: files; Name: "{app}\LICENSE-Porchlight.txt"
+
 [Icons]
 Name: "{autoprograms}\{#Product}"; Filename: "{app}\Tapline.exe"
 
 [Registry]
-Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#Product}"; ValueData: """{app}\Tapline.exe"" --tray"; Tasks: signin; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#Product}"; ValueData: """{app}\Tapline.exe"" --tray"; Tasks: signin; Flags: uninsdeletevalue; Check: ChangesStart
 
 #ifndef Trial
 [Run]
-Filename: "{app}\Tapline.exe"; Description: "Open Tapline"; Flags: nowait postinstall skipifsilent; Check: IsWorking
+Filename: "{app}\Tapline.exe"; Description: "Start Tapline Now"; Flags: nowait postinstall skipifsilent; Check: IsWorking
 #endif
 
 [Code]
 const
+  RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+#ifdef Trial
+  UninstallKey = 'TaplineTrial_is1';
+#else
+  UninstallKey = '{B7D4E0A6-52C1-4F0E-9D38-6A1C4F7E2B95}_is1';
+#endif
   Service = 'Tapline';
   Updater = 'TaplineUpdate';
   Rule = 'Tapline AirPlay Receiver';
@@ -232,7 +255,7 @@ begin
 end;
 
 var
-  LeavesOutPlugin: Boolean;
+  LeavesOutPlugin, IsUpdate, HasShownStart: Boolean;
 
 { Without a window, over an MSI version: a plugin that was left out there stays out. (The updater may have moved
   the DLL aside, but not its other files.) }
@@ -243,7 +266,26 @@ begin
   Product := StringOfChar(' ', 39);
   LeavesOutPlugin := WizardSilent and (MsiEnumRelatedProducts('{#OldMsi}', 0, 0, Product) = 0) and
     not FileExists(PluginDir('') + '\data\manifest.json');
+  IsUpdate := RegKeyExists(HKA, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + UninstallKey);
   Result := True;
+end;
+
+{ The app has this switch, too: an update without a window leaves it as it is. }
+function ChangesStart: Boolean;
+begin
+  Result := not (WizardSilent and IsUpdate);
+end;
+
+{ The box shows how it is now, not what was picked the last time. }
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID <> wpSelectTasks) or not IsUpdate or HasShownStart then
+    Exit;
+  HasShownStart := True;
+  if RegValueExists(HKA, RunKey, '{#Product}') then
+    WizardSelectTasks('signin')
+  else
+    WizardSelectTasks('!signin');
 end;
 
 function OffersPlugin: Boolean;
@@ -405,8 +447,8 @@ begin
   { a box that was ticked the last time and isn't any more }
   if not WizardIsTaskSelected('obsplugin') then
     DelTree(PluginDir(''), True, True, True);
-  if not WizardIsTaskSelected('signin') then
-    RegDeleteValue(HKA, 'Software\Microsoft\Windows\CurrentVersion\Run', '{#Product}');
+  if ChangesStart and not WizardIsTaskSelected('signin') then
+    RegDeleteValue(HKA, RunKey, '{#Product}');
   CheckInstalled;
 end;
 
@@ -422,6 +464,8 @@ begin
 #endif
     StopPrograms;
     RunTool('sc.exe', 'delete ' + Service);
+    { (the app may have made it) }
+    RegDeleteValue(HKA, RunKey, '{#Product}');
     if HasService(Updater) then
       RunTool('sc.exe', 'delete ' + Updater);
     RunTool('netsh.exe', 'advfirewall firewall delete rule name="' + Rule + '"');

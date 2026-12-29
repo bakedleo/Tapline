@@ -29,11 +29,20 @@ const NOT_SUPPORTED: &str =
 
 const MAX_DOWNLOAD: u64 = 512 << 20;
 const DAY: i64 = 86_400;
+/// Between two checks; the first one is at the start.
+const CHECK_EVERY: i64 = 6 * 3600;
 const RETRY_AFTER_ERROR: i64 = 3600;
 const INSTALL_TIMEOUT: i64 = 15 * 60;
 
+// What the user reads when something goes wrong; the log has the technical message.
+const UNREACHABLE: &str = "GitHub can't be reached. Tapline tries again later.";
+const REJECTED: &str = "The download failed its checks and was thrown away.";
+const NOT_INSTALLED: &str = "The update could not be installed. The logs say why (About, Logs).";
+const NONE_KEPT: &str = "No earlier version is kept.";
+
 pub fn defaults() -> Value {
-    // check: daily, weekly, never; mode: install (when nothing plays), ask, notify; channel: prerelease, stable (stable
+    // check: never, or anything else for on ("daily", and "weekly" of older versions); mode: install (when nothing
+    // plays), or anything else to ask first ("ask", and "notify" of older versions); channel: prerelease, stable (stable
     // only takes releases without the mark "prerelease"; every copy has saved "prerelease", chosen or not); betas:
     // also versions to try out, as "1.2.0-beta.1"
     json!({ "check": "daily", "mode": "install", "channel": "prerelease", "betas": false })
@@ -202,6 +211,8 @@ struct Release {
 #[derive(Default)]
 struct State {
     is_woken: bool,
+    /// Since the start.
+    has_checked: bool,
     phase: Phase,
     error: String,
     latest: Option<Release>,
@@ -290,28 +301,32 @@ impl Shared {
     fn status(&self) -> Value {
         let state = self.state();
         let latest = state.latest.clone().unwrap_or_default();
-        let version = &latest.version;
+        let (version, current) = (&latest.version, &self.world.version);
         let text = match state.phase {
-            Phase::Idle => "Tapline is up to date".into(),
-            Phase::Checking => "Checking for updates".into(),
-            Phase::Downloading => format!("Downloading Tapline {version}"),
-            Phase::Ready => format!("Tapline {version} is ready"),
-            Phase::Available => format!("Tapline {version} is available"),
-            Phase::Waiting if version.is_empty() => {
-                "The previous version installs when nothing is playing".into()
+            Phase::Idle if state.last_check == 0 => "Not checked yet.".into(),
+            Phase::Idle => "Up to date.".into(),
+            Phase::Checking => "Checking…".into(),
+            Phase::Downloading if state.install_asked => {
+                "Downloading the update. Tapline restarts when it is done.".into()
             }
-            Phase::Waiting => format!("Tapline {version} installs when nothing is playing"),
-            Phase::Installing if version.is_empty() => "Installing the previous version".into(),
-            Phase::Installing => format!("Installing Tapline {version}"),
-            Phase::Failed => format!("Update {version} failed verification"),
-            Phase::Error if version.is_empty() => "The update check failed".into(),
-            Phase::Error => "Something went wrong with the update".into(),
+            Phase::Downloading => "Downloading the update.".into(),
+            Phase::Ready => format!("Version {version} is downloaded and checked. You have {current}."),
+            Phase::Available => format!("Version {version} is available. You have {current}."),
+            Phase::Waiting if version.is_empty() => {
+                "The previous version is ready. It installs when nothing is playing.".into()
+            }
+            Phase::Waiting => format!("Version {version} is ready. It installs when nothing is playing."),
+            Phase::Installing if version.is_empty() => {
+                "Installing the previous version. Tapline restarts when it is done.".into()
+            }
+            Phase::Installing => format!("Installing version {version}. Tapline restarts when it is done."),
+            Phase::Failed | Phase::Error => state.error.clone(),
         };
         json!({
             "supported": true,
             "state": state.phase.name(),
             "text": text,
-            "current": self.world.version,
+            "current": current,
             "latest": version,
             "notes": latest.notes,
             "page": if latest.page.starts_with(SERVER) { &latest.page } else { RELEASES },
@@ -378,9 +393,9 @@ impl Shared {
         (self.world.notify)(&self.status());
     }
 
-    /// What the user has asked for is over then; the check is tried again later.
-    fn fail(&self, phase: Phase, error: &str) {
-        log::error!("updates: {error}");
+    /// What the user has asked for is over then; the check is tried again later. `error` is for the user, `details` for the log.
+    fn fail(&self, phase: Phase, error: &str, details: &str) {
+        log::error!("updates: {details}");
         {
             let mut state = self.state();
             state.install_asked = false;
@@ -410,7 +425,6 @@ impl Shared {
     fn step(&self) {
         let settings = (self.world.settings)();
         let (check, mode) = (settings["check"].as_str(), settings["mode"].as_str());
-        let interval = if check == Some("weekly") { 7 * DAY } else { DAY };
         let now = (self.world.now)();
         let (phase, installing_since, rollback) = {
             let state = self.state();
@@ -422,7 +436,7 @@ impl Shared {
                 let mut state = self.state();
                 state.unfinished = state.latest.as_ref().map(|latest| (latest.version.clone(), now));
                 drop(state);
-                self.fail(Phase::Error, "The installer did not finish");
+                self.fail(Phase::Error, NOT_INSTALLED, "the installer did not finish");
             }
             return;
         }
@@ -435,7 +449,7 @@ impl Shared {
                 self.state().rollback_asked = false;
                 match version_in(&self.world.places.previous()) {
                     Some(version) => self.install("rollback", &version),
-                    None => self.fail(Phase::Error, "No earlier version is kept"),
+                    None => self.fail(Phase::Error, NONE_KEPT, "no earlier version is kept"),
                 }
             }
             return;
@@ -456,16 +470,18 @@ impl Shared {
         let is_due = {
             let mut state = self.state();
             // (a time in the future: the clock was wrong)
-            let is_old = !(0..=interval + self.jitter).contains(&(now - state.last_check));
+            let is_old = !(0..=CHECK_EVERY + self.jitter).contains(&(now - state.last_check));
             let is_retry = state.phase == Phase::Error && now >= state.retry_at;
             let is_asked = std::mem::take(&mut state.check_asked);
-            let is_due = check != Some("never") && (is_old || is_retry || is_changed);
+            let is_first = !state.has_checked;
+            let is_due = check != Some("never") && (is_first || is_old || is_retry || is_changed);
             // (trying again what somebody has asked for doesn't make it ours)
             if is_asked {
                 state.is_held = true;
             } else if is_due && is_old {
                 state.is_held = false;
             }
+            state.has_checked |= is_asked || is_due;
             is_asked || is_due
         };
         if is_due {
@@ -486,7 +502,7 @@ impl Shared {
             phase => phase,
         };
         match phase {
-            Phase::Available if asked || mode != Some("notify") => {
+            Phase::Available => {
                 if !self.download(&latest) {
                     return;
                 }
@@ -529,10 +545,14 @@ impl Shared {
         let releases = match found {
             Ok(releases) if releases.as_array().is_some_and(|list| !list.is_empty()) => releases,
             Ok(releases) if releases.is_array() => {
-                return self.fail(Phase::Error, "There are no releases on the release page");
+                return self.fail(Phase::Error, UNREACHABLE, "there are no releases on the release page");
             }
-            Ok(_) => return self.fail(Phase::Error, "The release page gave no list of releases"),
-            Err(e) => return self.fail(Phase::Error, &format!("The release page can't be read: {e}")),
+            Ok(_) => {
+                return self.fail(Phase::Error, UNREACHABLE, "the release page gave no list of releases");
+            }
+            Err(e) => {
+                return self.fail(Phase::Error, UNREACHABLE, &format!("the release page can't be read: {e}"));
+            }
         };
         let skip = self.state().skip.clone();
         let latest = pick_release(&releases, &self.world.version, &skip, wanted);
@@ -558,28 +578,30 @@ impl Shared {
         let pending = self.world.places.pending();
         let _ = std::fs::remove_dir_all(&pending);
         if let Err(e) = std::fs::create_dir_all(&pending) {
-            self.fail(Phase::Error, &format!("There is no place for the download: {e}"));
+            self.fail(Phase::Error, NOT_INSTALLED, &format!("there is no place for the download: {e}"));
             return false;
         }
         for name in [&installer_name(version), SUMS, SIGNATURE] {
             let address = release.assets[name].as_str().unwrap_or_default();
             let result = if address.starts_with(SERVER) {
-                std::fs::File::create(pending.join(name))
-                    .and_then(|file| (self.world.get)(address, &mut Download { file, stop: &self.stop }))
+                std::fs::File::create(pending.join(name)).map_err(|e| (NOT_INSTALLED, e)).and_then(|file| {
+                    (self.world.get)(address, &mut Download { file, stop: &self.stop })
+                        .map_err(|e| (UNREACHABLE, e))
+                })
             } else {
-                Err(io::Error::other("it isn't on the release server"))
+                Err((REJECTED, io::Error::other("it isn't on the release server")))
             };
             if self.stop.load(Relaxed) {
                 return false;
             }
-            if let Err(e) = result {
-                self.fail(Phase::Error, &format!("The download of {name} failed: {e}"));
+            if let Err((error, e)) = result {
+                self.fail(Phase::Error, error, &format!("the download of {name} failed: {e}"));
                 return false;
             }
         }
         if let Err(e) = verify_release(&self.world.key, &pending, version) {
             let _ = std::fs::remove_dir_all(&pending);
-            self.fail(Phase::Failed, &e);
+            self.fail(Phase::Failed, REJECTED, &e);
             return false;
         }
         log::info!("updates: {version} is downloaded and verified");
@@ -593,8 +615,8 @@ impl Shared {
             .and_then(|()| (self.world.start_installer)());
         if let Err(e) = started {
             let _ = std::fs::remove_file(request);
-            return self
-                .fail(Phase::Error, &format!("The Tapline updater service could not be started: {e}"));
+            let details = format!("the Tapline updater service could not be started: {e}");
+            return self.fail(Phase::Error, NOT_INSTALLED, &details);
         }
         log::info!("updates: {action} of {version} begins");
         self.state().installing_since = (self.world.now)();
@@ -684,7 +706,7 @@ impl Updater {
         move || {
             let status = shared.as_ref().map(|shared| shared.status()).unwrap_or_default();
             let is_bad = matches!(status["state"].as_str(), Some("failed" | "error"));
-            let detail = status[if is_bad { "error" } else { "text" }].as_str().unwrap_or(NOT_SUPPORTED);
+            let detail = status["text"].as_str().unwrap_or(NOT_SUPPORTED);
             json!({ "id": "updates", "label": "Updates", "ok": !is_bad, "detail": detail })
         }
     }
@@ -728,7 +750,7 @@ fn register(rpc: &RpcServer, shared: &Arc<Shared>) {
     let this = shared.clone();
     rpc.register("update.rollback", move |_| {
         if version_in(&this.world.places.previous()).is_none() {
-            return Err(RpcError::new(FAILED, "No earlier version is kept."));
+            return Err(RpcError::new(FAILED, NONE_KEPT));
         }
         // the version that is left isn't offered again (a newer one is)
         let skip = this.world.version.clone();

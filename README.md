@@ -88,10 +88,10 @@ service and a firewall rule for private networks. Uninstalling asks whether to k
 
 ## Updates
 
-Installed copies check the [releases on GitHub](https://github.com/bakedleo/Tapline/releases) once a day. Each update is
+Installed copies check the [releases on GitHub](https://github.com/bakedleo/Tapline/releases) at the start and every 6 hours. Each update is
 verified against Tapline's release
 signature and installed only while nothing is playing and OBS isn't streaming or recording. An update you find with
-"Check Now" waits for your click. On the Updates page you can check weekly or never, be asked first, get beta
+"Check Now" waits for your click. On the Updates page you can be asked first, never check, get beta
 versions, or go back to the previous version.
 
 ## Privacy
@@ -112,7 +112,7 @@ versions, or go back to the previous version.
 ## Reporting problems
 
 Open an issue on [GitHub](https://github.com/bakedleo/Tapline/issues). Say which version of Tapline and Windows you use,
-which Apple device and app, and what happened. The log folder can be opened from **Advanced → Logs**; look through a
+which Apple device and app, and what happened. The log folder can be opened from **About → Logs**; look through a
 log before you attach it, as it can contain names from your network.
 
 ## How it is built

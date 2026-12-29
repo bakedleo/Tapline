@@ -68,6 +68,73 @@ pub fn is_dark() -> bool {
     result.is_ok() && is_light == 0
 }
 
+const RUN: PCWSTR = w!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run");
+/// Where the Task Manager and the settings of Windows switch off what the other key starts.
+const APPROVED: PCWSTR = w!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run");
+
+/// The entry of the installer ("Start with Windows"), unless it is switched off in Windows.
+pub fn starts_with_windows() -> bool {
+    let name = HSTRING::from(tapline_ipc::edition::PRODUCT);
+    // SAFETY: only asks if the value is there.
+    let is_there =
+        unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, RUN, &name, RRF_RT_REG_SZ, None, None, None) }.is_ok();
+    let is_off = |root| {
+        let mut data = [0u8; 12];
+        let mut size = data.len() as u32;
+        // SAFETY: the size of the buffer is given.
+        let result = unsafe {
+            RegGetValueW(
+                root,
+                APPROVED,
+                &name,
+                RRF_RT_REG_BINARY,
+                None,
+                Some(data.as_mut_ptr().cast()),
+                Some(&mut size),
+            )
+        };
+        // (an odd first byte)
+        result.is_ok() && data[0] & 1 == 1
+    };
+    is_there && !is_off(HKEY_LOCAL_MACHINE) && !is_off(HKEY_CURRENT_USER)
+}
+
+/// `Tapline --start-with-windows on` (or `off`), with the rights of an administrator.
+pub fn set_start_with_windows(is_on: bool) -> windows::core::Result<()> {
+    let name = HSTRING::from(tapline_ipc::edition::PRODUCT);
+    if !is_on {
+        // SAFETY: the name lives until the call returns.
+        return match unsafe { RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, RUN, &name) } {
+            ERROR_FILE_NOT_FOUND => Ok(()),
+            result => result.ok(),
+        };
+    }
+    let app = std::env::current_exe()?;
+    let command: Vec<u16> = format!("\"{}\" --tray", app.display()).encode_utf16().chain([0]).collect();
+    // SAFETY: the size is that of the data.
+    unsafe {
+        let _ = RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, APPROVED, &name);
+        let size = (command.len() * 2) as u32;
+        RegSetKeyValueW(HKEY_LOCAL_MACHINE, RUN, &name, REG_SZ.0, Some(command.as_ptr().cast()), size).ok()
+    }
+}
+
+/// Has it changed, for which Windows asks. Blocks. False if it couldn't be.
+pub fn ask_start_with_windows(is_on: bool) -> bool {
+    if is_on {
+        let name = HSTRING::from(tapline_ipc::edition::PRODUCT);
+        // (this user's own switch in Windows)
+        // SAFETY: the name lives until the call returns.
+        let _ = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, APPROVED, &name) };
+    }
+    let app = std::env::current_exe().unwrap_or_default();
+    let choice = if is_on { "on" } else { "off" };
+    match run_elevated(&app.to_string_lossy(), &format!("--start-with-windows {choice}")) {
+        Ok(code) => code == 0,
+        Err(e) => is_cancelled(&e),
+    }
+}
+
 /// In pixels: 16 on a screen without scaling.
 pub fn tray_icon_size() -> u32 {
     // SAFETY: plain calls; without a taskbar the DPI is 0
@@ -289,7 +356,13 @@ pub fn pick_folder(owner: Option<isize>) -> Option<String> {
 }
 
 /// Date and time the way Windows shows them to this user, from seconds since 1970.
-pub fn format_time(unix: i64) -> Option<String> {
+pub fn format_time(unix: i64, now: i64) -> Option<String> {
+    let (date, time) = date_and_time(unix)?;
+    let is_today = date_and_time(now).is_some_and(|(today, _)| today == date);
+    Some(if is_today { time } else { format!("{date} {time}") })
+}
+
+fn date_and_time(unix: i64) -> Option<(String, String)> {
     let ticks = u64::try_from(unix).ok()?.checked_mul(10_000_000)?.checked_add(116_444_736_000_000_000)?;
     let file_time = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
     let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
@@ -306,7 +379,7 @@ pub fn format_time(unix: i64) -> Option<String> {
     // (with the 0 at the end)
     let text =
         |buffer: &[u16], length: i32| String::from_utf16_lossy(&buffer[..(length.max(1) - 1) as usize]);
-    Some(format!("{} {}", text(&date, lengths[0]), text(&time, lengths[1])))
+    Some((text(&date, lengths[0]), text(&time, lengths[1])))
 }
 
 /// The installer allows the signed-in users to start and stop the service.

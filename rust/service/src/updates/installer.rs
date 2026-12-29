@@ -269,6 +269,9 @@ fn start_copy(places: &Places, action: &str, installer: &Path, version: &str) ->
         .map_err(|e| format!("can't start the updater: {e}"))
 }
 
+/// In the errors of an installer whose programs don't run here.
+const NOT_WORKING: &str = "this version doesn't work on this PC";
+
 fn write_result(places: &Places, action: &str, version: &str, error: &str) {
     let result = json!({
         "time": unix_time(),
@@ -277,6 +280,7 @@ fn write_result(places: &Places, action: &str, version: &str, error: &str) {
         "ok": error.is_empty(),
         "failedVersion": if error.is_empty() || action != "install" { "" } else { version },
         "error": error,
+        "didNotStart": error.starts_with(NOT_WORKING),
     });
     if let Err(e) = write_json(&places.result(), &result) {
         log::error!("can't write the result: {e}");
@@ -494,7 +498,7 @@ fn run_installer(places: &Places, installer: &Path) -> Result<(), String> {
     const NOT_HERE: [i32; 2] = [7, 20];
     if !is_msi && status.code().is_some_and(|code| NOT_HERE.contains(&code)) {
         return Err(format!(
-            "this version doesn't work on this PC, so the one from before stays. Maybe an antivirus program has \
+            "{NOT_WORKING}, so the one from before stays. Maybe an antivirus program has \
              blocked it, see its history or {}",
             log.display()
         ));

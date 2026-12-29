@@ -173,7 +173,7 @@ fn a_page_without_releases_is_an_error() {
     let world = &mut Arc::get_mut(&mut bench.shared).unwrap().world;
     world.get = Box::new(|_, sink| sink.write_all(b"[]"));
     assert_eq!(bench.phase(), Phase::Error);
-    assert_eq!(bench.shared.status()["text"], "The update check failed");
+    assert_eq!(bench.shared.status()["text"], UNREACHABLE);
 }
 
 #[test]
@@ -206,6 +206,26 @@ fn installs_when_nothing_plays() {
 }
 
 #[test]
+fn checks_at_the_start_and_every_six_hours() {
+    let bench = bench("times");
+    assert_eq!(bench.shared.status()["text"], "Not checked yet.");
+    // it was looked for a moment ago, by the service that ran before; "weekly" is from an older version
+    bench.shared.state().last_check = DAY_ONE - 60;
+    let settings = json!({ "check": "weekly", "mode": "ask", "channel": "stable", "betas": false });
+    *bench.settings.lock().unwrap() = settings;
+    let checks = || bench.asked.lock().unwrap().iter().filter(|url| *url == RELEASES_API).count();
+    let step = |seconds: i64| {
+        bench.now.fetch_add(seconds, Relaxed);
+        bench.shared.step();
+        checks()
+    };
+    assert_eq!((step(0), step(60), step(CHECK_EVERY - 60)), (1, 1, 1));
+    assert_eq!((step(3600), step(60)), (2, 2));
+    bench.settings.lock().unwrap()["check"] = "never".into();
+    assert_eq!(step(DAY), 2);
+}
+
+#[test]
 fn waits_for_a_click_after_check_now() {
     let check_now = |bench: &Bench| {
         bench.shared.ask(|state| state.check_asked = true);
@@ -218,7 +238,7 @@ fn waits_for_a_click_after_check_now() {
     // also after a restart
     bench.shared.state().is_held = false;
     bench.shared.load();
-    bench.now.fetch_add(DAY / 2, Relaxed);
+    bench.now.fetch_add(CHECK_EVERY / 2, Relaxed);
     assert_eq!(bench.phase(), Phase::Ready);
     assert!(bench.request().is_null());
     // the next check by itself does as always
@@ -254,14 +274,15 @@ fn a_check_now_that_failed_still_waits_for_a_click() {
 }
 
 #[test]
-fn asks_or_tells_first() {
+fn asks_first() {
     let bench = bench("ask");
+    // (what older versions called "just tell me" is the same now)
     bench.settings.lock().unwrap()["mode"] = "notify".into();
-    assert_eq!(bench.phase(), Phase::Available);
-    assert_eq!(bench.requests(), 1);
+    assert_eq!(bench.phase(), Phase::Ready);
     bench.settings.lock().unwrap()["mode"] = "ask".into();
     assert_eq!(bench.phase(), Phase::Ready);
-    assert_eq!(bench.phase(), Phase::Ready);
+    assert_eq!(bench.requests(), 4);
+    assert_eq!(bench.shared.status()["text"], "Version 1.1.0 is downloaded and checked. You have 1.0.0.");
     // what is downloaded is still there after a restart
     bench.shared.load();
     assert_eq!(bench.shared.state().phase, Phase::Ready);
@@ -285,7 +306,7 @@ fn errors_are_tried_again_later() {
     bench.shared.ask(|state| state.check_asked = true);
     assert_eq!(bench.phase(), Phase::Failed);
     assert!(!bench.shared.world.places.pending().exists());
-    assert!(bench.shared.status()["error"].as_str().unwrap().contains("checksum"));
+    assert_eq!(bench.shared.status()["error"], REJECTED);
     assert!(bench.request().is_null());
 }
 

@@ -143,11 +143,16 @@ fn merge(into: &mut Value, patch: Value) {
     }
 }
 
-/// A text that the installer puts next to the app. Without one (a build that isn't installed) it's the page with the
-/// source code, which has them, too.
-fn installed_file(name: &str) -> String {
-    let file = std::env::current_exe().ok().map(|app| app.with_file_name(name)).filter(|file| file.is_file());
+/// The licences of everything, which the installer puts next to the app. Without them (a build that isn't installed)
+/// it's the page with the source code.
+fn licenses() -> String {
+    let file = std::env::current_exe().ok().map(|app| app.with_file_name("LICENSE.txt"));
+    let file = file.filter(|file| file.is_file());
     file.map_or("https://github.com/bakedleo/Tapline".into(), |file| file.to_string_lossy().into_owned())
+}
+
+fn unix_time() -> i64 {
+    std::time::UNIX_EPOCH.elapsed().map_or(0, |time| time.as_secs() as i64)
 }
 
 fn is_visible(window: &slint::Window) -> bool {
@@ -233,7 +238,7 @@ impl App {
         let state = self.main.global::<State>();
         state.set_icons(ModelRc::new(VecModel::from(views::icons())));
         state.set_schemes(ModelRc::new(VecModel::from(views::schemes())));
-        state.set_log_dir(Self::log_dir().into());
+        state.set_starts_with_windows(desktop::starts_with_windows());
         state.set_version(VERSION.into());
         self.show_updates();
         let act = self.main.global::<Do>();
@@ -511,6 +516,7 @@ impl App {
         self.call("settings.get", json!({ "section": "updates" }), false, |app, settings| {
             app.update_settings.replace(settings);
             app.show_updates();
+            app.tell_updates();
         });
         self.call("settings.get", json!({ "section": "video" }), false, |app, settings| {
             app.video.replace(settings);
@@ -526,6 +532,40 @@ impl App {
     fn on_update_status(&'static self, status: Value) {
         self.update_status.replace(status);
         self.show_updates();
+        self.tell_updates();
+    }
+
+    /// Notifications of Windows: each only once, also after a restart.
+    fn tell_updates(&'static self) {
+        if IS_QUIET.get() || self.update_status.borrow()["supported"] != true || self.update_settings.borrow().is_null() {
+            return;
+        }
+        let tell = |title: &str, text: &str| {
+            if let Err(e) = toast::show("update", title, text, "") {
+                log::warn!("the notification: {e}");
+            }
+        };
+        let status = self.update_status.borrow().clone();
+        let time = status["lastResult"]["time"].as_i64().unwrap_or(0);
+        if let Some((title, text)) = views::update_result(&status, unix_time())
+            && self.settings.borrow().number("updateToldAt") as i64 != time
+        {
+            self.set_app("updateToldAt", time);
+            tell(title, &text);
+        }
+        let asks_first = views::updates(&status, &self.update_settings.borrow(), unix_time()).when == 1;
+        let latest = status["latest"].as_str().unwrap_or_default();
+        if asks_first && status["state"] == "ready" && self.settings.borrow().text("updateTold") != latest {
+            self.set_app("updateTold", latest);
+            // (else somebody sees it there)
+            if !is_visible(self.main.window()) {
+                tell("Tapline Update", &format!("Version {latest} is available. Open Settings > Updates to install it."));
+            }
+        }
+    }
+
+    fn show_start_with_windows(&self) {
+        self.main.global::<State>().set_starts_with_windows(desktop::starts_with_windows());
     }
 
     fn load_entry(&self, receiver: String) {
@@ -662,9 +702,13 @@ impl App {
                 self.call("settings.set", params, true, |_, _| {});
             }
             "updates" => {
-                merge(&mut self.update_settings.borrow_mut(), nested(key, value.clone()));
+                let patch = match key {
+                    "when" => views::update_choice(value.as_f64().unwrap_or(0.0) as usize),
+                    _ => nested(key, value),
+                };
+                merge(&mut self.update_settings.borrow_mut(), patch.clone());
                 self.show_updates();
-                let params = json!({ "section": "updates", "values": nested(key, value) });
+                let params = json!({ "section": "updates", "values": patch });
                 self.call("settings.set", params, true, |_, _| {});
             }
             "receiver" => {
@@ -791,6 +835,7 @@ impl App {
         let receiver = json!({ "receiver": *self.selected.borrow() });
         match command {
             "page" => {
+                self.show_start_with_windows();
                 self.load();
                 self.show_obs();
             }
@@ -820,7 +865,21 @@ impl App {
             "copy" => desktop::copy_text(argument),
             "open" if argument.starts_with("https://") => desktop::open(argument),
             "logs" => desktop::open(&Self::log_dir()),
-            "installed-file" => desktop::open(&installed_file(argument)),
+            "licenses" => desktop::open(&licenses()),
+            "start-with-windows" => {
+                let is_on = argument == "on";
+                std::thread::spawn(move || {
+                    let is_done = desktop::ask_start_with_windows(is_on);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with(|app| {
+                            app.show_start_with_windows();
+                            if !is_done {
+                                app.show_message("Windows did not allow the change.");
+                            }
+                        });
+                    });
+                });
+            }
             "restart" => self.call("airplay.restart", receiver, true, |_, _| {}),
             "chime" => self.call("obs.testChime", receiver, true, |_, _| {}),
             "test-announce" => self.call("share.testAnnounce", receiver, true, |_, _| {}),
@@ -1079,7 +1138,7 @@ impl App {
     }
 
     fn show_updates(&self) {
-        let updates = views::updates(&self.update_status.borrow(), &self.update_settings.borrow());
+        let updates = views::updates(&self.update_status.borrow(), &self.update_settings.borrow(), unix_time());
         self.main.global::<State>().set_updates(updates);
     }
 
@@ -1278,7 +1337,9 @@ impl App {
             self.tray.set_picture(tray::picture(icon, desktop::tray_icon_size(), Some(state)));
         }
         let shown = self.main.global::<State>();
-        shown.set_app_state(views::app_state(state, self.connected.get()).into());
+        let text = views::app_state(state, self.connected.get());
+        shown.set_app_state(text.into());
+        self.tray.set_state(text.into());
         shown.set_app_state_color(appearance::color(state.color()));
     }
 
@@ -1526,7 +1587,7 @@ impl App {
             if settings.text("popup") == "windows" {
                 let cover = self.cover(&playing.art);
                 let picture = cover.as_ref().map(|cover| cover.data.as_slice());
-                if let Err(e) = toast::show(&playing.title, &playing.artist, picture) {
+                if let Err(e) = toast::show_song(&playing.title, &playing.artist, picture) {
                     log::warn!("the notification: {e}");
                 }
                 return;

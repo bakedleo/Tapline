@@ -28,10 +28,10 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 pub const OPTION: &str = "--video";
 /// As the settings have them, in the order of the page.
 const CORNERS: [(&str, Corner); 5] = [
-    ("bottom-right", Corner::BottomRight),
-    ("bottom-left", Corner::BottomLeft),
-    ("top-right", Corner::TopRight),
     ("top-left", Corner::TopLeft),
+    ("top-right", Corner::TopRight),
+    ("bottom-left", Corner::BottomLeft),
+    ("bottom-right", Corner::BottomRight),
     ("centre", Corner::Centre),
 ];
 

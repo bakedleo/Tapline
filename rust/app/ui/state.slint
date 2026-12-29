@@ -102,7 +102,7 @@ export struct VideoSettings {
     screens: [string],
     screen: int,
     screen-missing: bool,
-    /// Bottom right, bottom left, top right, top left, centre
+    /// In the order of the page
     corner: int,
     size: float,
     on-top: bool,
@@ -164,16 +164,14 @@ export struct Updates {
     /// This build looks for updates.
     supported: bool,
     title: string,
-    detail: string,
-    /// The release's page, if there is an update.
-    page: string,
-    /// Empty without an update to install.
-    install: string,
+    status: string,
+    /// There is an update (it may be on its way already).
+    is-found: bool,
     can-install: bool,
     can-check: bool,
-    last-check: string,
-    check: string,
-    mode: string,
+    notes: string,
+    /// Automatically, ask first or never
+    when: int,
     betas: bool,
     previous: string,
     can-go-back: bool,
@@ -204,7 +202,7 @@ export global State {
     in property <ObsState> obs;
     in-out property <Outcome> obs-result;
     in property <Updates> updates;
-    in property <string> log-dir;
+    in property <bool> starts-with-windows;
     in property <string> version;
     in-out property <string> page: "overview";
     /// A question or a message over the window: "", "add", "remove", "go-back" or "message".

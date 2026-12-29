@@ -86,6 +86,15 @@ fn main() {
     {
         std::process::exit(obs::Plugin::new().run(action) as i32);
     }
+    if let [option, choice] = args.as_slice()
+        && option == "--start-with-windows"
+    {
+        let result = desktop::set_start_with_windows(choice == "on");
+        if let Err(e) = &result {
+            log::error!("start with Windows, {choice}: {e}");
+        }
+        std::process::exit(i32::from(result.is_err()));
+    }
     if let Some((option, args)) = args.split_first()
         && option == video::OPTION
     {

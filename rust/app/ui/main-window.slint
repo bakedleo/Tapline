@@ -1,5 +1,5 @@
 import { ScrollView, Palette } from "std-widgets.slint";
-import { Theme, Icon, Btn, Toggle, Slide, Meter, Pill, Cover, Card, Section, Row, Choice, Field, IconTile } from "widgets.slint";
+import { Theme, Icon, Btn, Toggle, Slide, Meter, Pill, Cover, Card, Section, Rows, Row, Choice, Field, IconTile } from "widgets.slint";
 import { State, Do } from "state.slint";
 
 component Page inherits VerticalLayout {
@@ -8,10 +8,10 @@ component Page inherits VerticalLayout {
     spacing: 6px;
     Text {
         text: root.title;
-        font-size: 24px;
+        font-size: 28px;
         font-weight: 600;
         color: Theme.text;
-        height: 40px;
+        height: 48px;
         vertical-alignment: top;
     }
     @children
@@ -80,12 +80,12 @@ component Overview inherits Page {
                 }
                 Text { text: State.status.track; font-size: 17px; font-weight: 600; color: Theme.text; overflow: elide; }
                 if State.status.artist != "": Text { text: State.status.artist; color: Theme.dim; overflow: elide; }
-                if State.status.connection != "": Text { text: State.status.connection; font-size: 12.5px; color: Theme.dim; wrap: word-wrap; }
+                if State.status.connection != "": Text { text: State.status.connection; font-size: 12px; color: Theme.dim; wrap: word-wrap; }
             }
         }
     }
-    Card {
-        Row { first: true; glyph: "\u{E767}"; title: "Speakers"; description: State.status.speakers; Meter { width: 180px; value: State.speaker-level; } }
+    Rows {
+        Row { glyph: "\u{E767}"; title: "Speakers"; description: State.status.speakers; Meter { width: 180px; value: State.speaker-level; } }
         Row { glyph: "\u{E714}"; title: "OBS Feed"; description: State.status.obs; Meter { width: 180px; value: State.obs-level; } }
         Row {
             glyph: "\u{E8D6}";
@@ -100,9 +100,8 @@ component Overview inherits Page {
             Text { text: State.status.sender-volume; color: Theme.text; min-width: self.preferred-width; }
         }
     }
-    Card {
+    Rows {
         Row {
-            first: true;
             glyph: "\u{E9F5}";
             title: "Service";
             description: State.status.service;
@@ -114,9 +113,8 @@ component Overview inherits Page {
 component Routing inherits Page {
     title: "Audio Routing";
     Section { title: "Speakers"; }
-    Card {
+    Rows {
         Row {
-            first: true;
             glyph: "\u{E7F5}";
             title: "Output Device";
             description: State.receiver.device-note;
@@ -138,9 +136,8 @@ component Routing inherits Page {
         Row { glyph: "\u{E9D9}"; title: "Level"; description: "Live meter"; Meter { width: 180px; value: State.speaker-level; } }
     }
     Section { title: "OBS Feed"; }
-    Card {
+    Rows {
         Row {
-            first: true;
             glyph: "\u{E714}";
             title: "Send Audio to OBS";
             description: "Feeds the Tapline sources in OBS that use this receiver";
@@ -192,9 +189,8 @@ component Obs inherits Page {
         closable: true;
         closed => { State.obs-result = { kind: "", title: "", text: "" }; }
     }
-    Card {
+    Rows {
         Row {
-            first: true;
             glyph: "\u{E714}";
             title: State.obs.title;
             description: State.obs.description;
@@ -215,16 +211,14 @@ component Obs inherits Page {
         }
     }
     Section { title: "Portable OBS"; }
-    Card {
+    Rows {
         for copy[index] in State.obs.portable: Row {
-            first: index == 0;
             glyph: "\u{E8B7}";
             title: copy.folder;
             description: copy.note;
             Btn { text: "Remove"; clicked => { Do.run("obs-remove-portable", copy.folder); } }
         }
         Row {
-            first: State.obs.portable.length == 0;
             glyph: "\u{E8F4}";
             title: "Add to Portable OBS";
             description: "Pick the folder that contains bin\\64bit\\obs64.exe";
@@ -232,9 +226,8 @@ component Obs inherits Page {
         }
     }
     Section { title: "How to Use It"; }
-    Card {
+    Rows {
         Row {
-            first: true;
             glyph: "\u{E946}";
             title: "In OBS: Sources → + → Tapline AirPlay";
             description: "Then use OBS's own fader, filters and monitoring as usual. For screens and videos there is Tapline Video";
@@ -253,9 +246,8 @@ component Receiver inherits Page {
     property <string> warning: root.asks && !State.receiver.has-password ? "No password is set yet: until you type one and press Enter, anyone on this network can play."
         : !State.receiver.airplay1 && !State.receiver.airplay2 ? "AirPlay 1 and 2 are both off: iPhones and Macs can't see this receiver."
         : "";
-    Card {
+    Rows {
         Row {
-            first: true;
             glyph: "\u{E8AC}";
             title: "Speaker Name";
             description: "What iPhones and Macs show in the AirPlay list";
@@ -295,9 +287,8 @@ component Receiver inherits Page {
     }
     // (the other makers' speakers all announce it, too)
     Section { title: "Apple Home"; }
-    Card {
+    Rows {
         Row {
-            first: true;
             glyph: "\u{E80F}";
             title: "Apple Home Support";
             description: !State.receiver.apple-home ? "The Home app on an iPhone can add this receiver as a speaker"
@@ -309,9 +300,8 @@ component Receiver inherits Page {
         }
     }
     Section { title: "Access"; }
-    Card {
+    Rows {
         Row {
-            first: true;
             glyph: "\u{E716}";
             title: "Who Can Play";
             description: "iPhones and Macs ask for the password the first time";
@@ -337,21 +327,15 @@ component Receiver inherits Page {
                 committed(text) => { Do.set-text("receiver/password", text); }
             }
         }
-        if root.warning != "": HorizontalLayout {
-            padding-left: 50px;
-            padding-right: 16px;
-            padding-bottom: 12px;
-            Text { text: root.warning; font-size: 12.5px; color: Theme.caution-text; wrap: word-wrap; }
-        }
+        if root.warning != "": Text { text: root.warning; font-size: 12px; color: Theme.caution-text; wrap: word-wrap; }
     }
 }
 
 component Share inherits Page {
     title: "Song Sharing";
     Section { title: "Now Playing on This Receiver"; }
-    Card {
+    Rows {
         Row {
-            first: true;
             glyph: "\u{E8BD}";
             title: "Chat Message";
             description: State.status.chat != "" ? State.status.chat : "What !song answers";
@@ -366,9 +350,8 @@ component Share inherits Page {
         }
     }
     Section { title: "Apple Music Link"; }
-    Card {
+    Rows {
         Row {
-            first: true;
             glyph: "\u{E721}";
             title: "Look Up the Apple Music Link";
             description: "Sends the title and artist to Apple's catalogue search";
@@ -382,9 +365,8 @@ component Share inherits Page {
         }
     }
     Section { title: "Chat Messages"; }
-    Card {
+    Rows {
         Row {
-            first: true;
             glyph: "\u{E71B}";
             title: "With a Link";
             description: "{title} {artist} {album} {link} {receiver}";
@@ -402,9 +384,8 @@ component Share inherits Page {
         }
     }
     Section { title: "Song API for Chat Bots (Streamer.bot and Others)"; }
-    Card {
+    Rows {
         Row {
-            first: true;
             glyph: "\u{E774}";
             title: "HTTP";
             description: "Streamer.bot: a Fetch URL sub-action on the address below";
@@ -444,9 +425,8 @@ component Share inherits Page {
         }
     }
     Section { title: "Tell Streamer.bot When the Track Changes"; }
-    Card {
+    Rows {
         Row {
-            first: true;
             glyph: "\u{E945}";
             title: "Run a Streamer.bot Action on Each New Track";
             description: "Through Streamer.bot's UDP server (Servers/Clients > UDP Server); the song's values are the action's arguments";
@@ -605,9 +585,8 @@ component Percent inherits HorizontalLayout {
 component Player inherits Page {
     title: "Player";
     Section { title: "Mini Player"; }
-    Card {
+    Rows {
         Row {
-            first: true;
             glyph: "\u{E8A7}";
             title: "Show Mini Player";
             description: "Same toggle as the tray popup and Ctrl+Alt+M. It stays on screen until you turn it off, in one stack with the video window and Porchlight's camera windows. Drag it out to keep it somewhere else";
@@ -621,9 +600,8 @@ component Player inherits Page {
         }
     }
     Section { title: "Mini Player Look"; }
-    Card {
+    Rows {
         Row {
-            first: true;
             glyph: "\u{E793}";
             title: "Theme";
             description: "Light or dark text and controls";
@@ -656,7 +634,7 @@ component Player inherits Page {
         Row {
             glyph: "\u{EB42}";
             title: "Accent Color";
-            description: "The seek and volume bars and the pin. Default is Tapline green";
+            description: "The seek and volume bars and the pin. Default is the app's accent color";
             ColorButton { label: "Accent Color"; path: "app/miniAccent"; value: State.player.accent; text: State.player.accent-text; }
         }
         for outline in State.outlines: Row {
@@ -685,9 +663,8 @@ component Player inherits Page {
         }
     }
     Section { title: "Song Change Popup"; }
-    Card {
+    Rows {
         Row {
-            first: true;
             glyph: "\u{EA8F}";
             title: "Show";
             description: "When the song changes";
@@ -733,9 +710,8 @@ component Player inherits Page {
         }
     }
     Section { title: "Keys"; }
-    Card {
+    Rows {
         Row {
-            first: true;
             glyph: "\u{E768}";
             title: "Media Keys Control AirPlay";
             description: "Play/Pause, Next, Previous and Stop, the Windows media flyout and headset buttons, while AirPlay plays";
@@ -743,9 +719,9 @@ component Player inherits Page {
         }
         Row {
             glyph: "\u{E765}";
-            title: "Hotkeys";
+            title: "Shortcuts";
             description: "Ctrl+Alt+M shows or hides the mini player; Ctrl+Alt+Up and Ctrl+Alt+Down change the AirPlay volume";
-            Toggle { label: "Hotkeys"; checked: State.player.hotkeys; toggled(on) => { Do.set-bool("app/hotkeys", on); } }
+            Toggle { label: "Shortcuts"; checked: State.player.hotkeys; toggled(on) => { Do.set-bool("app/hotkeys", on); } }
         }
         Row {
             glyph: "\u{E767}";
@@ -758,9 +734,8 @@ component Player inherits Page {
 
 component Video inherits Page {
     title: "Video";
-    Card {
+    Rows {
         Row {
-            first: true;
             glyph: "\u{E7F4}";
             title: "Receive Video";
             description: "Screen mirroring, and videos of apps like YouTube, on the same receivers as the music. When it's off, Tapline is an AirPlay speaker only. Changing it interrupts what plays";
@@ -775,15 +750,14 @@ component Video inherits Page {
     }
     Section { title: "Window"; }
     Text { text: "It opens by itself when a phone sends its screen or a video, and closes at the end. Drag it anywhere to move it, drag an edge to resize it, double-click it for full screen, right-click it for more. Tapline has to run in the notification area for this."; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
-    Card {
+    Rows {
         Row {
-            first: true;
             glyph: "\u{E7B5}";
-            title: "Open the Window On";
-            description: State.video.screen-missing ? "Not connected now: it opens on the primary monitor until this one is back" : "While it is off or unplugged, the window opens on the primary monitor";
+            title: "Open On";
+            description: State.video.screen-missing ? "Not connected now: it opens on the primary monitor until this one is back" : "While it is off or unplugged, the primary monitor is used";
             Choice {
                 width: 260px;
-                label: "Open the Window On";
+                label: "Open On";
                 enabled: State.video.enabled && !State.video.obs-only;
                 options: State.video.screens;
                 index: State.video.screen;
@@ -798,16 +772,16 @@ component Video inherits Page {
                 width: 260px;
                 label: "Start in This Corner";
                 enabled: State.video.enabled && !State.video.obs-only;
-                options: ["Bottom Right", "Bottom Left", "Top Right", "Top Left", "Centre"];
+                options: ["Top Left", "Top Right", "Bottom Left", "Bottom Right", "Center"];
                 index: State.video.corner;
                 selected(index) => { Do.set-number("app/videoCorner", index); }
             }
         }
         Row {
             glyph: "\u{E740}";
-            title: "Window Width";
+            title: "Width";
             description: "As a part of the screen's width. The picture of a phone held upright gets this height instead";
-            Percent { label: "Window Width"; path: "app/videoSize"; minimum: 10; value: State.video.size; enabled: State.video.enabled && !State.video.obs-only; }
+            Percent { label: "Width"; path: "app/videoSize"; minimum: 10; value: State.video.size; enabled: State.video.enabled && !State.video.obs-only; }
         }
         Row {
             glyph: "\u{E718}";
@@ -834,9 +808,8 @@ component TrayPreview inherits Rectangle {
 
 component Appearance inherits Page {
     title: "Appearance";
-    Card {
+    Rows {
         Row {
-            first: true;
             glyph: "\u{E793}";
             title: "Theme";
             description: State.appearance.theme == "light" || State.appearance.theme == "dark" ? "For all windows of Tapline" : "Light or dark, as set in Windows";
@@ -851,7 +824,7 @@ component Appearance inherits Page {
         Row {
             glyph: "\u{E790}";
             title: "Match Color Scheme to Icon";
-            description: "Picking an icon picks its colors, too";
+            description: "Picking an icon picks its colors too";
             Toggle { label: "Match Color Scheme to Icon"; checked: State.appearance.match-icon; toggled(on) => { Do.set-bool("app/matchIcon", on); } }
         }
         if !State.appearance.match-icon: Row {
@@ -907,49 +880,55 @@ component Appearance inherits Page {
 component Updates inherits Page {
     title: "Updates";
     Card {
-        Row {
-            first: true;
-            glyph: "\u{E895}";
-            title: State.updates.title;
-            description: State.updates.detail;
-            if State.updates.page != "": Btn { text: "Release Notes"; clicked => { Do.run("open", State.updates.page); } }
-            if State.updates.install != "": Btn { primary: true; text: State.updates.install; enabled: State.updates.can-install; clicked => { Do.run("update-install", ""); } }
+        HorizontalLayout {
+            padding: 18px;
+            spacing: 16px;
+            Icon { glyph: "\u{E895}"; size: 28px; width: 36px; }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Text { text: State.updates.title; color: Theme.text; font-size: 16px; font-weight: 600; wrap: word-wrap; }
+                Text { text: State.updates.status; color: Theme.dim; wrap: word-wrap; }
+            }
+            if State.updates.supported: VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                HorizontalLayout {
+                    spacing: 8px;
+                    if State.updates.is-found: Btn { text: "Update Now"; primary: true; enabled: State.connected && State.updates.can-install; clicked => { Do.run("update-install", ""); } }
+                    Btn { text: "Check Now"; enabled: State.connected && State.updates.can-check; clicked => { Do.run("update-check", ""); } }
+                }
+            }
         }
     }
-    if State.updates.supported: Section { title: "Settings"; }
-    if State.updates.supported: Card {
-        Row {
-            first: true;
-            glyph: "\u{E823}";
-            title: "Check for Updates";
-            description: State.updates.last-check;
-            Choice {
-                width: 120px;
-                label: "Check for Updates";
-                enabled: State.connected;
-                options: ["Daily", "Weekly", "Never"];
-                index: State.updates.check == "weekly" ? 1 : State.updates.check == "never" ? 2 : 0;
-                selected(index) => { Do.set-text("updates/check", ["daily", "weekly", "never"][index]); }
-            }
-            Btn { text: "Check Now"; enabled: State.connected && State.updates.can-check; clicked => { Do.run("update-check", ""); } }
+    if State.updates.notes != "": Card {
+        VerticalLayout {
+            padding: 18px;
+            spacing: 8px;
+            Text { text: "What's New"; color: Theme.text; font-weight: 600; }
+            Text { text: State.updates.notes; color: Theme.dim; wrap: word-wrap; }
         }
+    }
+    if State.updates.supported: Rows {
+        padding-top: 6px;
         Row {
             glyph: "\u{E896}";
-            title: "When an Update Is Found";
-            description: "One you find with \"Check Now\" waits for your click";
+            title: "Install Updates";
+            description: "Checked at start and every 6 hours. Installs only while nothing is playing";
             Choice {
-                width: 270px;
-                label: "When an Update Is Found";
+                width: 220px;
+                label: "Install Updates";
                 enabled: State.connected;
-                options: ["Install When Nothing Is Playing", "Download, Then Ask Me", "Just Tell Me"];
-                index: State.updates.mode == "ask" ? 1 : State.updates.mode == "notify" ? 2 : 0;
-                selected(index) => { Do.set-text("updates/mode", ["install", "ask", "notify"][index]); }
+                options: ["Automatically", "Ask Me First", "Never Check"];
+                index: State.updates.when;
+                selected(index) => { Do.set-number("updates/when", index); }
             }
         }
         Row {
             glyph: "\u{E8EC}";
             title: "Also Offer Beta Versions";
-            description: "Betas bring new features early, and may still have rough edges. You get finished versions either way";
+            description: "Betas bring new features early and may still have rough edges. You get finished versions either way.";
             Toggle { label: "Also Offer Beta Versions"; enabled: State.connected; checked: State.updates.betas; toggled(on) => { Do.set-bool("updates/betas", on); } }
         }
         Row {
@@ -962,20 +941,20 @@ component Updates inherits Page {
                 clicked => { State.dialog = "go-back"; }
             }
         }
-    }
-    if State.updates.supported: Text {
-        text: "Updates come from github.com/bakedleo/Tapline. Each one is checked against Tapline's release signature before the Tapline Updater service installs it, and only while nothing is playing and OBS isn't streaming or recording.";
-        font-size: 12.5px;
-        color: Theme.dim;
-        wrap: word-wrap;
+        Text { text: "Updates come from Tapline's releases on GitHub. Each one is checked against Tapline's release signature before it is installed."; font-size: 12px; color: Theme.dim; wrap: word-wrap; }
     }
 }
 
 component Advanced inherits Page {
     title: "Advanced";
-    Card {
+    Rows {
         Row {
-            first: true;
+            glyph: "\u{E7E8}";
+            title: "Start with Windows";
+            description: "Tapline waits in the notification area. Windows asks for your approval when you change this";
+            Toggle { label: "Start with Windows"; checked: State.starts-with-windows; toggled(on) => { Do.run("start-with-windows", on ? "on" : "off"); } }
+        }
+        Row {
             glyph: "\u{E823}";
             title: "Buffering";
             description: "More buffer is steadier on weak Wi-Fi, less reacts faster (AirPlay 1). A change applies fully from the next connection";
@@ -1009,23 +988,13 @@ component Advanced inherits Page {
         }
     }
     Section { title: "Health Checks"; }
-    Card {
+    Rows {
         for item[index] in State.health: Row {
-            first: index == 0;
             glyph: item.ok ? "\u{E73E}" : "\u{E7BA}";
             title: item.label;
             description: item.detail;
             if item.can-make-private: Btn { text: "Make Private"; primary: true; clicked => { Do.run("make-private", ""); } }
             if !item.can-make-private: Pill { text: item.ok ? "OK" : "Check"; kind: item.ok ? "good" : "caution"; }
-        }
-    }
-    Card {
-        Row {
-            first: true;
-            glyph: "\u{E8B7}";
-            title: "Logs";
-            description: State.log-dir;
-            Btn { text: "Open Folder"; clicked => { Do.run("logs", ""); } }
         }
     }
 }
@@ -1038,75 +1007,96 @@ component Credit inherits Row {
 component About inherits Page {
     title: "About";
     Card {
+        HorizontalLayout {
+            padding: 18px;
+            spacing: 16px;
+            VerticalLayout {
+                alignment: start;
+                Image { source: Theme.app-icon; width: 48px; height: 48px; }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Text { text: "Tapline " + State.version; color: Theme.text; font-size: 16px; font-weight: 600; }
+                Text { text: "AirPlay receiver for Windows and OBS Studio. Talks to your Apple devices, to Apple's catalogue for song links and, for updates, to GitHub. No telemetry."; color: Theme.dim; wrap: word-wrap; }
+                Text { text: "Copyright © 2026 Zehner Software and contributors"; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+            }
+            VerticalLayout { alignment: center; Btn { text: "Source Code"; clicked => { Do.run("open", "https://github.com/bakedleo/Tapline"); } } }
+        }
+    }
+    Rows {
+        padding-top: 6px;
         Row {
-            first: true;
-            glyph: "\u{E946}";
-            title: "Tapline " + State.version;
-            description: "AirPlay receiver for Windows and OBS Studio. Copyright © 2026 Zehner Software and contributors";
-            Btn { text: "Source Code"; clicked => { Do.run("open", "https://github.com/bakedleo/Tapline"); } }
+            glyph: "\u{ED15}";
+            title: "Report a Problem";
+            description: "Opens Tapline's issues page on GitHub. Everyone can read it, so take addresses and device names out of logs you post.";
+            Btn { text: "Report"; clicked => { Do.run("open", "https://github.com/bakedleo/Tapline/issues"); } }
         }
         Row {
-            glyph: "\u{EBE8}";
-            title: "Report a Problem";
-            description: "Opens the list of known problems on GitHub, where you can add yours";
-            Btn { text: "Report a Problem"; clicked => { Do.run("open", "https://github.com/bakedleo/Tapline/issues"); } }
+            glyph: "\u{E9F9}";
+            title: "Logs";
+            description: "Useful when something doesn't work. They never contain your passwords.";
+            Btn { text: "Open Folder"; clicked => { Do.run("logs", ""); } }
         }
         Row {
             glyph: "\u{E8A5}";
-            title: "License";
-            description: "Tapline is free software: you may use, share and change it under the GNU General Public License, version 3. It comes with absolutely no warranty";
-            Btn { text: "Open License"; clicked => { Do.run("installed-file", "LICENSE.txt"); } }
-        }
-        Row {
-            glyph: "\u{E8FD}";
-            title: "Third-Party Notices";
-            description: "The copyright notices and licenses of all the open-source software in Tapline";
-            Btn { text: "Open Notices"; clicked => { Do.run("installed-file", "Third-Party Notices.txt"); } }
+            title: "Licenses";
+            description: "Tapline's own license, and those of everything in it. Tapline is free software under the GNU General Public License, version 3, and comes with absolutely no warranty";
+            Btn { text: "Open"; clicked => { Do.run("licenses", ""); } }
         }
     }
     Section { title: "Credits"; }
-    Card {
+    Rows {
         Credit {
-            first: true;
+            glyph: "\u{E767}";
             title: "SonoraPlay";
             description: "By Nursultan. Tapline's AirPlay engine is a Rust port of it. It continues ShairportQt by Frank Friemel, based on Shairport by James Laird, with the AirPlay 2 receiver by Adrien Toubiana";
             link: "https://github.com/nrksu1tan/SonoraPlay";
         }
         Credit {
+            glyph: "\u{E72E}";
             title: "Shairport Sync";
             description: "By Mike Brady and contributors. The replies of the FairPlay setup";
             link: "https://github.com/mikebrady/shairport-sync";
         }
         Credit {
+            glyph: "\u{E8D7}";
             title: "UxPlay";
             description: "By its contributors. The key of the older screen mirroring, and how videos of apps are requested";
             link: "https://github.com/FDH2/UxPlay";
         }
         Credit {
+            glyph: "\u{E90F}";
             title: "RustPlay";
             description: "By its contributors. The Rust version of that key, and how videos of apps are requested";
             link: "https://github.com/alvarilloo/rustplay";
         }
         Credit {
+            glyph: "\u{E7F4}";
             title: "doubletake";
             description: "By its contributors. The format of the mirrored screen";
             link: "https://github.com/omarroth/doubletake";
         }
         Row {
+            glyph: "\u{E8A7}";
             title: "Porchlight";
             description: "By its contributors. Parts of the video window and of the popup stack";
         }
         Credit {
+            slint-logo: true;
             title: "Slint";
             description: "By its developers. Draws the windows of this app";
             link: "https://slint.dev";
         }
         Credit {
+            glyph: "\u{E8D6}";
             title: "Symphonia";
             description: "By Philip Deljanov and contributors. Decodes the sound";
             link: "https://github.com/pdeljanov/Symphonia";
         }
         Credit {
+            glyph: "\u{E714}";
             title: "OBS Studio";
             description: "By its contributors. The OBS plugin uses its interface";
             link: "https://obsproject.com";
@@ -1114,7 +1104,7 @@ component About inherits Page {
     }
     Text {
         text: "AirPlay, iPhone, iPad and Mac are trademarks of Apple Inc. Tapline is not affiliated with or endorsed by Apple.";
-        font-size: 12.5px;
+        font-size: 12px;
         color: Theme.dim;
         wrap: word-wrap;
     }
@@ -1215,15 +1205,15 @@ component Dialog inherits Rectangle {
 }
 
 export component MainWindow inherits Window {
-    title: "Tapline";
+    title: "Tapline Settings";
     icon: Theme.app-icon;
     background: Theme.pane;
     default-font-family: "Segoe UI Variable Text";
     default-font-size: 14px;
     preferred-width: 1040px;
     preferred-height: 760px;
-    min-width: 760px;
-    min-height: 510px;
+    min-width: 780px;
+    min-height: 480px;
     // behind everything: what is empty at the top moves the window, as the title bar does
     WindowMoveArea {
         y: 0;
@@ -1231,12 +1221,14 @@ export component MainWindow inherits Window {
         height: 58px;
     }
     HorizontalLayout {
+        x: 0;
+        width: 100%;
+        height: 100%;
         VerticalLayout {
-            width: 208px;
-            padding: 4px;
+            width: root.width < 900px ? 210px : 250px;
+            padding: 12px;
             padding-top: 8px;
-            spacing: 4px;
-            alignment: start;
+            spacing: 3px;
             HorizontalLayout {
                 padding-left: 8px;
                 padding-top: 4px;
@@ -1265,15 +1257,20 @@ export component MainWindow inherits Window {
             NavItem { glyph: "\u{E8AF}"; text: "Receiver"; page: "receiver"; }
             NavItem { glyph: "\u{E72D}"; text: "Song Sharing"; page: "share"; }
             NavItem { glyph: "\u{E768}"; text: "Player"; page: "player"; }
+            NavItem { glyph: "\u{E713}"; text: "Advanced"; page: "advanced"; }
             NavItem { glyph: "\u{E790}"; text: "Appearance"; page: "appearance"; }
             NavItem { glyph: "\u{E895}"; text: "Updates"; page: "updates"; }
-            NavItem { glyph: "\u{E713}"; text: "Advanced"; page: "advanced"; }
             NavItem { glyph: "\u{E946}"; text: "About"; page: "about"; }
+            Rectangle { }
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                padding-bottom: 4px;
+                Text { text: "Changes are saved as you make them."; font-size: 12px; color: Theme.dim; wrap: word-wrap; }
+            }
         }
         Rectangle {
             horizontal-stretch: 1;
-            background: Theme.page;
-            border-top-left-radius: 8px;
             clip: true;
             VerticalLayout {
                 if !State.connected: VerticalLayout {

@@ -130,7 +130,7 @@ export component Flyout inherits Window {
                     spacing: 6px;
                     VerticalLayout {
                         alignment: center;
-                        Rectangle { width: 8px; height: 8px; border-radius: 4px; background: root.state-kind == "on" ? #4ade60 : root.state-kind == "idle" ? #b0b8be : #f59e24; }
+                        Rectangle { width: 8px; height: 8px; border-radius: 4px; background: root.state-kind == "on" ? #22c55e : root.state-kind == "idle" ? #b0b8be : #f59e0b; }
                     }
                     SmallText { text: root.state; horizontal-stretch: 1; }
                 }
@@ -430,9 +430,10 @@ export component SongPopup inherits Window {
 
 export component Tray inherits SystemTrayIcon {
     in property <image> picture;
+    in property <string> state;
     callback run(command: string);
     icon: picture;
-    tooltip: "Tapline";
+    tooltip: "Tapline\n" + state;
     // (the right button, too: desktop::join_tray_buttons)
     clicked => { root.run("flyout"); }
 }

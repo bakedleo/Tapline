@@ -1,4 +1,4 @@
-//! The song as a Windows notification.
+//! Windows notifications: the song, and what the updates do.
 
 use std::path::Path;
 use windows::Data::Xml::Dom::XmlDocument;
@@ -33,21 +33,26 @@ fn register() {
     }
 }
 
-pub fn show(title: &str, artist: &str, picture: Option<&[u8]>) -> Result<()> {
-    register();
+pub fn show_song(title: &str, artist: &str, picture: Option<&[u8]>) -> Result<()> {
     let file = std::env::temp_dir().join("Tapline-artwork.jpg");
     let image = picture.filter(|picture| std::fs::write(&file, picture).is_ok()).map(|_| image(&file));
     let artist = if artist.is_empty() { "Now Playing via AirPlay" } else { artist };
+    show("song", title, artist, &image.unwrap_or_default())
+}
+
+/// `tag`: the next one with the same takes its place.
+pub fn show(tag: &str, title: &str, text: &str, image: &str) -> Result<()> {
+    register();
     let xml = format!(
         r#"<toast><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text>{}</binding></visual><audio silent="true"/></toast>"#,
         escape(title),
-        escape(artist),
-        image.unwrap_or_default(),
+        escape(text),
+        image,
     );
     let document = XmlDocument::new()?;
     document.LoadXml(&xml.into())?;
     let toast = ToastNotification::CreateToastNotification(&document)?;
-    toast.SetTag(&"song".into())?; // the next one replaces it
+    toast.SetTag(&tag.into())?;
     ToastNotificationManager::CreateToastNotifierWithId(&APP.into())?.Show(&toast)
 }
 

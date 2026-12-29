@@ -1,5 +1,4 @@
 use super::*;
-use serde_json::json;
 
 fn devices() -> Value {
     json!([{ "id": "default", "name": "Windows default" }, { "id": "off", "name": "Off" }, { "id": "x", "name": "Desk" }])
@@ -47,33 +46,70 @@ fn look_of_the_mini_player() {
 
 #[test]
 fn updates_tell_what_happens() {
-    let settings = json!({ "check": "weekly", "mode": "ask", "channel": "stable", "betas": true });
-    let none = updates(&json!({ "supported": false }), &settings);
-    assert!(!none.supported && none.title.contains("test version") && none.install.is_empty());
+    const NOW: i64 = 1_700_000_000;
+    let settings = json!({ "check": "weekly", "mode": "notify", "channel": "stable", "betas": true });
+    let none = updates(&json!({ "supported": false }), &settings, NOW);
+    assert!(!none.supported && none.title.contains("test version") && !none.is_found);
     let mut status = json!({
-        "supported": true, "state": "ready", "text": "Tapline 0.3.0 is ready", "current": "0.2.4", "latest": "0.3.0",
-        "page": "https://git.szehner.com/x", "error": "", "lastCheck": 1_700_000_000, "previousVersion": "0.2.3",
-        "lastResult": { "ok": false, "error": "Windows Installer failed" },
+        "supported": true, "state": "ready", "text": "Version 9.3.0 is downloaded and checked. You have 9.2.4.",
+        "current": "9.2.4", "latest": "9.3.0", "notes": "**New**\n- The `first`\n## More\n", "error": "",
+        "lastCheck": NOW - 60, "previousVersion": "9.2.3", "lastResult": {},
     });
-    let ready = updates(&status, &settings);
-    assert_eq!(ready.title, "Tapline 0.3.0 is ready");
-    assert_eq!(ready.detail, "You have 0.2.4 · signature verified · last install: Windows Installer failed");
+    let ready = updates(&status, &settings, NOW);
+    assert_eq!(ready.title, "An Update Is Available");
+    assert_eq!(ready.status, "Version 9.3.0 is downloaded and checked. You have 9.2.4.");
+    assert_eq!(ready.notes, "New\n• The first\nMore");
     assert!(ready.can_install && ready.can_check && ready.can_go_back && ready.betas);
     // (settings saved by a version without it)
-    assert!(!updates(&status, &json!({ "channel": "prerelease" })).betas);
-    assert_eq!((ready.install.as_str(), ready.check.as_str()), ("Install Now", "weekly"));
-    // (in the format of this PC's user)
-    assert!(
-        ready.last_check.starts_with("Last checked ") && ready.last_check.contains("23"),
-        "{}",
-        ready.last_check
-    );
+    assert!(!updates(&status, &json!({ "channel": "prerelease" }), NOW).betas);
     status["state"] = "waiting".into();
-    let waiting = updates(&status, &settings);
-    assert!(!waiting.can_install && waiting.install.contains("Waiting"));
+    let waiting = updates(&status, &settings, NOW);
+    assert!(!waiting.can_install && waiting.is_found);
     status["state"] = "installing".into();
-    let installing = updates(&status, &settings);
-    assert!(installing.install.is_empty() && !installing.can_check && !installing.can_go_back);
+    let installing = updates(&status, &settings, NOW);
+    assert!(!installing.can_install && !installing.can_check && !installing.can_go_back);
+
+    // nothing new
+    status["state"] = "idle".into();
+    status["latest"] = "".into();
+    let idle = updates(&status, &settings, NOW);
+    assert_eq!(idle.title, format!("Tapline {VERSION}"));
+    assert!(idle.status.starts_with("Up to date (checked ") && idle.notes.is_empty(), "{}", idle.status);
+    status["lastCheck"] = 0.into();
+    status["text"] = "Not checked yet.".into();
+    assert_eq!(updates(&status, &settings, NOW).status, "Not checked yet.");
+}
+
+#[test]
+fn update_choices() {
+    let when = |settings: Value| updates(&json!({ "supported": true }), &settings, 0).when;
+    for index in 0..3 {
+        assert_eq!(when(update_choice(index)), index as i32);
+    }
+    // those of older versions
+    assert_eq!(when(json!({ "check": "weekly", "mode": "install" })), 0);
+    assert_eq!(when(json!({ "check": "daily", "mode": "notify" })), 1);
+    assert_eq!(when(json!({ "check": "never", "mode": "ask" })), 2);
+}
+
+#[test]
+fn results_of_updates() {
+    const NOW: i64 = 1_700_000_000;
+    let status = |result: Value| json!({ "supported": true, "state": "ready", "latest": "9.0.0", "lastResult": result });
+    let title = |result: Value| update_result(&status(result), NOW).map(|(title, _)| title);
+    let done = json!({ "time": NOW - 60, "action": "install", "version": VERSION, "ok": true });
+    assert_eq!(title(done.clone()), Some("Tapline Updated"));
+    let mut old = done;
+    old["time"] = (NOW - 90_000).into();
+    assert_eq!(title(old), None);
+    assert_eq!(title(json!({ "time": NOW, "action": "rollback", "version": VERSION, "ok": true })), None);
+    assert_eq!(update_result(&json!({}), NOW), None);
+    let mut failed =
+        json!({ "time": NOW, "action": "install", "version": "9.0.0", "failedVersion": "9.0.0", "ok": false });
+    assert_eq!(title(failed.clone()), Some("Update Failed"));
+    failed["didNotStart"] = true.into();
+    let shown = updates(&status(failed), &json!({}), NOW).status;
+    assert_eq!(shown, format!("Version 9.0.0 did not start, so Tapline kept {VERSION}."));
 }
 
 #[test]

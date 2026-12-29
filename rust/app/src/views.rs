@@ -6,7 +6,7 @@ use crate::desktop;
 use crate::now_playing::{MUTE, NowPlaying, format_db};
 use crate::obs::{self, Outcome, Plugin};
 use crate::{tray, ui};
-use serde_json::Value;
+use serde_json::{Value, json};
 use slint::{Color, Image, ModelRc, SharedString, VecModel};
 use tapline_ipc::edition::VERSION;
 
@@ -275,7 +275,7 @@ pub fn icons() -> Vec<ui::IconChoice> {
 
 /// The names in the list; the first is the default.
 pub fn schemes() -> Vec<SharedString> {
-    std::iter::once("Default").chain(ICONS.iter().map(|icon| icon.name)).map(Into::into).collect()
+    std::iter::once("Tapline Green").chain(ICONS.iter().map(|icon| icon.name)).map(Into::into).collect()
 }
 
 pub fn outlines(settings: &AppSettings) -> Vec<ui::Outline> {
@@ -536,50 +536,91 @@ pub fn version_health(service: &str) -> ui::Health {
     }
 }
 
+/// The choices of "Install Updates": what they are in the section "updates". (Older versions have more of them.)
+pub fn update_choice(index: usize) -> Value {
+    match index {
+        0 => json!({ "check": "daily", "mode": "install" }),
+        1 => json!({ "check": "daily", "mode": "ask" }),
+        _ => json!({ "check": "never" }),
+    }
+}
+
+/// Release notes without the signs of Markdown.
+fn plain(notes: &str) -> String {
+    let line = |line: &str| {
+        let line = line.trim_start_matches('#').trim();
+        line.strip_prefix("- ").map_or_else(|| line.to_owned(), |item| format!("• {item}"))
+    };
+    let text: Vec<_> = notes.replace(['*', '`'], "").lines().map(line).collect();
+    text.join("\n").trim().chars().take(2500).collect()
+}
+
+/// What came of the last installation, for a day: a title and a text.
+pub fn update_result(status: &Value, now: i64) -> Option<(&'static str, String)> {
+    let result = &status["lastResult"];
+    let text = |key: &str| result[key].as_str().unwrap_or_default();
+    let time = result["time"].as_i64()?;
+    if !(0..86_400).contains(&(now - time)) {
+        return None;
+    }
+    let version = text("version");
+    match (result["ok"] == true, text("action")) {
+        (true, "install") if version == VERSION => {
+            Some(("Tapline Updated", format!("Now running version {version}.")))
+        }
+        (true, _) => None,
+        (false, "install") if result["didNotStart"] == true => {
+            Some(("Update Rolled Back", format!("Version {version} did not start, so Tapline kept {VERSION}.")))
+        }
+        (false, _) => Some((
+            "Update Failed",
+            "The update could not be installed. The logs say why (About, Logs).".into(),
+        )),
+    }
+}
+
 /// `settings`: the section "updates".
-pub fn updates(status: &Value, settings: &Value) -> ui::Updates {
+pub fn updates(status: &Value, settings: &Value, now: i64) -> ui::Updates {
     let text = |key: &str| status[key].as_str().unwrap_or_default();
-    let choice = |key: &str| string(&settings[key]);
     if status["supported"] != true {
         return ui::Updates {
             title: format!("Tapline {VERSION} (test version)").into(),
-            detail: "It doesn't look for updates or install any. To go back, run the installer of the earlier version".into(),
+            status: "It doesn't look for updates or install any. To go back, run the installer of the earlier version"
+                .into(),
             ..Default::default()
         };
     }
-    let state = text("state");
-    let mut detail = vec![format!("You have {}", text("current"))];
-    if matches!(state, "ready" | "waiting" | "installing") {
-        detail.push("signature verified".into());
-    }
-    if !text("error").is_empty() {
-        detail.push(text("error").into());
-    }
-    let last = &status["lastResult"];
-    if let Some(error) = last["error"].as_str().filter(|e| !e.is_empty() && *e != text("error"))
-        && last["ok"] == false
-        && state != "installing"
-    {
-        detail.push(format!("last install: {error}"));
-    }
-    let last_check = status["lastCheck"].as_i64().filter(|time| *time > 0).and_then(desktop::format_time);
-    let previous = text("previousVersion");
+    let (state, latest, previous) = (text("state"), text("latest"), text("previousVersion"));
+    let last_check = status["lastCheck"].as_i64().filter(|time| *time > 0);
+    let result = &status["lastResult"];
+    let failed = update_result(status, now).filter(|_| result["ok"] == false).map(|(_, text)| text);
+    let is_found = !latest.is_empty();
+    let line = match (state, last_check, failed) {
+        // (the one that has failed is still offered, or it was a way back)
+        ("idle" | "ready" | "available", _, Some(failed))
+            if result["failedVersion"] == latest || result["action"] == "rollback" =>
+        {
+            failed
+        }
+        ("idle", Some(time), _) => match desktop::format_time(time, now) {
+            Some(time) => format!("Up to date (checked {time})."),
+            None => text("text").into(),
+        },
+        _ => text("text").into(),
+    };
     ui::Updates {
         supported: true,
-        title: text("text").into(),
-        detail: detail.join(" · ").into(),
-        page: if text("latest").is_empty() { "" } else { text("page") }.into(),
-        install: match state {
-            "waiting" => "Waiting for Playback to Stop",
-            "ready" | "available" => "Install Now",
-            _ => "",
-        }
-        .into(),
-        can_install: state != "waiting",
+        title: if is_found { "An Update Is Available".into() } else { format!("Tapline {VERSION}").into() },
+        status: line.into(),
+        is_found,
+        can_install: matches!(state, "ready" | "available" | "failed" | "error"),
         can_check: !matches!(state, "checking" | "downloading" | "installing"),
-        last_check: last_check.map_or("Never checked".into(), |time| format!("Last checked {time}").into()),
-        check: choice("check"),
-        mode: choice("mode"),
+        notes: if is_found { plain(text("notes")).into() } else { SharedString::new() },
+        when: match (settings["check"].as_str(), settings["mode"].as_str()) {
+            (Some("never"), _) => 2,
+            (_, None | Some("install")) => 0,
+            _ => 1,
+        },
         betas: settings["betas"] == true,
         previous: previous.into(),
         can_go_back: !previous.is_empty() && state != "installing",

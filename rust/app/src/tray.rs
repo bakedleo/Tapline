@@ -18,9 +18,9 @@ const RING: u32 = 0x11181c;
 impl State {
     pub const fn color(self) -> u32 {
         match self {
-            Self::Playing => 0x4ade60,
+            Self::Playing => 0x22c55e,
             Self::Ready => 0xb0b8be,
-            Self::Stopped => 0xf59e24,
+            Self::Stopped => 0xf59e0b,
         }
     }
 }

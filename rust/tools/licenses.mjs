@@ -1,6 +1,6 @@
 // Writes the notices of everything that is in the programs and in the OBS plugin (tools/package.sh runs it):
 //   node tools/licenses.mjs FOLDER
-// FOLDER gets "Third-Party Notices.txt" and "Rust Standard Library.html". It stops if a package has no licence text:
+// FOLDER gets "LICENSE.txt" (Tapline's own licence, then the notices) and "Rust Standard Library.html". It stops if a package has no licence text:
 // then its text from the package's repository belongs into installer/licenses, and its name into `kept` below.
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -91,13 +91,14 @@ if (!notice.join(" ").includes("Mike Brady") || !notice.join(" ").includes("Perm
 const mpl = packages.filter((p) => p.license.includes("MPL"));
 const parts = [
     part("Tapline", `Tapline ${tapline}, Copyright (C) 2026 Zehner Software and contributors
-Free software under the GNU General Public License, version 3: see LICENSE.txt. It comes with ABSOLUTELY NO WARRANTY.
+Free software under the GNU General Public License, version 3: its text is at the top of this file. It
+comes with ABSOLUTELY NO WARRANTY.
 The OBS plugin (tapline-airplay.dll) may be used under version 2 of that licence or any later one.
 
 Source code: https://github.com/bakedleo/Tapline/tree/v${tapline}
         and: https://git.szehner.com/claude/tapline/src/tag/v${tapline}
 
-This file has the notices of the work of others that is part of Tapline.`),
+What follows are the notices of the work of others that is part of Tapline.`),
     part("Code that Tapline is based on", `SonoraPlay by Nursultan, https://github.com/nrksu1tan/SonoraPlay (GPL-3.0)
     The AirPlay engine is a Rust port of it. It continues ShairportQt by Frank Friemel
     (https://github.com/Frank-Friemel/ShairportQt), based on Shairport by James Laird
@@ -110,9 +111,11 @@ doubletake, https://github.com/omarroth/doubletake (LGPL-3.0-or-later)
 OBS Studio, https://obsproject.com (GPL-2.0-or-later)
     The plugin uses its interface.
 
-The GNU General Public License, version 3, is in LICENSE.txt.`),
+The GNU General Public License, version 3, is at the top of this file.`),
     part("Shairport Sync, https://github.com/mikebrady/shairport-sync (the replies of the FairPlay setup)", notice.join("\n").trim()),
     part("Porchlight (parts of the video window and of the popup stack)", read(join(root, "screen/LICENSE-Porchlight.txt"))),
+    part("Slint's logo in the app", `By SixtyFPS GmbH, https://slint.dev, under the Creative Commons Attribution-NoDerivatives 4.0 International
+license: https://creativecommons.org/licenses/by-nd/4.0/legalcode`),
     part("Source code of the packages under the Mozilla Public License 2.0", `These packages are used unchanged. Their source code is available here:\n\n${
         mpl.map((p) => `${p.name} ${p.version}\n    https://static.crates.io/crates/${p.name}/${p.name}-${p.version}.crate\n    ${p.repository}`).join("\n")}`),
     part(`The ${packages.length} Rust packages in the programs`, `Their licence texts follow below. The Rust standard library has its own file, "Rust Standard Library.html".\n\n${
@@ -124,7 +127,8 @@ const folder = resolve(process.argv[2] ?? "");
 if (!process.argv[2]) throw new Error("node tools/licenses.mjs FOLDER");
 mkdirSync(folder, { recursive: true });
 // (Notepad of older versions of Windows wants both characters, and the mark for UTF-8)
-writeFileSync(join(folder, "Third-Party Notices.txt"), "\uFEFF" + parts.join("\n").replace(/\n/g, "\r\n"));
+const everything = [`${read(join(root, "../LICENSE"))}\n`, ...parts].join("\n");
+writeFileSync(join(folder, "LICENSE.txt"), "\uFEFF" + everything.replace(/\n/g, "\r\n"));
 const rust = execFileSync("rustc", ["--print", "sysroot"], { cwd: root, encoding: "utf8" }).trim();
 copyFileSync(join(rust, "share/doc/rust/COPYRIGHT-library.html"), join(folder, "Rust Standard Library.html"));
 console.log(`notices of ${packages.length} packages, ${texts.size} texts`);
